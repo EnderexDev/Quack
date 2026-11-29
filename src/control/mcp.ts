@@ -550,7 +550,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "import_rbxm",
-    description: "Puts an .rbxm file's instances, or a place file's (.rbxl from download_place, Workspace and StarterGui included), in the place in edit mode as one undo step; scripts inside sync to disk like any made in Studio. A worktree's play carries scripts only: this is how a model or UI from elsewhere comes in. For a place file: list true first (reads the file, no Studio: its items and scripts), then paths to bring back only what is missing, each item into its own parent here (Workspace.MapA into Workspace); a place with no paths lands whole under ServerStorage, each service a Folder. A place file is untrusted: its scripts land only with scripts true, after you read the list. Terrain voxels never come.",
+    description: "Puts an .rbxm file's instances, or a place file's (.rbxl from download_place, Workspace and StarterGui included), in the place in edit mode as one undo step. A model's scripts are left out, at any depth, and the answer says how many and which; scripts true brings them, and they then sync to disk like any made in Studio. A worktree's play carries scripts only: this is how a model or UI from elsewhere comes in. For a place file: list true first (reads the file, no Studio: its items and scripts), then paths to bring back only what is missing, each item into its own parent here (Workspace.MapA into Workspace); a place with no paths lands whole under ServerStorage, each service a Folder. A place file's scripts are refused, not left out: they land only with scripts true, after you read the list. Terrain voxels never come.",
     inputSchema: {
       type: "object",
       properties: {
@@ -558,7 +558,7 @@ export const TOOLS: Tool[] = [
         paths: { type: "array", items: { type: "string" }, description: "Only these items of the file: Workspace.MapA, StarterGui.Shop, ReplicatedStorage.Config; a service alone (StarterGui) is all its items" },
         parent: { type: "string", description: "Where to put them (default Workspace for a model; for a place, each item's own parent, or ServerStorage with no paths)" },
         list: { type: "boolean", description: "Only read the file: its top-level items, scripts and Terrain; no Studio" },
-        scripts: { type: "boolean", description: "Let a place file's scripts land (read them in list first)" },
+        scripts: { type: "boolean", description: "Let the file's scripts land (read them in list first); without it a model's are left out and a place's refused" },
         ...placeProp,
       },
       required: ["file"],

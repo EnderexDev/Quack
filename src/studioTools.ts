@@ -1411,9 +1411,11 @@ export class StudioTools {
    * file (a binary file holding services, told by its classes, not its extension) is made
    * importable first (see util/rbxl.ts). `paths` keeps only some of the file, each item put back
    * in its own parent in this place (Workspace.MapA into Workspace); a place with no paths lands
-   * whole under `parent`, by default ServerStorage, where none of its scripts runs. A downloaded
-   * place is untrusted: its scripts are listed, and they land only with `scripts: true`. `list`
-   * reads the file and calls no Studio.
+   * whole under `parent`, by default ServerStorage, where none of its scripts runs. A file is
+   * untrusted: a place's scripts are listed, and they land only with `scripts: true`; a model's
+   * are removed in Studio before anything is parented (`importStripped`, a tool only a plugin
+   * that strips answers, so an older one refuses instead of letting them in) and named in the
+   * answer, unless `scripts: true`. `list` reads the file and calls no Studio.
    */
   private async importRbxm(args: Record<string, any>) {
     const file = typeof args.file === "string" ? args.file : "";
@@ -1442,7 +1444,8 @@ export class StudioTools {
       if (args.list === true) throw new ToolError(`${file}: list reads binary files only: save it as .rbxm to list it`);
       const xmlScripts = (head.match(/<Item\s+class\s*=\s*["'](?:Script|LocalScript|ModuleScript)["']/gi) ?? []).length;
       const started = this.now();
-      const result = await this.request("edit", "importRbxm", { data: data.toString("base64"), parent }, 120_000);
+      // XML is not read here, so Studio strips whatever scripts it finds, counted or not
+      const result = await this.request("edit", args.scripts === true ? "importRbxm" : "importStripped", { data: data.toString("base64"), parent }, 120_000);
       return { file, bytes: data.length, xml: true, xmlScripts, ...result, ms: this.now() - started };
     }
     let parsed: RobloxFile;
@@ -1456,8 +1459,16 @@ export class StudioTools {
     if (args.list === true) return { file, bytes: data.length, ...summarize(parsed) };
     if (!parsed.place && !paths) {
       const started = this.now();
-      const result = await this.request("edit", "importRbxm", { data: data.toString("base64"), parent }, 120_000);
-      return { file, bytes: data.length, ...result, ms: this.now() - started };
+      // A model's scripts sync to disk and run in a play: they stay out unless asked for (Anime
+      // Astral, 28/11/26: four came inside a map). A file with none goes as it always did
+      const held = scriptsUnder(parsed.roots, 200);
+      if (held.count === 0 || args.scripts === true) {
+        const result = await this.request("edit", "importRbxm", { data: data.toString("base64"), parent }, 120_000);
+        return { file, bytes: data.length, ...result, ms: this.now() - started };
+      }
+      const result = await this.request<Record<string, any>>("edit", "importStripped", { data: data.toString("base64"), parent }, 120_000);
+      // The file's own paths (read here, every level) over Studio's
+      return { file, bytes: data.length, ...result, strippedList: held.paths, ms: this.now() - started };
     }
 
     let picks: Pick[] | undefined;

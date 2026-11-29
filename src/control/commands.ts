@@ -144,7 +144,7 @@ interface Options {
   parent?: string;
   /** import: items of the file to keep */
   paths?: string;
-  /** import: let a place file's scripts land */
+  /** import: let the file's scripts land (a model's are left out without it, a place's refused) */
   scripts: boolean;
   /** A multiplayer test: which player's client; and how many players a start makes */
   player?: string;
@@ -732,8 +732,9 @@ Studio (through the ${info.appName} plugin; the code goes as --code=<luau> or --
                             a model under Workspace by default); their scripts sync to disk.
                             --paths keeps only those items of the file, each put back in its
                             own parent (Workspace.MapA, StarterGui.Shop); a whole place lands
-                            under ServerStorage as Folders. A place's scripts land only with
-                            --scripts; --list reads the file and calls no Studio
+                            under ServerStorage as Folders. Scripts land only with --scripts:
+                            without it a model's are left out (the answer names them) and a
+                            place's are refused; --list reads the file and calls no Studio
   perf [place] [--seconds <s>] [--peer server|client]
                             A few seconds of the play's performance in both peers: fps, frame
                             times p50 / p90 / p99 / max, hitches over 50 ms, memory by tag
@@ -2485,6 +2486,7 @@ async function importRbxm(ctx: ControlContext, options: Options, args: string[])
 export function importText(r: any): string {
   if (!r.placed) return summaryText(r);
   const lines = [`Put ${r.placed.join(", ")} in the place${r.scripts ? `; its ${r.scripts} script(s) sync to disk` : ""} (${r.ms} ms).`];
+  if (r.stripped) lines.push(`Left out, ${r.stripped} script(s) the file held, with anything parented under them (scripts: true brings them): ${(r.strippedList ?? []).join(", ")}${r.stripped > (r.strippedList?.length ?? 0) ? `, ... (${r.stripped})` : ""}`);
   if (r.alreadyThere?.length) lines.push(`Already there before, now twice: ${r.alreadyThere.join(", ")}`);
   if (r.leftOutCount) lines.push(`Left out of the file: ${r.leftOut.join(", ")}${r.leftOutCount > r.leftOut.length ? `, ... (${r.leftOutCount})` : ""}`);
   if (r.scriptList?.length) lines.push(`Scripts that came: ${r.scriptList.join(", ")}`);

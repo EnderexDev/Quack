@@ -6,6 +6,14 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.46] - 2026-11-29
+
+### Changed
+- `import_rbxm` (`quack import`) leaves a model file's scripts out unless `scripts` is set. A model's scripts used to land with it, sync to disk and run in the next play: a map saved from elsewhere brought four of them into Anime Astral on 28/11/26. Studio now removes every script of the file, at any depth, before anything is parented, and the answer says how many were left out and where each was (whatever sat under a script goes with it). `scripts: true` (`--scripts`) brings them as before; a place file's scripts are still refused until then. A Studio whose plugin is older refuses the import instead of letting the scripts in: reopen the place.
+
+### Fixed
+- Quack's guard no longer refuses a script that automates another program's window. Any command holding the word "Quack" and a word like `PostMessage` or `SendMessage` was refused as driving Quack's app, so a browser's own window test was blocked for naming "Quack Share" in a path, and so was a search for those words run inside a folder named Quack. A command that names its window (`PostMessage`, `SendMessage`, `AppActivate`, UI Automation) is now refused only when the target is Quack's app: its window title ("Quack", "Quack Dev", or a wildcard on it), its process (`quack-app`) or its identifier. Keys and clicks sent to the focused window (`SendKeys`, `SendInput`) are still refused next to any mention of Quack's app, but a folder path, another product's name and a `quack` command that only reads (`quack status`, `quack wait`) no longer count as one; next to a `quack` or `quackdev` command that writes they are refused. Of 16 such refusals found in past sessions, 14 no longer happen.
+
 ## [1.0.45] - 2026-11-28
 
 ### Added
@@ -454,7 +462,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.45...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.46...HEAD
+[1.0.46]: https://github.com/EnderexDev/Quack/compare/v1.0.45...v1.0.46
 [1.0.45]: https://github.com/EnderexDev/Quack/compare/v1.0.44...v1.0.45
 [1.0.44]: https://github.com/EnderexDev/Quack/compare/v1.0.43...v1.0.44
 [1.0.43]: https://github.com/EnderexDev/Quack/compare/v1.0.42...v1.0.43

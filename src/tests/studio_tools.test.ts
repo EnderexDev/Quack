@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { IPCServer } from "../ipc/server.js";
 import { StudioTools } from "../studioTools.js";
+import { importText } from "../control/commands.js";
 import { encodeGif, lzw } from "../util/gif.js";
 import { encodePng, halve, sheet } from "../util/png.js";
 import { readRoblox } from "../util/rbxl.js";
@@ -1209,6 +1210,7 @@ test("logpoint: a file becomes the script's guid, a path goes as it is; export w
       seen.push({ tool, args });
       if (tool === "exportRbxm") return { data: model.toString("base64"), bytes: model.length, instances: ["Workspace.Tower"] };
       if (tool === "importRbxm") return { placed: ["Workspace.Tower (Model)"], scripts: 2 };
+      if (tool === "importStripped") return { placed: ["Workspace.Tower (Model)"], scripts: 0, stripped: args.data === model.toString("base64") ? 2 : 1, strippedList: ["Shop.LocalScript (LocalScript)"] };
       return { path: "ServerScriptService.Main", line: args.line };
     });
     await d.tools.call("logpoint", { file: "Main.server.luau", line: 12, message: "hp, os.clock()" });
@@ -1230,9 +1232,26 @@ test("logpoint: a file becomes the script's guid, a path goes as it is; export w
     const defaulted: any = await d.tools.call("exportRbxm", { paths: ["Workspace.Tower"] });
     assert.match(defaulted.file.split(path.sep).join("/"), /\/exports\/Tower-.*\.rbxm$/);
     await assert.rejects(d.tools.call("exportRbxm", { paths: [] }), /paths must be a list/);
-    const placed: any = await d.tools.call("importRbxm", { file: out, parent: "ServerStorage" });
-    assert.deepEqual(seen.at(-1).args, { data: model.toString("base64"), parent: "ServerStorage" });
+    // A model's scripts stay out unless asked for (Anime Astral, 28/11/26: four came with a map
+    // and went to disk): Studio removes them before anything is parented, and the answer names them
+    const stripped: any = await d.tools.call("importRbxm", { file: out, parent: "ServerStorage" });
+    assert.deepEqual(seen.at(-1), { tool: "importStripped", args: { data: model.toString("base64"), parent: "ServerStorage" } });
+    assert.equal(stripped.scripts, 0);
+    assert.equal(stripped.stripped, 2);
+    assert.deepEqual(stripped.strippedList, ["Tower.A (Script)", "Tower.B (Script)"]);
+    assert.equal(
+      importText({ ...stripped, ms: 5 }),
+      "Put Workspace.Tower (Model) in the place (5 ms).\nLeft out, 2 script(s) the file held, with anything parented under them (scripts: true brings them): Tower.A (Script), Tower.B (Script)",
+    );
+    const placed: any = await d.tools.call("importRbxm", { file: out, parent: "ServerStorage", scripts: true });
+    assert.deepEqual(seen.at(-1), { tool: "importRbxm", args: { data: model.toString("base64"), parent: "ServerStorage" } });
     assert.equal(placed.scripts, 2);
+    assert.equal(placed.stripped, undefined);
+    // Nothing to strip: the plain import, which every plugin answers
+    const plain = path.join(d.shots, "plain.rbxm");
+    fs.writeFileSync(plain, buildRoblox([{ className: "Model", name: "Rock", children: [{ className: "Part", name: "P" }] }]));
+    await d.tools.call("importRbxm", { file: plain });
+    assert.equal(seen.at(-1).tool, "importRbxm");
     await assert.rejects(d.tools.call("importRbxm", { file: "relative.rbxm" }), /absolute path/);
     await assert.rejects(d.tools.call("importRbxm", { file: path.join(d.shots, "missing.rbxm") }), /cannot read/);
     const broken = path.join(d.shots, "broken.rbxm");
@@ -1245,7 +1264,11 @@ test("logpoint: a file becomes the script's guid, a path goes as it is; export w
     const xmlModel: any = await d.tools.call("importRbxm", { file: xml });
     assert.equal(xmlModel.xml, true);
     assert.equal(xmlModel.xmlScripts, 1);
-    assert.equal(seen.at(-1).tool, "importRbxm", "sent to Studio whole");
+    assert.equal(seen.at(-1).tool, "importStripped", "sent to Studio whole, which removes its scripts");
+    assert.equal(xmlModel.stripped, 1);
+    assert.deepEqual(xmlModel.strippedList, ["Shop.LocalScript (LocalScript)"]);
+    await d.tools.call("importRbxm", { file: xml, scripts: true });
+    assert.equal(seen.at(-1).tool, "importRbxm");
     const calls = seen.length;
     await assert.rejects(d.tools.call("importRbxm", { file: xml, paths: ["Shop"] }), /paths are picked from a binary file: save this XML model as \.rbxm/);
     const xmlPlace = path.join(d.shots, "v84.rbxlx");

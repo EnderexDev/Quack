@@ -180,7 +180,56 @@ function recursiveWord(word: string): boolean {
 /** Commands that change the folder the rest of the line runs in */
 const CHANGE_DIR = new Set(["cd", "chdir", "pushd", "set-location", "sl"]);
 
-const AUTOMATION = /SendKeys|SendWait|AppActivate|UIAutomation|AutomationElement|InvokePattern|keybd_event|SendInput|PostMessage|SendMessage/i;
+// Automation that names the window it acts on: refused only when that window is Quack's app
+const TARGETED_AUTOMATION = /AppActivate|UIAutomation|AutomationElement|InvokePattern|PostMessage|SendMessage/i;
+// Keys and clicks sent to whatever window has the focus, which can be the approval popup: there
+// is no target to read, so any mention of Quack's app next to them refuses
+const FOCUS_AUTOMATION = /SendKeys|SendWait|keybd_event|SendInput/i;
+// Quack's app as a target: its window title as a whole string or a wildcard on it ("Quack",
+// 'Quack Dev', 'Quack*', '*Quack*'), its process (quack-app, quack*, Quack.exe, never the guard's
+// own id quack-app-automation), its identifier
+const APP_TARGET = /(["'`])\*?Quack(?: Dev)?\*?\1|\bquack-app(?:\.exe)?(?![\w-])|\bquack(?: dev)?\.exe\b|(?<![\w/\\.-])quack(?:-app)?\*|dev\.enderex\.quack/i;
+// Other products that carry the name
+const SIBLING = /^ (?:Share|Presence|Time)\b/i;
+// Subcommands of the terminal command that only read or test: none asks for an approval
+const CLI_READS = new Set(["status", "places", "sessions", "log", "merges", "conflicts", "conflict", "choices", "doctor", "analyze", "test", "wait", "play", "playtest"]);
+
+/**
+ * Whether the text speaks of Quack's app: the word Quack (or quackdev), except as part of a path
+ * or a compound name (D:/Dev/Quack/src, Quack-hub, quack\|x in a pattern), a sibling product
+ * (Quack Share) and the terminal command when it only reads (quack status; never quack datastore
+ * set, whose approval the keys could answer). One pass over the occurrences, each checked by its
+ * neighbours.
+ */
+function mentionsApp(command: string): boolean {
+  if (APP_TARGET.test(command)) return true;
+  const lower = command.toLowerCase();
+  const word = (c: string | undefined) => c !== undefined && /\w/.test(c);
+  // A neighbour that makes Quack part of a longer name: a letter, a path separator, or a dot or
+  // dash with a letter beyond it ("Quack." ending a sentence is still the app)
+  const joins = (c: string | undefined, beyond: string | undefined) => c !== undefined && (/[\w/\\]/.test(c) || ((c === "." || c === "-") && word(beyond)));
+  for (let at = lower.indexOf("quack"); at >= 0; at = lower.indexOf("quack", at + 1)) {
+    let end = at + 5;
+    if (lower.startsWith("dev", end) && !word(lower[end + 3])) end += 3;
+    if (joins(lower[at - 1], lower[at - 2]) || joins(lower[end], lower[end + 1])) continue;
+    if (SIBLING.test(lower.slice(end, end + 10))) continue;
+    // The terminal command: lowercase, where a command starts, with a subcommand that only reads
+    const sub = /^ +([a-z-]+)(?![\w-])/.exec(lower.slice(end, end + 24))?.[1];
+    if (sub && CLI_READS.has(sub) && command.slice(at, end) === lower.slice(at, end)) {
+      let before = at - 1;
+      while (before >= 0 && (command[before] === " " || command[before] === "\t")) before--;
+      if (before < 0 || ";|&(\n".includes(command[before])) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** A script that would drive Quack's app: its window by name, or the focused window with Quack in view */
+function automatesApp(command: string): boolean {
+  if (TARGETED_AUTOMATION.test(command) && APP_TARGET.test(command)) return true;
+  return FOCUS_AUTOMATION.test(command) && mentionsApp(command);
+}
 
 /** The vault's own code run by a script runtime; Vault...get( is looked for line by line */
 function runsVaultCode(command: string): boolean {
@@ -289,7 +338,7 @@ function checkCommand(command: string, cwd: string, gitBash = false): GuardBlock
   if (/ProtectedData\]?\s*::\s*Unprotect|CryptUnprotectData|\bUnprotect-CmsMessage\b/i.test(command)) {
     return { id: "dpapi-unprotect", reason: "Decrypting DPAPI data reaches stored keys (Quack keeps its Open Cloud key that way)" };
   }
-  if (/\bQuack\b/i.test(command) && AUTOMATION.test(command)) {
+  if (automatesApp(command)) {
     return { id: "quack-app-automation", reason: "Driving Quack's app by script would answer its write approval for the user; only the user clicks it" };
   }
   if (runsVaultCode(command)) {

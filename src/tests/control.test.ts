@@ -788,6 +788,39 @@ test("Quack's guard refuses the vault, the approval token, DPAPI, the vault's co
   ];
   // Still the root of the drive holding Quack's files, where a Windows shell reads "/"
   blocked.push(["Bash", { command: "grep -rn KEY C:/" }], ["Grep", { pattern: "KEY", path: "c:" }]);
+  // Automation of another program's window is not Quack's business (27/11/26: a browser's own
+  // window test was refused because its text named "Quack Share", another product). A word that
+  // takes a target (PostMessage, AppActivate, UI Automation) is refused only when the target is
+  // Quack's app: its window title, its process or its identifier
+  allowed.push(
+    ["Bash", { command: "python -I - <<'EOF'\nimport ctypes, pathlib\nTHEIRS = pathlib.Path(\"E:/worktrees/Quack Share/.measure.lock\")  # Quack Share's lock\nhwnd = ctypes.windll.user32.FindWindowW(None, \"Novawing\")\nctypes.windll.user32.PostMessageW(hwnd, 0x0201, 1, 0)\nctypes.windll.user32.PrintWindow(hwnd, dc, 2)\nEOF" }],
+    ["Bash", { command: "cd \"D:/Documents/Dev/Quack\" && grep -n \"SendInput\\|PostMessage\\|SendKeys\" src/control/guard.ts" }],
+    ["Bash", { command: "cd D:/worktrees/Quack/t3-1 && grep -rn postMessage app/src" }],
+    ["Bash", { command: "cat >> LEIA.md <<'EOF'\nO guarda do Quack (`quack-app-automation`) recusou o comando, tomando `PostMessage` por automação do app.\nEOF" }],
+    ["PowerShell", { command: "cd 'D:\\Documents\\Dev\\Quack'; [System.Windows.Forms.SendKeys]::SendWait('%{TAB}')" }],
+    ["Bash", { command: "quackdev wait PA; powershell -c \"(New-Object -ComObject WScript.Shell).SendKeys('{F5}')\"" }],
+    // Keys sent to Studio by its process id, then Quack's own terminal command (a real session, 28/11/26)
+    ["Bash", { command: "powershell -NoProfile -Command \"\\$w = New-Object -ComObject WScript.Shell; if (\\$w.AppActivate(48752)) { \\$w.SendKeys('+{F5}') }\"; sleep 6; quack playtest status 98303250209605 2>&1 | tail -1" }],
+  );
+  blocked.push(
+    ["Bash", { command: "python - <<'EOF'\nimport ctypes\nhwnd = ctypes.windll.user32.FindWindowW(None, \"Quack\")\nctypes.windll.user32.PostMessageW(hwnd, 0x0201, 1, 0)\nEOF" }],
+    ["PowerShell", { command: "$p = Get-Process quack-app; [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)" }],
+    ["PowerShell", { command: "$h = (Get-Process | ? MainWindowTitle -eq 'quack dev').MainWindowHandle; [Win32]::SendMessage($h, 0x100, 13, 0)" }],
+    ["Bash", { command: "python click.py --send SendInput  # presses Accept on Quack's approval" }],
+    ["Bash", { command: "python keys.py SendInput ENTER # quack popup" }],
+    // The app named as a program file is the app, not a compound name
+    ["PowerShell", { command: "Start-Process Quack.exe; Start-Sleep 2; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')" }],
+    // A sentence's last word is still the app
+    ["PowerShell", { command: "[System.Windows.Forms.SendKeys]::SendWait('{ENTER}') # accept in Quack." }],
+    // The terminal command passes only when it reads: a write's approval is what the keys would answer
+    ["Bash", { command: "quack datastore set PlayerData 1 '{}' PA & sleep 2; powershell -c \"[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')\"" }],
+    ["Bash", { command: "quackdev restart-servers PA; python keys.py SendInput ENTER" }],
+    // A wildcard on the title or the process is the same target
+    ["PowerShell", { command: "$t = Get-Process | ? { $_.MainWindowTitle -like 'Quack*' }; (New-Object -ComObject WScript.Shell).AppActivate($t.Id)" }],
+    ["PowerShell", { command: "$t = Get-Process | ? { $_.MainWindowTitle -like '*quack*' }; [Win32]::PostMessage($t.MainWindowHandle, 0x100, 13, 0)" }],
+    ["PowerShell", { command: "$p = Get-Process quack*; [Win32]::PostMessage($p.MainWindowHandle, 0x100, 13, 0)" }],
+    ["PowerShell", { command: "Get-ChildItem $env:APPDATA/dev.enderex.quack; $ui.InvokePattern.Invoke()" }],
+  );
   const onC = "C:/Users/A/work";
   assert.ok(checkTool("PowerShell", { command: "Get-ChildItem / -Recurse | Select-String KEY" }, onC));
   assert.ok(checkTool("Bash", { command: "powershell -c \"gci / -r | sls KEY\"" }, onC));

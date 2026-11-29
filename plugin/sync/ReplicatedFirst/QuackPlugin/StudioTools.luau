@@ -1351,9 +1351,51 @@ local function countScripts(instances: { Instance }): number
 	return scripts
 end
 
-local function importRbxm(args: { [string]: any }): { [string]: any }
+--[=[
+	Every script of the file's instances destroyed while they are still parented nowhere, so none
+	ever reaches the place, the sync or a play. A top-level script leaves the list. Returns how
+	many went and where the first 50 were (names from the file's top level down).
+]=]
+local function stripScripts(made: { Instance }): ({ Instance }, number, { string })
+	local kept: { Instance } = {}
+	local count = 0
+	local list: { string } = {}
+	local function note(instance: Instance)
+		count += 1
+		if #list < 50 then table.insert(list, `{instance:GetFullName()} ({instance.ClassName})`) end
+	end
+	for _, root in made do
+		if root:IsA("LuaSourceContainer") then
+			note(root)
+			for _, d in root:GetDescendants() do
+				if d:IsA("LuaSourceContainer") then note(d) end
+			end
+			pcall(function() root:Destroy() end)
+			continue
+		end
+		-- Listed whole before any is destroyed: a script under a script goes with its parent
+		local scripts: { Instance } = {}
+		for _, d in root:GetDescendants() do
+			if d:IsA("LuaSourceContainer") then
+				note(d)
+				table.insert(scripts, d)
+			end
+		end
+		for _, d in scripts do
+			pcall(function() d:Destroy() end)
+		end
+		table.insert(kept, root)
+	end
+	return kept, count, list
+end
+
+local function importRbxm(args: { [string]: any }, strip: boolean?): { [string]: any }
 	local parent = resolvePath(if type(args.parent) == "string" and args.parent ~= "" then args.parent else "Workspace")
 	local made = deserialize(args.data)
+	local stripped, strippedList = 0, {}
+	if strip then
+		made, stripped, strippedList = stripScripts(made)
+	end
 	local ChangeHistoryService = game:GetService("ChangeHistoryService")
 	local recording = if RunService:IsEdit() then ChangeHistoryService:TryBeginRecording("Quack: import .rbxm") else nil
 	local placed = {}
@@ -1378,7 +1420,24 @@ local function importRbxm(args: { [string]: any }): { [string]: any }
 	for _, instance in placed do
 		table.insert(names, `{instance:GetFullName()} ({instance.ClassName})`)
 	end
+	if strip then
+		-- Read back from what landed, never assumed: a script left here is the strip's failure
+		local left = countScripts(placed)
+		if left > 0 then
+			for _, instance in placed do
+				pcall(function() instance:Destroy() end)
+			end
+			error(`{left} script(s) could not be removed from the file's instances; nothing was imported`, 0)
+		end
+		return { placed = names, scripts = 0, stripped = stripped, strippedList = strippedList }
+	end
 	return { placed = names, scripts = countScripts(placed) }
+end
+
+--- importRbxm with every script left out. Its own tool name: a plugin from before it answers
+--- "no tool", so a daemon asking for a strip never gets the scripts in from an older plugin
+local function importStripped(args: { [string]: any }): { [string]: any }
+	return importRbxm(args, true)
 end
 
 --[=[
@@ -3511,6 +3570,7 @@ local HANDLERS: { [string]: { [Role]: (args: { [string]: any }) -> any } } = {
 	tabs = { edit = scriptTabs },
 	exportRbxm = { edit = exportRbxm },
 	importRbxm = { edit = importRbxm },
+	importStripped = { edit = importStripped },
 	importPicks = { edit = importPicks },
 	device = { edit = device },
 	assetPreview = { edit = previewAsset },
