@@ -6,6 +6,11 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.47] - 2026-12-04
+
+### Fixed
+- The app no longer shows "Hub offline" while the hub is running. Before each play of a worktree, the test queue read and hashed every script of the folder in one go, and on a 1700-script game that held the hub for 0.3 s to 36 s, so the app's 5-second check gave up. The queue now reads those files without holding the hub (its worst pause on the same folder: 15 ms), and the app waits up to 90 s on a hub that still accepts connections before calling it offline. A hub that stops still shows offline at once and is restarted as before.
+
 ## [1.0.46] - 2026-11-29
 
 ### Changed
@@ -462,7 +467,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.46...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.47...HEAD
+[1.0.47]: https://github.com/EnderexDev/Quack/compare/v1.0.46...v1.0.47
 [1.0.46]: https://github.com/EnderexDev/Quack/compare/v1.0.45...v1.0.46
 [1.0.45]: https://github.com/EnderexDev/Quack/compare/v1.0.44...v1.0.45
 [1.0.44]: https://github.com/EnderexDev/Quack/compare/v1.0.43...v1.0.44

@@ -81,6 +81,13 @@ const RESPAWN_AFTER: Duration = Duration::from_secs(10);
  */
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const POLL_EVERY: Duration = Duration::from_millis(1000);
+/**
+ * A hub that answered before and still accepts on its port, but did not answer this poll, is
+ * busy, not gone: the window keeps its last state this long before it says offline. The test
+ * queue held the hub's event loop up to 36 s on a big worktree (04/12/26), and each such stall
+ * showed "Hub offline" with the hub alive. A closed port is offline at once, as before.
+ */
+const BUSY_GRACE: Duration = Duration::from_secs(90);
 /** Between polls, how often the app looks whether the hub it started has exited */
 const HUB_EXIT_CHECK_EVERY: Duration = Duration::from_millis(25);
 /** How often the app looks for a new version of itself, after the look at start */
@@ -1392,6 +1399,17 @@ fn tray_position(icon: (f64, f64, f64, f64), panel: (f64, f64), area: (f64, f64,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hub_busy_only_after_an_answer_within_the_grace_and_with_the_port_open() {
+        let now = std::time::Instant::now();
+        assert!(super::hub_busy(Some(now), || true));
+        assert!(!super::hub_busy(Some(now), || false), "a closed port is offline at once");
+        assert!(!super::hub_busy(None, || true), "a hub that never answered is not busy");
+        if let Some(old) = now.checked_sub(super::BUSY_GRACE + std::time::Duration::from_secs(1)) {
+            assert!(!super::hub_busy(Some(old), || true), "past the grace it is offline");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -2022,6 +2040,8 @@ fn poll_loop(app: AppHandle) {
     let mut approvals = ApprovalWatch::default();
     // Each waiting write's toast, kept alive until that write is answered or gone
     let mut toasts: HashMap<String, approval::ToastHold> = HashMap::new();
+    // When the hub last answered a poll (BUSY_GRACE)
+    let mut last_answer: Option<Instant> = None;
     loop {
         let shared = app.state::<Shared>();
         let (port, language, notify) = {
@@ -2029,6 +2049,17 @@ fn poll_loop(app: AppHandle) {
             (s.hub_port, s.language.clone(), s.notify)
         };
         let result = hub_call(port, "GET", "/api/state", None);
+        if result.is_err() && hub_busy(last_answer, || port_open(port)) {
+            // Busy: no state to read, so nothing below runs (an empty state would reset the
+            // known conflicts and approvals, and the next answer would tell them again)
+            if sleep_until_own_hub_exits(&shared.hub, POLL_EVERY) {
+                spawn_hub(&app);
+            }
+            continue;
+        }
+        if result.is_ok() {
+            last_answer = Some(Instant::now());
+        }
         let online = result.is_ok();
         let state = result.clone().unwrap_or(Value::Null);
         let token = shared.approval_token.lock().unwrap().clone();
@@ -2147,6 +2178,14 @@ fn poll_loop(app: AppHandle) {
             spawn_hub(&app);
         }
     }
+}
+
+/**
+ * A poll that got no answer: true while the hub answered within BUSY_GRACE and its port still
+ * accepts (busy), false when it never answered, answered too long ago, or its port is closed.
+ */
+fn hub_busy(last_answer: Option<Instant>, port_open: impl FnOnce() -> bool) -> bool {
+    last_answer.is_some_and(|at| at.elapsed() < BUSY_GRACE) && port_open()
 }
 
 /** Sleeps `max`, or less when the hub this app started exits; true in that case */

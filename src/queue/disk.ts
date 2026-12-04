@@ -49,24 +49,35 @@ export function samePath(a: string | null | undefined, b: string | null | undefi
   return process.platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
 }
 
-/** Every script under the folder's sync/ ("sync/A/B.luau" -> hash) */
-export function hashAll(folder: string): Map<string, number> {
+/** Files read at once by hashAll: enough to keep the disk busy, few enough to leave libuv's threads for the hub's other work */
+const HASH_READS = 12;
+
+/**
+ * Every script under the folder's sync/ ("sync/A/B.luau" -> hash). Read off the event loop and
+ * hashed a file at a time: the sync version held the hub for 0.4 s to 36 s on a 1700-script
+ * Anime Astral tree, and the app called a hub that slow offline (04/12/26).
+ */
+export async function hashAll(folder: string): Promise<Map<string, number>> {
   const map = new Map<string, number>();
   let names: string[] = [];
   try {
-    names = fs.readdirSync(path.join(folder, "sync"), { recursive: true }) as string[];
+    names = (await fs.promises.readdir(path.join(folder, "sync"), { recursive: true })) as string[];
   } catch {
     return map;
   }
-  for (const name of names) {
-    if (!String(name).endsWith(".luau")) continue;
-    const rel = ("sync/" + String(name)).replace(/\\/g, "/");
-    try {
-      map.set(rel, fnv1a(fs.readFileSync(path.join(folder, rel), "utf8")));
-    } catch {
-      // deleted between the listing and the read
+  const rels = names.filter((name) => String(name).endsWith(".luau")).map((name) => ("sync/" + String(name)).replace(/\\/g, "/"));
+  let next = 0;
+  const worker = async () => {
+    while (next < rels.length) {
+      const rel = rels[next++];
+      try {
+        map.set(rel, fnv1a(await fs.promises.readFile(path.join(folder, rel), "utf8")));
+      } catch {
+        // deleted between the listing and the read
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(HASH_READS, rels.length) }, worker));
   return map;
 }
 

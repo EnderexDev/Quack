@@ -1217,8 +1217,8 @@ export class PlaceQueue {
     this.log(`queue: ${job.name}: failed in a play shared with ${firstRun.with.join(", ")}, queued again to run alone`);
   }
 
-  private changedSince(job: Job, base: Map<string, number> | undefined, now: Map<string, number>): boolean {
-    if (!base) return true;
+  private changedSince(job: Job, base: Map<string, number> | undefined, now: Map<string, number> | undefined): boolean {
+    if (!base || !now) return true;
     const files = job.files ?? [...new Set([...now.keys(), ...base.keys()])];
     return files.some((f) => now.get(f) !== base.get(f));
   }
@@ -1510,7 +1510,7 @@ return HttpService:JSONEncode(out)`;
     const jobs = this.stillQueued(queued);
     if (!jobs.length || this.stuckHolds(jobs)) return;
     await this.stopPlay();
-    const preStart = hashAll(folder);
+    const preStart = await hashAll(folder);
     this.setPhase(`play of ${folder}`);
     const t = (this.attemptAt = this.now());
     const { state, error } = await this.startBranchPlay([folder]);
@@ -1560,7 +1560,8 @@ return HttpService:JSONEncode(out)`;
     };
     if (this.stuckHolds(group.flatMap((g) => g.jobs))) return;
     await this.stopPlay();
-    const preStart = new Map(folders.map((f) => [f, hashAll(f)]));
+    const preStart = new Map<string, Map<string, number>>();
+    for (const f of folders) preStart.set(f, await hashAll(f));
     this.setPhase(`play of ${folders.length} worktrees`);
     const t = (this.attemptAt = this.now());
     const { state, error } = await this.startBranchPlay(folders);
@@ -1625,7 +1626,7 @@ return HttpService:JSONEncode(out)`;
     if (!this.isSynced(folder)) return this.branchCycle(jobs, sourcemap, folder);
     if (this.stuckHolds(jobs)) return;
     await this.stopPlay();
-    const now = hashAll(this.folder);
+    const now = await hashAll(this.folder);
     const declared = jobs.flatMap((j) => j.files ?? []);
     const last = this.lastCycleSnapshot;
     const changed = [
@@ -1714,13 +1715,14 @@ return HttpService:JSONEncode(out)`;
     this.endWait();
 
     // Jobs that can join the running play go first, with no restart
-    const playHashes = new Map(this.playing ? this.playRoots.map((f) => [f, hashAll(f)]) : []);
+    // Read with the play's roots of before the await; a root the play no longer has counts as changed
+    const playHashes = new Map(this.playing ? await (async () => { const m: [string, Map<string, number>][] = []; for (const f of [...this.playRoots]) m.push([f, await hashAll(f)]); return m; })() : []);
     const rootIn = (job: Job) => this.playRoots.find((f) => samePath(f, job.root));
     const reusesHold = (j: Job) =>
       j.fresh && this.holdActive() && j.client.id === this.hold!.client && samePath(j.root, this.hold!.root) && this.jobsInPlay === this.hold!.jobsAt;
     const joining = this.playing
       ? jobs.filter(
-          (j) => (!j.fresh || reusesHold(j)) && rootIn(j) && !(j.soloRetry && this.playRoots.length > 1) && !this.changedSince(j, this.snapshots.get(rootIn(j)!), playHashes.get(rootIn(j)!)!),
+          (j) => (!j.fresh || reusesHold(j)) && rootIn(j) && !(j.soloRetry && this.playRoots.length > 1) && !this.changedSince(j, this.snapshots.get(rootIn(j)!), playHashes.get(rootIn(j)!)),
         )
       : [];
     const rest = jobs.filter((j) => !joining.includes(j));
