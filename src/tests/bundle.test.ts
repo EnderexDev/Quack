@@ -50,6 +50,12 @@ test("the bundled hub the app ships syncs a Studio with one daemon, away from di
   const lune = process.platform === "win32" ? "lune.exe" : "lune";
   assert.deepEqual(fs.readdirSync(bundleDir).sort(), ["BUILD", "DAEMON_BUILD", "VERSION", "analysis-worker.mjs", "cli.mjs", "daemon.mjs", "guard.mjs", "hub.mjs", "review.mjs", lune, ...runtime, ...(shipsWatcher ? ["watcher.node"] : [])].sort());
   assert.ok(fs.readFileSync(path.join(bundleDir, lune)).equals(fs.readFileSync(path.join(repo, "vendor", "lune", "0.11.1", lune))), "the checked download ships as is");
+  // The app loads the watcher binary the unbundled daemon (and so every test) loads, byte for
+  // byte; backstop.test.ts pins which file that is
+  if (shipsWatcher) {
+    const { shippedBinary } = await import("../fs/backstopWatcher.js");
+    assert.ok(fs.readFileSync(path.join(bundleDir, "watcher.node")).equals(fs.readFileSync(shippedBinary()!)), "the daemon's own watcher binary ships as is");
+  }
   const buildId = fs.readFileSync(path.join(bundleDir, "BUILD"), "utf8").trim();
   assert.match(buildId, /^[0-9a-f]{12}$/);
   assert.match(fs.readFileSync(path.join(bundleDir, "DAEMON_BUILD"), "utf8").trim(), /^[0-9a-f]{12}$/);

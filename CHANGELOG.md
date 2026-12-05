@@ -6,6 +6,14 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.49] - 2026-12-05
+
+### Changed
+- The backstop file watcher is now Quack's own build of `@parcel/watcher` 2.6.0 with the fix proposed upstream for the crash below (its PR 277), kept in `vendor/parcel-watcher` with the patch, the build script and parcel's MIT license. The published package is no longer a dependency. Removing a watch during saves ended the published binary in 4 of 4 runs of a stress loop and in 4 of 80 real daemons; this build finished 4 of 4 and lost 0 of 80, and `npm test`, which died in `daemon.test.js` in about half its runs, ran clean 5 times in a row. On a tree the size of a 1720-script game the two binaries measured the same: 62 ms for a save through the backstop, 6 ms through the fast watch, 30 000 creates and 30 000 deletes reported whole. Parcel's own Windows tests gave the same result on both (61 pass and the same 10 fail on the machine that ran them, 9 of those for lack of the symlink permission), except the one that removes watches during saves, which only this build survives. With a Studio connected, on a place of 271 820 instances and 1459 scripts, both builds also matched: a single save took the daemon 7 ms, and 300 saves at once and 80 deletes at once all reached Studio with no rescan.
+
+### Fixed
+- A daemon no longer dies with an access violation (exit code 0xC0000005) when it is stopped while files are being saved into its folder, as a merge or a formatter does. Stopping removed the backstop file watch through `@parcel/watcher`, and its 2.6.0 can end the process at that moment (its issue 262): of 80 daemons stopped that way during saves, 7 died before "Daemon stopped". A daemon that is about to exit (stopped by its hub, handing its place to the next daemon, or ended by Ctrl+C) now leaves that watch for the exit to close: 0 of 80 in the same run.
+
 ## [1.0.48] - 2026-12-05
 
 ### Changed
@@ -479,7 +487,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.48...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.49...HEAD
+[1.0.49]: https://github.com/EnderexDev/Quack/compare/v1.0.48...v1.0.49
 [1.0.48]: https://github.com/EnderexDev/Quack/compare/v1.0.47...v1.0.48
 [1.0.47]: https://github.com/EnderexDev/Quack/compare/v1.0.46...v1.0.47
 [1.0.46]: https://github.com/EnderexDev/Quack/compare/v1.0.45...v1.0.46

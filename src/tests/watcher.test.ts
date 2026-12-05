@@ -303,7 +303,7 @@ test("without the backstop an overflow still rescans and finds the burst", { ski
 test("the backstop loads a copy, so the shipped binary can still be replaced by an update", { skip: process.platform !== "win32" || process.arch !== "x64" }, async () => {
   const { shippedBinary } = await import("../fs/backstopWatcher.js");
   const binary = shippedBinary();
-  assert.ok(binary, "@parcel/watcher-win32-x64 is installed");
+  assert.ok(binary, "the watcher binary is there (vendor/parcel-watcher)");
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "quack-backstop-"));
   try {
     const install = path.join(scratch, "install", "watcher.node");
@@ -388,3 +388,179 @@ test("the backstop never asks for Watchman, whose check opened a Terminal window
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+// The native unsubscribe of @parcel/watcher 2.6.0 can end the process (parcel-bundler/watcher
+// issue 262: it frees the watch on a libuv thread while the watcher thread still reads from it),
+// and only with writes landing in the folder at that moment. A daemon stops its watcher just
+// before it exits, so there the unsubscribe buys nothing: the exit closes the handle.
+
+/** A backstop that only counts, and whose subscribe waits for `gate` when given one */
+function countingBackstop(gate?: Promise<void>) {
+  const calls = { subscribed: 0, unsubscribed: 0, callbacks: [] as ((error: Error | null, events: { path: string; type: "create" }[]) => void)[] };
+  const loader: typeof FileWatcher.backstopLoader = () => ({
+    loadedFrom: "counting",
+    subscribe: async (_dir, callback) => {
+      calls.subscribed++;
+      calls.callbacks.push(callback as (typeof calls.callbacks)[number]);
+      await gate;
+      return {
+        unsubscribe: async () => {
+          calls.unsubscribed++;
+        },
+      };
+    },
+  });
+  return { calls, loader };
+}
+
+for (const exiting of [true, false]) {
+  test(`a watcher stopped ${exiting ? "as its process exits leaves the native watch alone" : "in a process that goes on removes the native watch"}`, async () => {
+    const backstop = countingBackstop();
+    const loader = FileWatcher.backstopLoader;
+    FileWatcher.backstopLoader = backstop.loader;
+    try {
+      await withNativeWatcher(async (root, events, settle, watcher) => {
+        assert.ok((watcher as unknown as { backstopSub: unknown }).backstopSub, "the backstop watch is live");
+        await watcher.stop(exiting ? { exiting: true } : undefined);
+        // The watch left behind still reports: nothing of it reaches the daemon
+        for (const callback of backstop.calls.callbacks) callback(null, [{ path: path.join(root, "After.luau"), type: "create" }]);
+        fs.writeFileSync(path.join(root, "After.luau"), "x");
+        await settle();
+        assert.deepEqual(events, []);
+      });
+    } finally {
+      FileWatcher.backstopLoader = loader;
+    }
+    assert.equal(backstop.calls.subscribed, 1, "the backstop was subscribed (or this proves nothing)");
+    assert.equal(backstop.calls.unsubscribed, exiting ? 0 : 1);
+  });
+
+  test(`a watcher stopped ${exiting ? "as its process exits, while its native watch is still starting, leaves that watch alone too" : "while its native watch is still starting removes it once it is there"}`, async () => {
+    let open!: () => void;
+    const backstop = countingBackstop(new Promise<void>((resolve) => (open = resolve)));
+    const loader = FileWatcher.backstopLoader;
+    FileWatcher.backstopLoader = backstop.loader;
+    const prevLive = config.liveFsSync;
+    config.liveFsSync = { ...prevLive, watcher: "native" };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "quack-watch-"));
+    try {
+      const watcher = new FileWatcher();
+      watcher.watch(root);
+      assert.equal(backstop.calls.subscribed, 1, "the backstop was asked for (or this proves nothing)");
+      const stopped = watcher.stop(exiting ? { exiting: true } : undefined);
+      if (exiting) {
+        // On the way out nothing waits for a watch that is still starting
+        assert.equal(await Promise.race([stopped.then(() => "stopped"), wait(500).then(() => "waiting")]), "stopped");
+      }
+      open();
+      await stopped;
+      await wait(20);
+      assert.equal(backstop.calls.unsubscribed, exiting ? 0 : 1);
+    } finally {
+      open();
+      FileWatcher.backstopLoader = loader;
+      config.liveFsSync = prevLive;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+/**
+ * A real daemon process (dist/cli.js or dist/index.js) with a backstop that writes down each
+ * subscribe and unsubscribe, ended one way; returns its exit code and what the backstop saw.
+ * Windows cannot deliver a signal to a child (kill() ends it with no handler run), so the
+ * signal handlers are run by emitting the signal inside the daemon, asked for over IPC.
+ */
+async function endDaemon(entry: "cli.js" | "index.js", way: "shutdown" | "export" | "SIGINT" | "SIGTERM"): Promise<{ code: number | null; marks: string[]; log: string }> {
+  const { spawn } = await import("node:child_process");
+  const net = await import("node:net");
+  const { fileURLToPath, pathToFileURL } = await import("node:url");
+  const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "quack-exit-"));
+  try {
+    const folder = path.join(scratch, "Game");
+    fs.mkdirSync(folder);
+    const port = await new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, "127.0.0.1", () => {
+        const free = (probe.address() as import("node:net").AddressInfo).port;
+        probe.close(() => resolve(free));
+      });
+    });
+    // Its own APPDATA: its own config (index.js takes its port from there), nothing of the real one
+    const appData = path.join(scratch, "appdata");
+    fs.mkdirSync(path.join(appData, "quack"), { recursive: true });
+    fs.writeFileSync(path.join(appData, "quack", "config.json"), JSON.stringify({ port }));
+    const seed = path.join(scratch, "seed.json");
+    fs.writeFileSync(seed, JSON.stringify({
+      session: "S1",
+      placeId: 321,
+      data: [
+        { guid: "ss", className: "ServerStorage", name: "ServerStorage", path: ["ServerStorage"], parentGuid: "root" },
+        { guid: "s1", className: "ModuleScript", name: "Kept", path: ["ServerStorage", "Kept"], parentGuid: "ss", source: "return 1\n" },
+      ],
+    }));
+    const marksFile = path.join(scratch, "marks.txt");
+    fs.writeFileSync(marksFile, "");
+    const preload = path.join(scratch, "preload.mjs");
+    fs.writeFileSync(preload, `
+      import fs from "node:fs";
+      const { FileWatcher } = await import(${JSON.stringify(pathToFileURL(path.join(dist, "fs", "watcher.js")).href)});
+      const mark = (name) => fs.appendFileSync(${JSON.stringify(marksFile)}, name + "\\n");
+      FileWatcher.backstopLoader = () => ({
+        loadedFrom: "marking",
+        subscribe: async () => {
+          mark("subscribe");
+          return { unsubscribe: async () => mark("unsubscribe") };
+        },
+      });
+      process.on("message", (signal) => process.emit(signal));
+    `);
+    const token = "t".repeat(48);
+    const logFile = path.join(scratch, "daemon.log");
+    const logFd = fs.openSync(logFile, "a");
+    const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, path.join(dist, entry), ...(entry === "cli.js" ? ["--port", String(port), "--no-warn"] : [])], {
+      cwd: folder,
+      windowsHide: true,
+      stdio: ["ignore", logFd, logFd, "ipc"],
+      env: { ...process.env, APPDATA: appData, XDG_CONFIG_HOME: appData, QUACK_HUB_TOKEN: token, QUACK_HUB_PID: String(process.pid), QUACK_HUB_SEED: seed },
+    });
+    fs.closeSync(logFd);
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    try {
+      const marks = () => fs.readFileSync(marksFile, "utf8").split("\n").filter(Boolean);
+      const end = Date.now() + 30000;
+      while (!marks().includes("subscribe")) {
+        if (Date.now() > end || child.exitCode !== null) throw new Error(`the daemon never watched (exit ${child.exitCode}): ${fs.readFileSync(logFile, "utf8")}`);
+        await wait(25);
+      }
+      if (way === "shutdown" || way === "export") {
+        // The watch starts while the seed is applied, a moment before the daemon listens
+        const ask = () => fetch(`http://127.0.0.1:${port}/${way}`, { method: "POST", headers: { "x-quack-token": token, "content-type": "application/json" }, body: "{}" });
+        let res = await ask().catch(() => null);
+        for (let tries = 0; res === null && tries < 100; tries++) {
+          await wait(50);
+          res = await ask().catch(() => null);
+        }
+        assert.equal(res?.status, 200, res ? await res.text() : "the daemon never listened");
+      } else {
+        child.send(way);
+      }
+      const code = await Promise.race([exited, wait(20000).then(() => "running" as const)]);
+      if (code === "running") throw new Error(`the daemon did not exit: ${fs.readFileSync(logFile, "utf8")}`);
+      return { code, marks: marks(), log: fs.readFileSync(logFile, "utf8") };
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await exited;
+    }
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+for (const [entry, way] of [["cli.js", "shutdown"], ["cli.js", "export"], ["cli.js", "SIGINT"], ["cli.js", "SIGTERM"], ["index.js", "SIGINT"], ["index.js", "SIGTERM"]] as const) {
+  test(`a daemon (${entry}) ended by ${way === "export" ? "a single-step handoff" : way === "shutdown" ? "its hub's shutdown" : way} exits without the native unsubscribe`, { timeout: 60000 }, async () => {
+    const ended = await endDaemon(entry, way);
+    assert.equal(ended.code, 0, ended.log);
+    assert.deepEqual(ended.marks, ["subscribe"], ended.log);
+  });
+}

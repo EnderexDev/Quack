@@ -374,7 +374,7 @@ const stopLiveDaemon = async (signal: string): Promise<void> => {
   log.info(`Received ${signal}, shutting down...`);
 
   try {
-    await liveDaemon.stop();
+    await liveDaemon.stop({ exiting: true });
     process.exit(0);
   } catch (error) {
     throw new Error(`Failed to stop daemon cleanly: ${error}`);

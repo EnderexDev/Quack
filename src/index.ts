@@ -388,7 +388,9 @@ export class SyncDaemon {
     this.handedOff = true;
     if (this.afterTakeoverTimer) clearTimeout(this.afterTakeoverTimer);
     const stoppedAt = Date.now();
-    if (phase !== "final") await this.fileWatcher.stop();
+    // This daemon exits once the answer is out (hubLink's /export), so the native watch is left
+    // for the exit to close (FileWatcher.stop)
+    if (phase !== "final") await this.fileWatcher.stop({ exiting: true });
     // The pending deletes just applied may have removed files: saved before the successor reads
     this.studioWrites.flush();
 
@@ -667,7 +669,7 @@ export class SyncDaemon {
   private async shutdownForHub(): Promise<void> {
     this.hubLink?.stop();
     try {
-      await this.stop();
+      await this.stop({ exiting: true });
     } finally {
       clearHubLock(process.cwd(), process.pid);
       process.exit(0);
@@ -2376,9 +2378,12 @@ export class SyncDaemon {
   }
 
   /**
-   * Stop the daemon
+   * Stop the daemon. `exiting`: the caller ends the process right after (process.exit), so the
+   * watcher leaves its native watch for the exit to close (FileWatcher.stop). Without it the
+   * daemon is taken apart whole, as a process that goes on needs (the tests stop daemons in
+   * their own process).
    */
-  public async stop(): Promise<void> {
+  public async stop(options: { exiting?: boolean } = {}): Promise<void> {
     if (this.stopPromise) {
       return this.stopPromise;
     }
@@ -2402,7 +2407,7 @@ export class SyncDaemon {
       }
       this.guidToInode.clear();
       this.studioWrites.flush();
-      await this.fileWatcher.stop();
+      await this.fileWatcher.stop({ exiting: options.exiting === true });
       this.ipc.send({ type: "daemonDisconnect" });
       await new Promise((resolve) => setTimeout(resolve, 50));
       await this.ipc.close();
@@ -2516,12 +2521,12 @@ if (isDirectRun) {
   process.on("SIGINT", async () => {
     console.log("\n");
     console.log("Received SIGINT, shutting down...");
-    await daemon.stop();
+    await daemon.stop({ exiting: true });
     process.exit(0);
   });
 
   process.on("SIGTERM", async () => {
-    await daemon.stop();
+    await daemon.stop({ exiting: true });
     process.exit(0);
   });
 }

@@ -10,6 +10,9 @@
  *
  * Windows only (the overflow is a Windows one). Loading it is optional: without the binary the
  * watcher falls back to rescanning on overflow, as before.
+ *
+ * The binary is Quack's own build, vendor/parcel-watcher: 2.6.0 with upstream PR 277, since the
+ * published 2.6.0 can end the process on an unsubscribe (its README has the why and the how).
  */
 import { createHash, randomBytes } from "crypto";
 import * as fs from "fs";
@@ -54,19 +57,29 @@ interface ParcelBinding {
  */
 export const PARCEL_OPTIONS = { backend: "windows" } as const;
 
+/** The published binary: used only when vendor/parcel-watcher is gone and this is installed again */
 const PACKAGE = "@parcel/watcher-win32-x64";
+/** The binary this repo carries, from its root (vendor/parcel-watcher/README.md) */
+export const VENDORED_BINARY = ["vendor", "parcel-watcher", "win32-x64", "watcher.node"] as const;
 /** The name bundle-hub.mjs gives the binary next to daemon.mjs */
 export const BUNDLED_BINARY = "watcher.node";
 
 const require = createRequire(import.meta.url);
 
-/** Where the binary the app (or node_modules) ships is; null when it is not there */
+/**
+ * Where the binary the app (or this repo) ships is; null when it is not there. bundle-hub.mjs
+ * copies the file this returns, so `npm test` and the app load the same bytes.
+ */
 export function shippedBinary(): string | null {
   if (process.platform !== "win32" || process.arch !== "x64") return null;
+  const here = path.dirname(fileURLToPath(import.meta.url));
   if (BUNDLED) {
-    const file = path.join(path.dirname(fileURLToPath(import.meta.url)), BUNDLED_BINARY);
+    const file = path.join(here, BUNDLED_BINARY);
     return fs.existsSync(file) ? file : null;
   }
+  // dist/fs (or src/fs under tsx): two folders below the repo's root
+  const vendored = path.join(here, "..", "..", ...VENDORED_BINARY);
+  if (fs.existsSync(vendored)) return vendored;
   try {
     return require.resolve(PACKAGE);
   } catch {

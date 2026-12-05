@@ -5,7 +5,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -45,8 +44,13 @@ export async function bundleHub(outDir = path.join(root, "app", "src-tauri", "re
   // The daemon's backstop watcher (src/fs/backstopWatcher.ts), a native binary esbuild cannot
   // inline; the daemon loads a copy of it, so an install can overwrite this one. The app ships
   // on Windows x64, where a bundle without it is an error; elsewhere there is no such binary
+  // The file is the one the unbundled daemon loads (vendor/parcel-watcher, Quack's own build):
+  // asked of the daemon's own code, so the tests and the app cannot drift to different binaries
   const shipsWatcher = process.platform === "win32" && process.arch === "x64";
-  const watcherBinary = shipsWatcher ? fs.readFileSync(createRequire(import.meta.url).resolve("@parcel/watcher-win32-x64")) : null;
+  const { shippedBinary } = await import(pathToFileURL(path.join(root, "dist", "fs", "backstopWatcher.js")).href);
+  const watcherFile = shipsWatcher ? shippedBinary() : null;
+  if (shipsWatcher && !watcherFile) throw new Error("the backstop watcher's binary is missing (vendor/parcel-watcher/win32-x64/watcher.node)");
+  const watcherBinary = watcherFile ? fs.readFileSync(watcherFile) : null;
   if (watcherBinary) fs.writeFileSync(path.join(outDir, "watcher.node"), watcherBinary);
   // Quack Test's engine: the pinned Lune (downloaded and checked once per checkout) and the
   // runtime's Luau files, flat (quacktest-main.luau...) next to the hub, which copies them to its

@@ -1,3 +1,6 @@
 *.luau text eol=lf
 **/StudioWidgets/** linguist-vendored
 **/Packages/** linguist-vendored
+# A patch is applied byte for byte, and the upstream source it patches is LF
+vendor/parcel-watcher/pr277.diff text eol=lf
+*.node binary

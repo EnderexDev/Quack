@@ -55,6 +55,8 @@ export class FileWatcher {
   private backstopPending: Promise<unknown> | null = null;
   /** Bumped on each start and stop: a callback or subscription of an older one is ignored */
   private backstopGeneration = 0;
+  /** Set by a stop on the way out of the process: a watch that finishes starting is left alone */
+  private exiting = false;
   // What Studio is believed to hold per script: the last content sent or written from Studio
   private lastKnownSource: Map<string, string> = new Map();
   private emptyRecheck: Set<string> = new Set();
@@ -68,6 +70,7 @@ export class FileWatcher {
       log.warn("Watcher already running, stopping it first");
       this.stop();
     }
+    this.exiting = false;
 
     log.info(`Starting file watcher on: ${directory}`);
 
@@ -202,8 +205,8 @@ export class FileWatcher {
     this.backstopPending = backstop
       .subscribe(root, callback, [])
       .then((subscription) => {
-        // Stopped while it started: closeBackends awaits this unsubscribe
-        if (generation !== this.backstopGeneration) return subscription.unsubscribe().catch(() => {});
+        // Stopped while it started: closeBackends awaits this unsubscribe (none on the way out)
+        if (generation !== this.backstopGeneration) return this.exiting ? undefined : subscription.unsubscribe().catch(() => {});
         this.backstopSub = subscription;
         log.info(
           `Backstop watch live (load ${Math.round(loadMs)} ms, ready ${Math.round(performance.now() - started)} ms): ` +
@@ -218,8 +221,17 @@ export class FileWatcher {
       });
   }
 
-  /** Stops both OS watches (stop() and tests that fake events the OS lost) */
-  private async closeBackends(): Promise<void> {
+  /**
+   * Stops both OS watches (stop() and tests that fake events the OS lost).
+   *
+   * With `exiting` the backstop is only disowned: its callbacks are ignored from here on (the
+   * generation), and the process exit ends the watch. @parcel/watcher 2.6.0's unsubscribe frees
+   * the native watch on a libuv thread while its watcher thread may still be reading events
+   * from it (parcel-bundler/watcher issue 262), an access violation that ended 9 of 80 daemons
+   * stopped while files were being saved (05/12/26). A process that goes on still unsubscribes:
+   * a watch left behind there would hold the folder for good.
+   */
+  private async closeBackends(exiting = false): Promise<void> {
     this.nativeWatcher?.close();
     this.nativeWatcher = null;
     // Everything taken before the first await: watch() restarts without waiting for this
@@ -228,6 +240,7 @@ export class FileWatcher {
     const subscription = this.backstopSub;
     this.backstopPending = null;
     this.backstopSub = null;
+    if (exiting) return;
     await pending;
     await subscription?.unsubscribe().catch(() => {});
   }
@@ -646,9 +659,12 @@ export class FileWatcher {
   }
 
   /**
-   * Stop watching
+   * Stop watching. `exiting`: the process is about to exit, so the native backstop watch is
+   * left for the exit to close instead of being unsubscribed (see closeBackends). Only for a
+   * caller that ends in process.exit: a watch left behind keeps reading the folder until then.
    */
-  public async stop(): Promise<void> {
+  public async stop(options: { exiting?: boolean } = {}): Promise<void> {
+    if (options.exiting) this.exiting = true;
     if (this.rescanTimer) {
       clearTimeout(this.rescanTimer);
       this.rescanTimer = null;
@@ -658,7 +674,7 @@ export class FileWatcher {
     // clearing after an await would wipe what the new watch already queued
     let closing: Promise<void> | null = null;
     if (this.nativeWatcher) {
-      closing = this.closeBackends();
+      closing = this.closeBackends(options.exiting === true);
       log.info("File watcher stopped");
     }
 
