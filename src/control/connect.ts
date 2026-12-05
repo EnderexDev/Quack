@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { run } from "../merge/cli.js";
+import { AI_CLIENTS_FILE, PROFILE_VAR, testProfile, type TestProfile } from "../testProfile.js";
 import { GUARD_MATCHER } from "./guard.js";
 import { CODEX_REVIEW_MATCHER, REVIEW_MATCHER } from "./review.js";
 import { markers, rule } from "./rule.js";
@@ -223,8 +224,36 @@ async function status(target: Target, info: FlavorInfo, env: ClientsEnv): Promis
   }
 }
 
-export function listClients(info: FlavorInfo, env: ClientsEnv): Promise<ClientStatus[]> {
+export async function listClients(info: FlavorInfo, env: ClientsEnv): Promise<ClientStatus[]> {
+  const test = testProfile(env.env ?? {});
+  if (test) return testProfileClients(test);
   return Promise.all(findTargets(env).map((target) => status(target, info, env)));
+}
+
+/** In a test profile, no AI client is installed: the three default targets, each not installed */
+export const TEST_PROFILE_CLIENTS: readonly ClientStatus[] = CLIENTS.map((client) => ({ client, id: client, label: LABELS[client], installed: false, connected: false }));
+
+/**
+ * What `ai-clients` answers in a test profile (testProfile.ts): the clients in the profile's
+ * ai-clients.json (the harness writes one per state of the Connect to AI dialog it captures),
+ * read on every call, or TEST_PROFILE_CLIENTS without one. No CLI runs and no real folder is read.
+ * A profile that is not usable, or a file that is not a list of clients, is an error.
+ */
+export function testProfileClients(profile: TestProfile): ClientStatus[] {
+  if (!("root" in profile)) throw new Error(profile.problem);
+  const file = path.join(profile.root, AI_CLIENTS_FILE);
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (missing(error)) return TEST_PROFILE_CLIENTS.map((c) => ({ ...c }));
+    throw error;
+  }
+  const list = JSON.parse(text);
+  const valid = Array.isArray(list) && list.every((c) => c && typeof c === "object" && CLIENTS.includes(c.client) && typeof c.id === "string" && typeof c.label === "string"
+    && typeof c.installed === "boolean" && typeof c.connected === "boolean");
+  if (!valid) throw new Error(`${file} is not a list of AI clients`);
+  return list;
 }
 
 async function connectOne(target: Target, info: FlavorInfo, server: ServerCommand, env: ClientsEnv): Promise<void> {
@@ -453,6 +482,9 @@ function installReview(target: Target, env: ClientsEnv, name: string, review: { 
  * written.
  */
 export async function connectClients(info: FlavorInfo, server: ServerCommand, env: ClientsEnv, only: string[] = [], exact = false): Promise<ClientStatus[]> {
+  // A test profile never writes into the AI clients' real config folders
+  const test = testProfile(env.env ?? {});
+  if (test) throw new Error(`not in a test profile (${"root" in test ? PROFILE_VAR : test.problem})`);
   const targets = findTargets(env);
   const before = await Promise.all(targets.map((t) => status(t, info, env)));
   const problems = new Map<string, string>();

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const ui = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "ui");
 const read = (name: string) => fs.readFileSync(path.join(ui, name), "utf8").replace(/\r\n/g, "\n");
-const js = () => ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js"].map(read).join("\n");
+const js = () => ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js", "windowcontrols.js"].map(read).join("\n");
 const html = () => ["index.html", "tray.html"].map(read).join("\n");
 
 /**
@@ -37,13 +37,13 @@ const API: Record<string, number> = {
   "/api/registry": 2, "/api/rename": 1, "/api/setup-candidates": 1, "/api/unregister": 2,
 };
 
-/** The tabs of the main window's navigation, and every view it can show */
+/** The screens of the main window's navigation (the rail's icons since 04/12/26), and every view it can show */
 const NAV_VIEWS = ["output", "playtest", "merges", "analysis", "queue", "folder"];
 const VIEWS = [...NAV_VIEWS, "settings", "conflict"];
 
 /** The elements the scripts find by id */
 const IDS: Record<string, string[]> = {
-  "index.html": ["appUpdate", "ruleUpdate", "hubUpdate", "side", "main", "openCode", "mergeBadge", "analysisBadge"],
+  "index.html": ["appUpdate", "ruleUpdate", "hubUpdate", "side", "main", "openCode", "mergeBadge", "analysisBadge", "crumb", "rail"],
   "tray.html": ["tray", "list", "port", "open", "pause", "quit"],
 };
 
@@ -90,6 +90,8 @@ const KEYS = [
   "setupNoneFound", "setupNote", "setupUseExisting", "sharedConfig", "startWin", "studioClosed",
   "studioFor", "syncingNow", "takeEffectFolder", "takeEffectStudio", "takeOver", "tooBig",
   "upToDate", "updateLabel", "useDisk", "version", "wantsIn",
+  // The window's own buttons (app/ui/windowcontrols.js, 04/12/26)
+  "winClose", "winMaximize", "winMinimize", "winRestore",
 ];
 
 /** Strings picked by a ternary or a table: present as "key" in the scripts */
@@ -136,14 +138,16 @@ test("app inventory: every command, event and hub path the windows used is still
   assert.deepEqual(paths, [], `hub paths called from fewer places: ${paths.join(", ")}`);
 });
 
-test("app inventory: every view still has its tab and its renderer, and every wired id is in the page", () => {
+test("app inventory: every view still has its rail icon and its renderer, and every wired id is in the page", () => {
   const index = read("index.html");
   const main = read("main.js");
   for (const view of NAV_VIEWS) {
     assert.match(index, new RegExp(`<button class="[^"]*\\bnavlink\\b[^"]*" data-view="${view}"`), `the ${view} tab`);
   }
   for (const view of VIEWS) assert.ok(main.includes(`ui.view === "${view}"`), `the ${view} view`);
-  // The tab clicks and the app's own navigation still reach show()
+  // Settings is the rail's gear (it left the games panel, 04/12/26)
+  assert.match(index, /<button class="[^"]*\bnavlink\b[^"]*" data-view="settings"/, "the Settings gear");
+  // The icon clicks and the app's own navigation still reach show()
   assert.ok(main.includes(`for (const link of document.querySelectorAll(".navlink")) link.addEventListener("click", () => show(link.dataset.view));`));
   assert.ok(main.includes(`await listen("navigate"`));
   for (const [page, ids] of Object.entries(IDS)) {

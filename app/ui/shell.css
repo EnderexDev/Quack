@@ -1,74 +1,170 @@
-/* The window's shell: top bar and its tabs, the notices, the sidebar, and the game's page with its
-   header, numbers and the Output / Playtest log. Owner: the shared layer (approved in step 1).
+/* The window's shell: the title bar, the icon rail, the notices, the games panel, and the game's page
+   with its big title, numbers and the Output / Playtest log. Owner: the shared layer.
    Sizes in rem (px / 16), never px past a 2 px hairline: 1rem grows with the window (base.css).
-   Reuse controls.css (its list is at its top) before making a control here. */
-/* ---------- Shell: top bar, notices, sidebar ---------- */
-.app { --side-w: clamp(13.125rem, 19vw, 18.125rem); height: 100%; display: flex; flex-direction: column; gap: var(--gap); padding: 0 var(--gap) var(--gap); }
-.topbar { flex: none; height: 3.75rem; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); align-items: center; gap: var(--gap); }
-/* #openCode starts here and moves into the game's header (main.js renderMain) */
-.topbar #openCode { display: none; }
-.topbar .brand { padding-left: 0.625rem; }
-/* The game's views: one glass pill, the open one lit (neutral: the brand stays for the action) */
-.tabs { justify-self: start; display: inline-flex; gap: 0.125rem; padding: 0.25rem; border-radius: var(--r-pill); background: var(--glass); border: 1px solid var(--line); max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-.navlink { position: relative; display: inline-flex; align-items: center; gap: 0.4375rem; height: 2.125rem; padding: 0 0.9375rem; border-radius: var(--r-pill);
-  font-size: 0.84375rem; font-weight: 600; color: var(--muted); white-space: nowrap; transition: background-color var(--t-fast), color var(--t-fast); }
-.navlink:hover { color: var(--text); }
-.navlink.on { background: var(--surface-3); color: var(--text); }
-.navlink:disabled { opacity: .4; pointer-events: none; }
-/* A count that needs the user (conflicts, findings): the warning colour, dark figures */
-.navlink .n { display: inline-grid; place-items: center; min-width: 1.1875rem; height: 1.1875rem; padding: 0 0.375rem; border-radius: var(--r-pill); background: var(--warn); color: #1f1600; font-size: 0.6875rem; font-weight: 750; }
+   Reuse the kit (kit.css: its header lists the pieces) and controls.css before making a control
+   here; this file holds only what Quack needs on top of them.
 
-/* An app update, a hub update, the rule for AI: one line each, the button at the end */
-.card.update { flex: none; display: flex; align-items: center; gap: 0.875rem; padding: 0.625rem 0.625rem 0.625rem 1rem; border-radius: var(--r-lg); background: var(--glass); border: 1px solid var(--line); }
+   The layout (04/12/26, the new layout's spec; Quackify's src/styles/components/shell.css is the
+   model): loose panels with the kit's gap between them on the aura, the kit's icon rail on the
+   left (the game's six screens, Settings on the gear at its foot), the games panel beside it, and
+   the page. No footer and no third column: Quack has no player and no side queue.
+
+     .app (grid)  .topbar      the title bar, the whole width: logo, path, window buttons
+                  .rail        .kit-rail, from under the bar to the bottom
+                  .stage       .notices (loose one-line panels) over .body (.side | .main)
+
+   Kit classes the shell uses: .kit-rail, .kit-rail-item (.on), .kit-rail-fill, .kit-panel (rail,
+   games panel, notices, banners and the empty pages), .kit-card (each number, the log;
+   the screens draw their own), .kit-title + .kit-dim (the big title),
+   .kit-stat, .kit-stat-label, .kit-stat-value (the numbers), .kit-corner-btn (a card's button),
+   .window-controls and .window-layer (task A). */
+.app { --side-w: clamp(13.125rem, 19vw, 18.125rem);
+  height: 100%; display: grid; grid-template-columns: var(--kit-rail-w) minmax(0, 1fr); grid-template-rows: var(--kit-titlebar-h) minmax(0, 1fr);
+  column-gap: var(--kit-gap); padding: 0 var(--kit-gap) var(--kit-gap); }
+
+/* ---------- Title bar ---------- */
+/* The window's title bar (no Windows frame: decorations false in both tauri confs). Its empty
+   area, the brand, the path and the gaps between the window buttons drag the window
+   (data-tauri-drag-region in index.html and windowcontrols.js; a double click maximises); the
+   window buttons do not. Every element in the bar carries a drag attribute or is a button: a
+   bare wrapper would stop the drag where it lies (Tauri drags a bare region only on itself).
+   With a dialog open, the kit's window layer (windowcontrols.js windowLayer, kit.css
+   .window-layer) lays the bar's drag area and the buttons again over the dim, measured on this
+   bar: the window buttons stay its direct child */
+:root { --kit-titlebar-h: 3.75rem; }
+.topbar { grid-column: 1 / -1; height: var(--kit-titlebar-h); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: var(--kit-gap); }
+/* The kit's icons are 12 px by their attributes; in rem they grow with the window */
+.window-controls svg { width: 0.75rem; height: 0.75rem; }
+.topbar .brand { padding-left: 0.625rem; }
+/* "Quack / game / screen": the logo is its first word */
+.crumb { display: flex; align-items: center; gap: 0.5rem; min-width: 0; height: 100%; font-size: 0.84375rem; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.crumb > * { flex: none; }
+.crumb .sep { color: var(--faint); }
+.crumb b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+
+/* ---------- The rail: the game's screens as the kit's icons ---------- */
+.rail { grid-row: 2; grid-column: 1; overflow: hidden; }
+.rail .kit-rail-item { position: relative; }
+.rail .kit-rail-item:disabled { opacity: .35; cursor: default; pointer-events: none; }
+.rail svg { width: 1.1875rem; height: 1.1875rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.rail svg .dots { stroke-width: 2.4; }
+.rail .gear svg { stroke-width: 2.2; }
+/* A count that needs the user (conflicts, findings), on the icon's corner, in the old tab
+   counter's colours: the warning colour, dark figures; a ring of the panel's colour sets it apart */
+.navlink .n { position: absolute; top: -0.25rem; right: -0.3125rem; display: inline-grid; place-items: center; min-width: 1.1875rem; height: 1.1875rem; padding: 0 0.3125rem;
+  border-radius: var(--r-pill); background: var(--warn); color: #1f1600; font-size: 0.6875rem; font-weight: 750; line-height: 1; box-shadow: 0 0 0 0.125rem #131317; }
+
+/* ---------- The stage: notices over the panels ---------- */
+.stage { grid-row: 2; grid-column: 2; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--kit-gap); }
+.notices { flex: none; display: flex; flex-direction: column; gap: var(--kit-gap); }
+.notices:not(:has(> :not(.hidden))) { display: none; }
+/* An app update, a hub update, the rule for AI: a loose panel each, one line, its button at the end */
+.update { flex: none; display: flex; align-items: center; gap: 0.875rem; padding: 0.5rem 0.5rem 0.5rem 1rem; }
 .update .pill { flex: none; color: var(--text); background: var(--surface-2); border-color: var(--line); }
 .update .grow { color: var(--text-soft); font-size: 0.8125rem; line-height: 1.45; }
 .update .btn { flex: none; }
+/* Two lines at most, so the notice says its whole sentence ("...reconnects on its own") without
+   eating the page; one line in a short window (under 660 px, the number cards' breakpoint), so
+   the log keeps its room. Either way the whole text is the tooltip (main.js titleNotices), and a
+   text longer than that is cut there (capture.mjs SHELL_PROBE reports it) */
+.update .grow, .top > .card .grow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+@media (max-height: 659.98px) {
+  .update .grow, .top > .card .grow { display: block; -webkit-line-clamp: none; line-clamp: none; white-space: nowrap; text-overflow: ellipsis; }
+}
 /* A notice's own action (here and the banners over a game) is light, not brand: the brand stays
    on the game's main action */
 .update .btn.yellow, .update .btn.yellow:hover, .top > .card .btn.yellow, .top > .card .btn.yellow:hover { background: var(--text); color: #111114; }
 .update .btn.yellow:hover, .top > .card .btn.yellow:hover { filter: brightness(0.92); }
 .top > .card .pill { color: var(--text); background: var(--surface-2); border-color: var(--line); }
+/* The banners over a game (paused, pick an AI): the kit's loose panel, as the notices
+   (controls.css .card, linked after the kit, would put its own surface back) */
+.top > .card.kit-panel { display: flex; align-items: center; gap: 0.875rem; padding: 0.5rem 0.5rem 0.5rem 1rem; background: var(--kit-panel-bg); border-radius: var(--kit-r-panel); }
 
-.body { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); gap: var(--gap); }
-.side { display: flex; flex-direction: column; gap: 0.125rem; min-height: 0; overflow-y: auto; padding: 0.625rem; border-radius: var(--r-lg); background: var(--glass); border: 1px solid var(--line); }
+.body { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); gap: var(--kit-gap); }
+/* No games list to show (the hub is off): the page takes the panel's place */
+.side:empty { display: none; }
+.side:empty + .main { grid-column: 1 / -1; }
+
+/* ---------- The games panel (Settings: the index of its sections) ---------- */
+.side { display: flex; flex-direction: column; gap: 0.125rem; min-height: 0; overflow-y: auto; padding: 0.875rem 0.625rem 0.625rem; }
+.side-title { flex: none; padding: 0.125rem 0.625rem 0.5rem; font-family: var(--display); font-size: 0.9375rem; font-weight: 600; color: var(--text); }
 .side .label { padding: 0.75rem 0.625rem 0.375rem; }
-.side .label:first-child { padding-top: 0.375rem; }
-.side .game { background: transparent; color: var(--muted); min-height: 2.625rem; padding: 0 0.75rem; }
+.side .side-title + .label { padding-top: 0.25rem; }
+.side .game { background: transparent; color: var(--muted); min-height: 2.625rem; padding: 0 0.75rem; border-radius: 0.75rem; border: 1px solid transparent; }
 .side .game b { font-weight: 600; }
 .side .game:hover { background: var(--surface-2); color: var(--text); }
-.side .game.sel { background: var(--surface-3); color: var(--text); }
+.side .game.sel { background: var(--surface-2); border-color: var(--line); color: var(--text); }
 .side > .grow { min-height: 0.75rem; }
-.side-add { flex: none; display: flex; align-items: center; justify-content: center; min-height: 2.5rem; margin-bottom: 0.25rem; border-radius: var(--r-md); border: 1.5px dashed var(--line-strong);
+.side-add { flex: none; display: flex; align-items: center; justify-content: center; min-height: 2.5rem; border-radius: 0.75rem; border: 1.5px dashed var(--line-strong);
   color: var(--muted); font-size: 0.8125rem; font-weight: 600; transition: border-color var(--t-fast), color var(--t-fast); }
 .side-add:hover { color: var(--text); border-color: var(--muted); }
-/* ---------- The game's page: header, numbers, Output and Playtest ---------- */
-.main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 1.125rem; padding: 1.375rem 1.5rem 1.25rem; border-radius: var(--r-lg); background: var(--glass); border: 1px solid var(--line); }
-.top { display: flex; flex-direction: column; gap: 1.125rem; flex: none; }
-.content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.head { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; }
-.head-row { display: flex; align-items: center; gap: 1rem; min-width: 0; }
-.head h1 { flex: 1; min-width: 0; margin: 0; font-size: clamp(1.5rem, 0.8vw + 1rem, 2rem); line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.head-row #openCode { flex: none; display: inline-flex; }
-.meta { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+/* Settings' index of sections, moved here by renderSettings into #setIndexSlot: the panel's
+   navigation, with no title of its own (the page's big title says Settings). Its buttons keep
+   views-settings.css's look. The slot fills the panel from its top and the index scrolls inside
+   it; the page beside it gives its list the whole width */
+.side-index { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.side .set-index { flex: 1; min-height: 0; overflow-y: auto; }
+.main .set-body:not(:has(> .set-index)) { grid-template-columns: minmax(0, 1fr); }
 
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
-.top .stats { max-width: 47.5rem; }
-.stat { position: relative; display: flex; flex-direction: column; gap: 0.25rem; padding: 0.75rem 1rem 0.8125rem; border-radius: var(--r-md); background: var(--surface-1); border: 1px solid var(--line); text-align: left; min-width: 0; }
-.stat .label { order: -1; text-transform: none; letter-spacing: 0; font-size: 0.78125rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stat .v { font-family: var(--display); font-size: 1.5rem; line-height: 1.1; font-weight: 700; letter-spacing: -0.01em; color: var(--text); font-variant-numeric: tabular-nums; }
-.stat.link { cursor: pointer; transition: background-color var(--t-fast), border-color var(--t-fast); }
-.stat.link:hover { background: var(--surface-2); border-color: var(--line-strong); }
-.stat.warn .v { color: var(--warn); }
-.stat.bad .v { color: var(--bad-soft); }
-/* A short window (the minimum is 560 px) keeps the log readable: the numbers go to one line */
-@media (max-height: 660px) {
-  .main { gap: 0.875rem; padding-top: 1.125rem; }
-  .top { gap: 0.875rem; }
-  .top .stat { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 0.625rem; padding: 0.5625rem 0.875rem; }
-  .top .stat .v { font-size: 1.125rem; }
+/* ---------- The game's page: big title, numbers, Output and Playtest ---------- */
+/* No panel of its own: the title lies on the aura and each block below is a loose card. Every
+   game screen draws its own loose cards in #content, which is no card itself (views-merges.css,
+   views-queue.css), and Settings the same way (views-settings.css); only the empty pages are one
+   .kit-panel (main.js renderMain) */
+.main { container: main / inline-size; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: var(--kit-gap); }
+.main.kit-panel { padding: 1.375rem 1.5rem 1.25rem; }
+.top { display: flex; flex-direction: column; gap: var(--kit-gap); flex: none; }
+.content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* The big title (.kit-title): the game, and dimmed after it (.kit-dim, outside the h1 that holds
+   only the name) the screen open. Studio's state beside it, the game's main action ("Open in",
+   the one brand-coloured control) at the end, the facts under it. .head-row only groups them for
+   the views' own rules (views-merges.css): the grid is .head's */
+.head { display: grid; grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr) auto; grid-template-areas: "title status . open" "meta meta meta meta";
+  align-items: center; column-gap: 0.875rem; row-gap: 0.625rem; min-width: 0; padding: 0.375rem 0.25rem 0.25rem; }
+.head-row { display: contents; }
+.head-title { grid-area: title; display: flex; align-items: baseline; gap: 0.625rem; min-width: 0; }
+.head .kit-title { font-family: var(--display); white-space: nowrap; }
+.head h1 { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.head-screen { flex: none; }
+.head-status { grid-area: status; }
+.head #openCode { grid-area: open; display: inline-flex; }
+.meta { grid-area: meta; display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+/* A narrow page: the title keeps its row with the action, Studio's state leads the facts */
+@container main (max-width: 44rem) {
+  .head { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "title title open" "status meta meta"; }
+  .head .kit-title { font-size: 1.75rem; }
 }
 
-.log { flex: 1; overflow: auto; padding: 0.125rem 1rem 0.875rem; font-size: 0.75rem; line-height: 1.75; user-select: text; }
+/* The game's numbers: a .kit-card each with the kit's big thin number (the Queue's Today tiles
+   use the same pieces under their own scope, views-queue.css .qtile) */
+.nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--kit-gap); }
+.num { min-width: 0; padding: 0.875rem 1.125rem 1rem; }
+.num .kit-stat-label { font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 2.25rem; }
+.num .kit-stat-value { font-family: var(--display); font-variant-numeric: tabular-nums; }
+.num .kit-corner-btn { top: 0.625rem; right: 0.625rem; }
+.num .kit-corner-btn svg { width: 0.75rem; height: 0.75rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.num.link { cursor: pointer; transition: background-color var(--t-fast), border-color var(--t-fast); }
+.num.link:hover { background: color-mix(in srgb, var(--kit-panel-bg) 70%, var(--surface-3)); border-color: var(--line-strong); }
+.num.link:hover .kit-corner-btn { color: var(--text); background: var(--surface-2); }
+.num.warn .kit-stat-value { color: var(--warn); }
+/* A short window (the minimum is 560 px) keeps the log readable: the numbers go to one line */
+@media (max-height: 660px) {
+  .head { padding-top: 0.125rem; row-gap: 0.5rem; }
+  .head .kit-title { font-size: 1.625rem; }
+  .num { padding: 0.5rem 0.875rem; }
+  .num .kit-stat { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 0.625rem; }
+  .num .kit-stat-value { font-size: 1.5rem; }
+  .num .kit-stat-value small { font-size: 0.75rem; }
+  .num .kit-stat-label { padding-right: 0; }
+  .num .kit-corner-btn { display: none; }
+}
+
+/* The log: a .kit-card of its own, its heading and Live in the corner (controls.css .panel, linked
+   after the kit, would put its darker well and smaller corners back) */
+.log-panel.kit-card { padding: 0; background: var(--kit-panel-bg); border-radius: var(--kit-r-panel); }
+.log-panel .panel-top { padding: 0.875rem 0.875rem 0.5rem 1.125rem; }
+.log { flex: 1; overflow: auto; padding: 0.125rem 1.125rem 0.875rem; font-size: 0.75rem; line-height: 1.75; user-select: text; }
 .log .ln { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-soft); }
 .log .t { color: var(--faint); } .log .msg { color: var(--text-soft); }
 .log .ok { color: var(--live); } .log .chg { color: var(--warn); } .log .del { color: var(--bad); }
@@ -80,4 +176,9 @@
 .log .src { color: var(--faint); }
 .offline { margin: auto; text-align: center; display: flex; flex-direction: column; gap: 0.875rem; align-items: center; max-width: 27.5rem; color: var(--muted); }
 .offline h2 { margin: 0; font-size: 1.5rem; }
-.top > .card { display: flex; align-items: center; gap: 0.875rem; padding: 0.625rem 0.625rem 0.625rem 1rem; }
+/* The kit's card writes the text colour; the log inherits the softer body colour, as before */
+.log-panel.kit-card { color: inherit; }
+/* Settings' title: the word whole ("Configurações" broke at 820 px), the
+   search beside it gives way instead */
+.main .set-title h1 { flex: none; overflow-wrap: normal; }
+.main .set-title .search-field { flex: 1 1 10rem; width: auto; min-width: 0; max-width: 17.5rem; margin-left: auto; }

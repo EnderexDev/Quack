@@ -5,7 +5,8 @@
   kept for the logo and the screen's main action or state; everything else is neutral.
 
   The styles are split by owner, linked by index.html and tray.html in this order (a later file
-  wins a tie): base.css (fonts, tokens, page), controls.css (the shared controls: read its list
+  wins a tie): base.css (fonts, tokens, page), kit.css (the pieces shared with the other Quack
+  apps, copied from Quackify: the window buttons), controls.css (the shared controls: read its list
   before making a new one), shell.css (top bar, notices, sidebar, the game's page, Output and
   Playtest), views-merges.css (Merges, Conflict, Analysis), views-queue.css (Queue, Folder),
   views-settings.css (Settings), dialogs.css (dialogs, menu, toast, Connect to AI), tray.css.
@@ -22,6 +23,9 @@
   --bg: #0a0a0c;
   --glass: rgba(16, 16, 21, 0.62);
   --glass-strong: rgba(22, 22, 28, 0.94);
+  /* A dialog's own background: --glass-strong's colour with nothing behind it showing through
+     (the owner's call, 04/12/26: the page's text read faintly through a dialog) */
+  --dialog-bg: rgb(22, 22, 28);
   --surface-1: rgba(255, 255, 255, 0.045);
   --surface-2: rgba(255, 255, 255, 0.08);
   --surface-3: rgba(255, 255, 255, 0.14);
@@ -42,6 +46,11 @@
   --aura-cool: #3a3f8f;
   --r-sm: 0.5rem; --r-md: 0.875rem; --r-lg: 1.25rem; --r-pill: 999px;
   --gap: 0.625rem;
+  /* The kit's panels and cards (kit.css .kit-panel, .kit-card) in Quack's glass. No blur: the
+     WebView runs with --disable-gpu, where a backdrop filter repaints on the CPU (the aura note
+     below). Both in one place, so the blur can come or go with one line */
+  --kit-panel-bg: var(--glass);
+  --kit-blur: none;
   --shadow-popup: 0 1.25rem 3.125rem rgba(0, 0, 0, 0.5);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --t-fast: 150ms;

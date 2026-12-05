@@ -1,6 +1,7 @@
 // The main window: games on the left, the chosen game's output, playtest, merges and folder
 // on the right, plus the conflict view and settings.
 import { api, h, invoke, listen, nameOf, popIn, shortPath, start, toast } from "./common.js";
+import { relabelWindowControls, windowControls, windowLayer } from "./windowcontrols.js";
 import { applyStatic, duration, getLanguage, t, tn } from "./i18n.js";
 import { every } from "./idle.js";
 import { modelChoice, modelLabel, modelPill } from "./aiview.js";
@@ -41,6 +42,7 @@ const main = document.getElementById("main");
 const openCode = document.getElementById("openCode");
 const mergeBadge = document.getElementById("mergeBadge");
 const analysisBadge = document.getElementById("analysisBadge");
+const crumb = document.getElementById("crumb");
 
 const compact = (n) => (n === undefined || n === null ? "–" : new Intl.NumberFormat("en", { notation: "compact" }).format(n));
 const state = () => ui.hub.state;
@@ -140,7 +142,8 @@ function renderSide() {
   const s = state();
   // Redrawn only when what it shows changes: rebuilding the button under the pointer every
   // second would restart its hover lift
-  const key = JSON.stringify([ui.hub.online, ui.placeId, ui.view, getLanguage(),
+  // In Settings the panel holds only Settings' index: a game's change must not redraw it away
+  const key = ui.view === "settings" ? JSON.stringify([ui.hub.online, "settings", getLanguage(), !!s]) : JSON.stringify([ui.hub.online, ui.placeId, ui.view, getLanguage(),
     s?.places.map((p) => [p.placeId, p.name, p.conflicts]),
     s?.sessions.map((x) => [x.placeId, x.studioConnected]),
     s?.refused.map((r) => [r.placeId, r.placeName])]);
@@ -148,6 +151,13 @@ function renderSide() {
   sideKey = key;
   side.replaceChildren();
   if (!ui.hub.online || !s) return;
+  // Settings: the panel is its index of sections (renderSettings moves its index into the slot),
+  // with no title: the page's big title already says Settings, and so does the title bar's path
+  if (ui.view === "settings") {
+    side.append(h("div", { id: "setIndexSlot", class: "side-index" }));
+    return;
+  }
+  side.append(h("span", { class: "side-title" }, t("setGames")));
   const sessions = new Map(s.sessions.map((x) => [x.placeId, x]));
   const connected = s.places.filter((p) => sessions.get(p.placeId)?.studioConnected);
   const others = s.places.filter((p) => !sessions.get(p.placeId)?.studioConnected);
@@ -162,27 +172,66 @@ function renderSide() {
       class: "game", onclick: () => openRegister(r),
     }, h("span", { class: "dot bad" }), h("b", { class: "grow" }, nameOf(r)))));
   }
-  // Below the games: add one, and Settings, lit like a picked game while it is open
+  // Below the games: add one (Settings is the rail's gear)
   side.append(
     h("span", { class: "grow" }),
     h("button", { class: "side-add", onclick: () => openRegister(null) }, t("addFolder")),
-    h("button", { class: `game${ui.view === "settings" ? " sel" : ""}`, onclick: () => show("settings") }, h("span", { class: "ico sliders" }), h("b", { class: "grow" }, t("settings"))),
   );
+}
+
+/** A screen's name, as the rail's icon, the title bar's path and the big title say it */
+function viewName(view) {
+  if (view === "output") return t("output");
+  if (view === "playtest") return t("playtest");
+  if (view === "merges") return t("merges");
+  if (view === "analysis") return t("analysis");
+  if (view === "queue") return t("queue");
+  if (view === "folder") return t("folder");
+  if (view === "conflict") return t("conflictTitle");
+  if (view === "settings") return t("settings");
+  return "";
+}
+
+/** Sets an attribute only when it changed: renderNav runs on every hub poll, and a rewrite could reset a tooltip being shown */
+const setAttr = (node, name, value) => node.getAttribute(name) !== value && node.setAttribute(name, value);
+
+let crumbKey = "";
+/** The title bar's path after the logo: "/ game / screen", or "/ Settings" */
+function renderCrumb(place) {
+  const game = ui.hub.online && ui.view !== "settings" ? place : null;
+  const screen = ui.hub.online && (game || ui.view === "settings") ? viewName(ui.view) : "";
+  const key = JSON.stringify([game && nameOf(game), screen]);
+  if (key === crumbKey) return;
+  crumbKey = key;
+  const sep = () => h("span", { class: "sep" }, "/");
+  crumb.replaceChildren(...(game ? [sep(), h("b", {}, nameOf(game))] : []), ...(screen ? [sep(), h("span", {}, screen)] : []));
 }
 
 function renderNav() {
   applyStatic();
-  for (const link of document.querySelectorAll(".navlink")) {
-    link.classList.toggle("on", link.dataset.view === ui.view || (ui.view === "conflict" && link.dataset.view === "merges"));
-    link.disabled = !ui.placeId;
-  }
+  relabelWindowControls();
   const place = placeOf(ui.placeId);
-  mergeBadge.textContent = place?.conflicts ?? "";
-  mergeBadge.classList.toggle("hidden", !place?.conflicts);
   // The panel's findings and the production errors not yet dismissed
   const flagged = (place?.findings ?? 0) + (place?.newErrors ?? 0);
+  const counts = { merges: place?.conflicts ?? 0, analysis: flagged };
+  for (const link of document.querySelectorAll(".navlink")) {
+    // A game's screens need a game; Settings (the gear) is always there. A screen that cannot
+    // open is never the lit one (no hub: nothing is open)
+    link.disabled = !ui.placeId && link.dataset.view !== "settings";
+    const open = ui.hub.online && !link.disabled && (link.dataset.view === ui.view || (ui.view === "conflict" && link.dataset.view === "merges"));
+    link.classList.toggle("on", open);
+    // No label under an icon: its name is its tooltip and what a screen reader says, with its count
+    const name = viewName(link.dataset.view);
+    setAttr(link, "title", name);
+    setAttr(link, "aria-label", counts[link.dataset.view] ? `${name} (${counts[link.dataset.view]})` : name);
+    if (link.classList.contains("on")) setAttr(link, "aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  mergeBadge.textContent = place?.conflicts ?? "";
+  mergeBadge.classList.toggle("hidden", !place?.conflicts);
   analysisBadge.textContent = flagged || "";
   analysisBadge.classList.toggle("hidden", !flagged);
+  renderCrumb(place);
   // Rebuilt only when it changes: the nav renders on every state poll
   const key = place && ui.view !== "settings" && ui.editors.length ? `${place.folder}\n${ui.editors.map((e) => e.id)}\n${getLanguage()}` : "";
   if (key !== openCodeKey) {
@@ -298,22 +347,45 @@ function header(place) {
   const status = session?.studioConnected
     ? h("span", { class: "pill live" }, h("span", { class: "dot live" }), t("studioFor", { d: duration(Date.now() - session.studioSince) }))
     : h("span", { class: "pill" }, h("span", { class: "dot" }), session ? t("studioClosed") : t("daemonOff"));
-  // The name with the game's main action beside it (#openCode, moved in by renderMain), then
-  // Studio's state first among the facts
+  // The big title: the game and, dimmed, the screen open (outside the h1, which holds only the
+  // name); Studio's state beside it, the game's main action (#openCode, moved in by renderMain)
+  // at the row's end, and the facts under it
   return h("div", { class: "head" },
-    h("div", { class: "head-row" }, h("h1", { class: "display", title: nameOf(place) }, nameOf(place))),
+    h("div", { class: "head-row" },
+      h("div", { class: "head-title" }, h("h1", { class: "display kit-title", title: nameOf(place) }, nameOf(place)), h("span", { class: "head-screen kit-title kit-dim" }, viewName(ui.view))),
+      h("span", { class: "head-status" }, status)),
     h("div", { class: "meta" },
-      status,
       h("span", { class: "pill mono" }, `place ${place.placeId}`),
       session && h("span", { class: "pill mono" }, `pid ${session.daemonPid} · :${session.daemonPort}`),
       h("span", { class: "pill mono", title: place.folder }, shortPath(place.folder))));
 }
 
+/** The arrow of a card's corner button (↗), in the rail icons' stroke */
+function CORNER_ICON() {
+  const SVG = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", "M3.5 8.5l5-5M4.5 3.5h4v4");
+  svg.append(path);
+  return svg;
+}
+
 function stats(place) {
   const session = sessionOf(place.placeId);
-  const stat = (value, label, extra = "", onclick) => h("div", { class: `stat${onclick ? " link" : ""} ${extra}`, onclick },
-    h("span", { class: "v" }, value), h("span", { class: "label" }, label));
-  return h("div", { class: "stats" },
+  // The kit's card and big thin number (kit.css .kit-card, .kit-stat): the label over it, its
+  // letter small ("261" and "K"). A card that opens a screen has the kit's small button in its
+  // corner, named after that screen (the whole card still opens it). The Queue's Today tiles use
+  // the same kit pieces under their own scope (views-queue.css .qtile)
+  const stat = (value, label, extra = "", onclick) => {
+    const [, figure, unit] = /^([\d.,–-]+)(\D*)$/.exec(value) ?? [, value, ""];
+    const corner = onclick && h("button", { class: "kit-corner-btn", title: `${t("open")} ${viewName("merges")}`, "aria-label": `${t("open")} ${viewName("merges")}: ${label}`,
+      onclick: (event) => { event.stopPropagation(); onclick(); } }, CORNER_ICON());
+    return h("div", { class: `num kit-card${onclick ? " link" : ""} ${extra}`, onclick },
+      h("div", { class: "kit-stat" }, h("span", { class: "kit-stat-label" }, label), h("span", { class: "kit-stat-value" }, figure, unit ? h("small", {}, unit) : null)), corner);
+  };
+  return h("div", { class: "nums" },
     stat(compact(session?.instances), t("instances")),
     stat(String(place.today), t("mergesToday"), "", () => show("merges")),
     stat(String(place.conflicts), place.conflicts === 1 ? t("conflict") : t("conflictsLabel"), place.conflicts ? "warn" : "", () => show("merges")));
@@ -428,12 +500,24 @@ function renderAppUpdate() {
   bar.replaceChildren(h("span", { class: "pill brand" }, t("updateLabel")), h("span", { class: "grow" }, t("appUpdateReady", { version })), install);
 }
 
+/** A notice is one line (shell.css): its whole text is its tooltip, for when the line is cut */
+function titleNotices() {
+  for (const line of document.querySelectorAll(".notices .grow, .top > .card .grow")) setAttr(line, "title", line.textContent);
+}
+
 function renderMain() {
   renderAppUpdate();
   renderRuleNotice();
   renderUpdate();
   renderNav();
   renderSide();
+  titleNotices();
+  // Which screen the page shows (main's data-view, which the harness reads)
+  const frame = !ui.hub.online ? "offline" : ui.view === "settings" ? "settings" : placeOf(ui.placeId) ? ui.view : "none";
+  if (main.dataset.view !== frame) main.dataset.view = frame;
+  // The empty states are one panel; Settings and every game screen draw their own loose cards
+  // straight on the stage (#content is never a card itself)
+  main.classList.toggle("kit-panel", frame === "offline" || frame === "none");
   if (!ui.hub.online) {
     if (contentKey === "offline") return;
     stopContent();
@@ -467,15 +551,16 @@ function renderMain() {
   if (key === topKey && top.childElementCount) return renderContent();
   topKey = key;
   const banner = state().paused
-    ? h("div", { class: "card chunk row" }, h("span", { class: "pill" }, t("paused")), h("span", { class: "grow" }, t("pausedText")),
+    ? h("div", { class: "card chunk row kit-panel" }, h("span", { class: "pill" }, t("paused")), h("span", { class: "grow" }, t("pausedText")),
       h("button", { class: "btn yellow chunk-bright press", onclick: () => api.post("/api/pause", { paused: false }).catch(fail) }, t("resume")))
     : null;
   // Both AIs and no choice: every merge that needs the AI keeps Studio's version until a pick
   const aiBanner = state().ai?.state === "choose"
-    ? h("div", { class: "card chunk row" }, h("span", { class: "pill brand" }, t("aiLabel")), h("span", { class: "grow" }, t("aiBanner")),
+    ? h("div", { class: "card chunk row kit-panel" }, h("span", { class: "pill brand" }, t("aiLabel")), h("span", { class: "grow" }, t("aiBanner")),
       h("button", { class: "btn yellow chunk-bright press", onclick: () => show("settings") }, t("aiBannerAction")))
     : null;
   top.replaceChildren(...[banner, aiBanner, header(place), ui.view !== "conflict" ? stats(place) : null].filter(Boolean));
+  titleNotices();
   // "Open in …" sits beside the game's name: it opens this game's folder
   top.querySelector(".head-row").append(openCode);
   renderContent();
@@ -483,7 +568,17 @@ function renderMain() {
 
 // ---------- Content views ----------
 
+/**
+ * The log's Live pill shows only while the game has a daemon (a session), the same fact the head
+ * reads for "No daemon running": the log is not redrawn when a daemon comes or goes, so every
+ * render sets it (renderContent, renderLog)
+ */
+function liveSign() {
+  document.getElementById("logLive")?.classList.toggle("hidden", !sessionOf(ui.placeId));
+}
+
 function renderContent() {
+  liveSign();
   // Settings also redraw when the registered games change (a game added or removed)
   const games = ui.view === "settings" ? JSON.stringify(state()?.places.map((p) => [p.placeId, p.folder])) : "";
   const key = `${ui.view}|${ui.placeId}|${ui.conflictId}|${getLanguage()}|${games}`;
@@ -504,9 +599,10 @@ function renderContent() {
 function renderLog(target) {
   const playtest = ui.view === "playtest";
   const box = h("div", { class: "log mono", id: "log" });
-  target.replaceChildren(h("div", { class: "panel" },
-    h("div", { class: "panel-top" }, h("span", { class: "label" }, playtest ? t("playtest") : t("daemon")), h("span", { class: "grow" }), h("span", { class: "pill live" }, t("live"))),
+  target.replaceChildren(h("div", { class: "panel log-panel kit-card" },
+    h("div", { class: "panel-top" }, h("span", { class: "label" }, playtest ? t("playtest") : t("daemon")), h("span", { class: "grow" }), h("span", { class: "pill live", id: "logLive" }, t("live"))),
     box));
+  liveSign();
   const lines = (logs.get(ui.placeId)?.lines ?? []).filter((l) => l.play === playtest);
   box.append(...(lines.length ? lines.map(lineNode) : [h("div", { class: "empty" }, t(playtest ? "noPlaytest" : "noLog"))]));
   box.scrollTop = box.scrollHeight;
@@ -540,7 +636,8 @@ function emptyState(text) {
 
 async function renderMerges(target) {
   const list = h("div", { class: "list mlist" });
-  target.replaceChildren(h("div", { class: "panel" }, h("div", { class: "panel-top" }, h("span", { class: "label" }, t("merges"))), list));
+  // One kit card on the stage, as tall as its rows (views-merges.css): a long history scrolls inside it
+  target.replaceChildren(h("div", { class: "panel mpanel kit-card" }, h("div", { class: "panel-top" }, h("span", { class: "label" }, t("merges"))), list));
   const placeId = ui.placeId;
   const mine = generation;
   let pending = false;
@@ -634,12 +731,14 @@ async function renderAnalysis(target) {
   const errorsInfo = h("span", { class: "ainfo" });
   const dismiss = h("button", { class: "btn sm ghost press hidden" }, t("errorsDismiss"));
   const check = h("button", { class: "btn sm press" }, t("errorsCheck"));
-  const own = h("div", { class: "card" }, h("span", { class: "label" }, t("autoPlace")));
+  const own = h("div", { class: "card aown kit-card" }, h("span", { class: "label" }, t("autoPlace")));
+  // Three kit cards on the stage, one under the other: the findings, the production errors and
+  // what runs on its own for this game; the view is their one scroll
   target.replaceChildren(h("div", { class: "view analysis" },
-    h("div", { class: "panel apanel" },
+    h("div", { class: "panel apanel kit-card" },
       h("div", { class: "panel-top" }, h("span", { class: "label" }, t("analysisFindings")), findingsInfo, h("span", { class: "grow" }), rerun),
       findings),
-    h("div", { class: "panel apanel" },
+    h("div", { class: "panel apanel kit-card" },
       h("div", { class: "panel-top" }, h("span", { class: "label" }, t("errorsTitle")), errorsInfo, h("span", { class: "grow" }), dismiss, check),
       errors),
     own));
@@ -767,7 +866,7 @@ function qrow({ slot, name, hint, mono = true, hintTitle, bad = false, title, ta
   const pills = tags.filter(Boolean);
   return h("div", { class: "qrow", title },
     slot,
-    h("div", { class: `qmain${bad ? " bad" : ""}` }, h("b", {}, name), hint ? h("span", { class: `hint${mono ? " mono" : ""}`, title: hintTitle ?? hint }, hint) : null),
+    h("div", { class: `qmain${bad ? " bad" : ""}` }, h("b", { title: name }, name), hint ? h("span", { class: `hint${mono ? " mono" : ""}`, title: hintTitle ?? hint }, hint) : null),
     pills.length ? h("div", { class: "qtags" }, ...pills) : null,
     time === undefined ? null : h("span", { class: "qtime mono", title: timeTitle }, time));
 }
@@ -797,7 +896,7 @@ async function renderQueue(target) {
     try {
       q = await api.get(`/api/queue?placeId=${placeId}`);
     } catch (error) {
-      if (mine === generation) body.replaceChildren(h("div", { class: "empty qfail" }, qslot("bad lg", "alert"), h("span", {}, t("error", { e: error }))));
+      if (mine === generation) body.replaceChildren(h("div", { class: "empty qfail kit-card" }, qslot("bad lg", "alert"), h("span", {}, t("error", { e: error }))));
       return;
     } finally {
       pending = false;
@@ -856,8 +955,8 @@ async function renderQueue(target) {
         fill();
       });
       const foreign = stuck.kind === "foreign-play";
-      // The one red block of the tab: everything waits on it
-      stuckRow = h("div", { class: "qalert" },
+      // The one red block of the tab, a loose card of its own under Studio's: everything waits on it
+      stuckRow = h("div", { class: "kit-card qalert" },
         qslot("bad", "alert"),
         h("div", { class: "qmain bad" }, h("b", {}, stuck.kind === "foreign-play" ? t("queueForeignPlay", { d: span(stuck.forMs) }) : t("queueStuck", { d: span(stuck.forMs) })),
           h("span", { class: "hint", title: stuck.error }, foreign ? t("queueForeignPlayHint") : [t("queueStuckTries", { n: stuck.tries }), stuck.error].filter(Boolean).join(" · "))),
@@ -866,7 +965,7 @@ async function renderQueue(target) {
 
     // Studio: the lock first, in a big line (free is green), then what holds the queue back
     const holder = q.holder;
-    const studio = h("div", { class: "card qcard qstudio" },
+    const studio = h("div", { class: "kit-card qcard qstudio" },
       qhead(t("queueStudio"), h("span", { class: "pill qphase" }, t("queuePhase"), h("b", { class: "mono" }, q.phase))),
       h("div", { class: `qlock${holder ? "" : " free"}` },
         qslot(holder ? "lg" : "live lg", holder ? "lock" : "unlock"),
@@ -874,7 +973,6 @@ async function renderQueue(target) {
           h("b", {}, holder ? (holder.runner ? t("queueHeldByQueue", { d: span(holder.heldMs) }) : t("queueHeldBy", { who: who(holder.client), d: span(holder.heldMs) })) : t("queueFree")),
           holder && h("span", { class: "hint" }, [holder.requestedMin ? t("queueAsked", { n: holder.requestedMin }) : null, t("queueLastCall", { d: span(holder.idleMs), tool: holder.tool })].filter(Boolean).join(" · "))),
         holder ? release : null),
-      stuckRow,
       q.cap?.active ? h("p", { class: "note" }, t("queueCapped", { who: q.cap.clientId })) : null,
       q.publish?.current ? qrow({
         slot: qslot("sky", "up"),
@@ -889,7 +987,7 @@ async function renderQueue(target) {
     // Tests: the running one first (green), then the queued ones by their place in line
     // An empty card is one line: its label, and the empty text at the other end
     const noJobs = !q.jobs.length && !q.play;
-    const jobs = h("div", { class: `card qcard${noJobs ? " none" : ""}` }, qhead(t("queueJobs"), noJobs ? h("span", { class: "qnone" }, t("queueNoJobs")) : null));
+    const jobs = h("div", { class: `kit-card qcard${noJobs ? " none" : ""}` }, qhead(t("queueJobs"), noJobs ? h("span", { class: "qnone" }, t("queueNoJobs")) : null));
     let inLine = 0;
     for (const j of runningFirst(q.jobs, q.running?.id)) {
       const running = q.running?.id === j.id;
@@ -920,7 +1018,7 @@ async function renderQueue(target) {
     }
 
     // Who waits for Studio, in line; the level pill is neutral (the brand stays off this tab)
-    const waiting = h("div", { class: `card qcard${q.waiters.length ? "" : " none"}` }, qhead(t("queueWaiting"), q.waiters.length ? null : h("span", { class: "qnone" }, t("queueNoWaiting"))));
+    const waiting = h("div", { class: `kit-card qcard${q.waiters.length ? "" : " none"}` }, qhead(t("queueWaiting"), q.waiters.length ? null : h("span", { class: "qnone" }, t("queueNoWaiting"))));
     q.waiters.forEach((w, i) => waiting.append(qrow({
       slot: qslot(w.rush ? "bad" : "", null, String(i + 1)),
       name: who(w.client),
@@ -937,7 +1035,7 @@ async function renderQueue(target) {
 
     // The day's answers (decision 25): a job that never ran is red and says so, never a result
     const recent = recentOf(q);
-    const answers = recent.length ? h("div", { class: "card qcard" }, qhead(t("queueRecent"))) : null;
+    const answers = recent.length ? h("div", { class: "kit-card qcard" }, qhead(t("queueRecent"))) : null;
     for (const r of recent) {
       const notRun = r.verdict === "infra";
       const pass = r.verdict === "pass";
@@ -956,7 +1054,11 @@ async function renderQueue(target) {
     }
 
     const d = q.today;
-    const stat = (value, label, kind = "") => h("div", { class: `stat${kind ? ` ${kind}` : ""}` }, h("span", { class: "v" }, value), h("span", { class: "label" }, label));
+    // A tile: the kit's big thin number under its small label, each unit small ("38" and "s",
+    // "1" "h" "5" "min"), as the game's numbers above (header stats())
+    const stat = (value, label, kind = "") => h("div", { class: `kit-stat qtile${kind ? ` ${kind}` : ""}` }, h("span", { class: "kit-stat-label" }, label),
+      h("span", { class: "kit-stat-value" }, ...value.split(/(\d[\d.,]*)/).map((part) => part.trim()).filter(Boolean)
+        .map((part) => (/^\d/.test(part) || !/\d/.test(value) ? part : h("small", {}, part)))));
     const { notRun, failures } = todayOf(d);
     // A hub that counts the not-run jobs apart gets their own tile; p50 and p90 share one so the
     // row keeps six tiles
@@ -975,16 +1077,17 @@ async function renderQueue(target) {
         stat(`${d.plays}`, `${t("queuePlays")} (${d.sharedPlays} ${t("queueShared")})`),
         stat(d.jobsPerPlay == null ? "–" : String(d.jobsPerPlay), t("queuePerPlay")),
         stat(span(d.queueP50Ms), `${t("queueP50")} (p90 ${span(d.queueP90Ms)})`)];
-    const today = h("div", { class: "card qcard qtoday" },
+    const today = h("div", { class: "kit-card qcard qtoday" },
       qhead(t("queueToday")),
-      h("div", { class: "stats qstats" }, ...stats),
+      h("div", { class: "qstats" }, ...stats),
       failures.length ? h("div", { class: "field" }, h("span", { class: "grow" }, t("queueFailures")), ...failures.map(([k, n]) => h("span", { class: "pill warn" }, `${k} ${n}`))) : null,
       notRun ? h("p", { class: "note" }, t("queueNotRunNote", { n: notRun })) : null,
       h("p", { class: "note" }, `${d.grants} ${t("queueHolds", { n: d.grantsCapped })}`));
 
-    // The lock on top, then now (the tests, who waits), then the day (answers and numbers): one
-    // column, so a row keeps its name readable beside its pills at every width
-    body.replaceChildren(...[studio, jobs, waiting, answers, today].filter(Boolean));
+    // The lock on top (and what refuses Studio under it), then now (the tests, who waits), then the
+    // day (answers and numbers): loose cards in one column, so a row keeps its name readable
+    // beside its pills at every width
+    body.replaceChildren(...[studio, stuckRow, jobs, waiting, answers, today].filter(Boolean));
   };
   await fill();
   if (mine === generation) queueTimer = every(QUEUE_POLL_MS, fill);
@@ -999,7 +1102,7 @@ function renderFolder(target) {
   const place = placeOf(ui.placeId);
   // The registry never keeps a place without a folder; a game removed meanwhile lands here
   if (!place?.folder) {
-    target.replaceChildren(h("div", { class: "view folder" }, h("div", { class: "empty" }, qslot("lg", "folder"), h("strong", {}, t("folder")), t("noFolder"))));
+    target.replaceChildren(h("div", { class: "view folder" }, h("div", { class: "empty kit-card" }, qslot("lg", "folder"), h("strong", {}, t("folder")), t("noFolder"))));
     return;
   }
   let armed = false;
@@ -1010,6 +1113,9 @@ function renderFolder(target) {
       armed = true;
       remove.classList.add("armed");
       sure.classList.remove("hidden");
+      // On a short window the line lands under the fold of the view: brought into it, so the
+      // warning is read before the second click
+      sure.scrollIntoView({ block: "nearest" });
       remove.setAttribute("aria-label", t("removeConfirm", { name: nameOf(place) }));
       setTimeout(() => {
         armed = false;
@@ -1027,7 +1133,7 @@ function renderFolder(target) {
       fail(error);
     }
   });
-  target.replaceChildren(h("div", { class: "view folder" }, h("div", { class: "card fcard" },
+  target.replaceChildren(h("div", { class: "view folder" }, h("div", { class: "kit-card fcard" },
     h("span", { class: "label" }, t("folder")),
     h("div", { class: "place" }, qslot("lg", "folder"), h("div", { class: "grow" }, h("b", {}, nameOf(place)), h("span", { class: "mono" }, place.folder))),
     nameField(place),
@@ -1171,7 +1277,8 @@ async function renderConflict(target) {
   const placeId = ui.placeId;
   const id = ui.conflictId;
   const mine = generation;
-  target.replaceChildren(h("div", { class: "empty" }, "…"));
+  // While the hub answers: a kit card where the conflict's card will be
+  target.replaceChildren(h("div", { class: "empty cf-wait kit-card" }, "…"));
   let view;
   try {
     view = await api.get(`/api/conflict?placeId=${placeId}&id=${encodeURIComponent(id)}`);
@@ -1196,19 +1303,21 @@ async function renderConflict(target) {
   // A conflict older than the merge history has no entry: no time and no method to show
   const method = entry ? (entry.method === "ai" ? t("methodAi") : t("methodText")) : "";
   const [dir] = splitPath(view.file);
-  /** One side: its name and how many lines only it has, its code, and the button that makes it win */
-  const side = (label, pane, only, cls, choice) => h("div", { class: "cf-side" },
+  /** One side, a kit card: its name and how many lines only it has, its code, and the button that makes it win */
+  const side = (label, pane, only, cls, choice) => h("div", { class: "cf-side kit-card" },
     h("div", { class: "cf-head" }, h("span", { class: "label grow" }, label), only ? h("span", { class: `pill mono ${cls}` }, `+${only}`) : null),
     pane,
     h("div", { class: "actions" }, choice));
-  // What it is over the full width; the script's name with what can be done to it beside it
+  // A kit card with what it is over the full width, the script's name with what can be done to it
+  // beside it; the two sides under it, a card each. The script's name is the card's heading (h2):
+  // the page's one big title is the shell's
   target.replaceChildren(h("div", { class: "view conflict" },
-    h("div", { class: "cf-title" },
+    h("div", { class: "cf-title kit-card" },
       h("div", { class: "cf-meta" },
         h("span", { class: "label" }, [t("conflictTitle"), entry?.t ? hhmm(entry.t) : "", method].filter(Boolean).join(" · ")),
         entry?.conflictingHunks ? h("span", { class: "pill warn" }, h("span", { class: "dot warn" }), tn("hunks", entry.conflictingHunks)) : null),
       h("div", { class: "cf-name" },
-        h("h1", { class: "display grow", title: view.file }, view.file.split("/").pop()),
+        h("h2", { class: "display grow", title: view.file }, view.file.split("/").pop()),
         h("div", { class: "actions" },
           editorButtons(view.path, "sm"),
           h("button", { class: "btn sm ghost press", onclick: () => show("merges") }, h("span", { class: "chev" }, "‹"), t("back")))),
@@ -1277,7 +1386,7 @@ function aiCard(ai) {
     toggle(on, () => set({ ai: !on }), none)));
   if (usable.length === 2 && settings.ai) {
     const pick = (provider) => h("button", { class: settings.provider === provider || effective.provider === provider ? "on" : "", onclick: () => set({ provider }) }, AI_NAMES[provider]);
-    card.append(h("div", { class: "field" }, h("span", { class: "grow" }, t("aiUse")), h("span", { class: "seg" }, pick("claude"), pick("codex"))));
+    card.append(h("div", { class: "field" }, h("span", { class: "grow" }, t("aiUse")), kitSeg(pick("claude"), pick("codex"))));
   }
   if (none) {
     card.append(h("p", { class: "note" }, t("aiNone")));
@@ -1484,7 +1593,7 @@ function cloudCard() {
     button.dataset.kind = value;
     return button;
   };
-  const kinds = h("span", { class: "seg" }, kindButton("user"), kindButton("group"));
+  const kinds = kitSeg(kindButton("user"), kindButton("group"));
   const paintKind = () => kinds.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.kind === kind));
   const save = h("button", { class: "btn light press" }, t("cloudSave"));
   const remove = h("button", { class: "btn danger press hidden" }, t("cloudRemove"));
@@ -1576,6 +1685,29 @@ async function copyText(text) {
     field.remove();
     if (!ok) throw new Error("the clipboard refused the text");
   }
+}
+
+/**
+ * The kit's segmented control (kit.css .kit-seg) over buttons that keep their own onclick and .on:
+ * Settings' choices of two. The pill under the lit one follows .on, set here or later (Open
+ * Cloud's owner kind flips it without a redraw), and the control's size (the font, the window);
+ * with none lit it hides. It slides only once placed: a redraw of Settings draws it in place
+ */
+function kitSeg(...buttons) {
+  const pill = h("span", { class: "kit-seg-pill", "aria-hidden": "true" });
+  for (const button of buttons) button.classList.add("kit-seg-btn");
+  const seg = h("span", { class: "kit-seg" }, pill, ...buttons);
+  const place = () => {
+    const on = buttons.find((b) => b.classList.contains("on"));
+    pill.hidden = !on;
+    if (!on || !on.offsetWidth) return;
+    pill.style.width = `${on.offsetWidth}px`;
+    pill.style.transform = `translateX(${on.offsetLeft}px)`;
+    if (!seg.dataset.placed) requestAnimationFrame(() => { seg.dataset.placed = "1"; });
+  };
+  new ResizeObserver(place).observe(seg);
+  new MutationObserver(place).observe(seg, { subtree: true, attributes: true, attributeFilter: ["class"] });
+  return seg;
 }
 
 /** A section's heading in Settings: its name, and what sits at its end (a pill, a button) */
@@ -1760,11 +1892,10 @@ async function renderSettings(target) {
   const ro = (label, on) => row(label, null, h("span", { class: `set-value${on ? " on" : ""}` }, t(on ? "setOn" : "setOff")));
 
   const automationSection = automationCard(automation);
-  automationSection.classList.add("set-group");
   const sections = Object.entries({
     general: h("div", { class: "card set-group" },
       setHead(t("setGeneral")),
-      row(t("language"), null, h("span", { class: "seg" }, lang("en", "English"), lang("pt", "Português"))),
+      row(t("language"), null, kitSeg(lang("en", "English"), lang("pt", "Português"))),
       row(t("startWin"), null, autostartToggle),
       row(t("notify"), null, notifyToggle),
       row(t("editorSetting"), { short: t("editorHintShort"), long: t("editorHint") }, editorSelect)),
@@ -1788,7 +1919,10 @@ async function renderSettings(target) {
       row(t("hub"), t("setHubBuild"), h("span", { class: "mono muted" }, s?.build ?? "?")),
       row(t("pluginVersion"), { short: t("pluginHintShort"), long: t("pluginVersionHint") }, h("span", { class: "mono muted" }, pluginVersion ?? t("pluginVersionUnknown")))),
   });
+  // Each section a loose card of the kit on the stage, whoever drew it (the automation card is
+  // Analysis' own, drawn here for every game)
   for (const [id, node] of sections) {
+    node.classList.add("set-group", "kit-card");
     node.id = `set-${id}`;
     node.dataset.sec = id;
   }
@@ -1845,7 +1979,7 @@ async function renderSettings(target) {
   // in a section's heading (or its long note) keeps the whole section
   const search = h("input", { class: "field-input set-q", placeholder: t("setSearch"), "aria-label": t("setSearch"), spellcheck: "false", autocomplete: "off", value: ui.setSearch ?? "" });
   const emptyTitle = h("strong", {});
-  const empty = h("div", { class: "empty set-empty hidden" }, emptyTitle, t("setNoMatchHint"));
+  const empty = h("div", { class: "empty set-empty kit-card hidden" }, emptyTitle, t("setNoMatchHint"));
   const filter = () => {
     ui.setSearch = search.value;
     const query = fold(search.value.trim());
@@ -1888,11 +2022,17 @@ async function renderSettings(target) {
   const scrolled = adding ? 0 : before?.scrollTop ?? 0;
   const typing = !adding && document.activeElement?.classList.contains("set-q");
   const caret = typing ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  // The big title of the kit, as a game's page, with the search at the end of its row
   target.replaceChildren(h("div", { class: "set-view" },
-    h("div", { class: "title set-title" },
-      h("h1", { class: "display grow" }, t("settings")),
+    h("div", { class: "set-title" },
+      h("h1", { class: "display kit-title" }, t("settings")),
       h("label", { class: "search-field" }, h("span", { class: "ico i-search" }), search)),
-    h("div", { class: "set-body" }, index, list)));
+    h("div", { class: "set-body" }, list)));
+  // The index is the shell's navigation panel beside the rail (renderSide leaves its slot); with
+  // no slot (no hub state yet) it stays beside the list, as before
+  const slot = document.getElementById("setIndexSlot");
+  if (slot) slot.replaceChildren(index);
+  else target.querySelector(".set-body").prepend(index);
   filter();
   list.scrollTop = scrolled;
   if (adding) {
@@ -1966,7 +2106,7 @@ function queueCard(settings) {
     card.append(h("div", { class: "field" }, h("span", { class: "grow" }, t(label)), input));
   }
   const pick = (value, label) => h("button", { class: settings.sharedRetry === value ? "on" : "", onclick: () => save({ sharedRetry: value }) }, t(label));
-  card.append(h("div", { class: "field" }, h("span", { class: "grow" }, t("qsSharedRetry")), h("span", { class: "seg" }, pick("all", "qsSharedAll"), pick("foreign", "qsSharedForeign"))));
+  card.append(h("div", { class: "field" }, h("span", { class: "grow" }, t("qsSharedRetry")), kitSeg(pick("all", "qsSharedAll"), pick("foreign", "qsSharedForeign"))));
   return card;
 }
 
@@ -1990,6 +2130,10 @@ function openRegister(refusal) {
 }
 
 for (const link of document.querySelectorAll(".navlink")) link.addEventListener("click", () => show(link.dataset.view));
+// The window's own minimise, maximise and close, at the top bar's end (the window has no frame)
+document.querySelector(".topbar").append(windowControls());
+// Over a dialog's dim, the bar's drag area and the buttons again (windowcontrols.js)
+windowLayer();
 // An editor installed or used while the window was away changes the list
 addEventListener("focus", loadEditors);
 
@@ -2084,7 +2228,7 @@ async function renderSetup(choice) {
         h("div", { class: "grow" },
           h("span", { class: "label" }, t("setupLabel")),
           h("h2", { class: "display" }, place),
-          h("span", { class: "mono" }, `place ${choice.placeId}`))),
+          h("span", { class: "pill mono" }, `place ${choice.placeId}`))),
       h("p", {}, found.existing.length ? t("setupFound", { n: found.existing.length }) : t("setupNoneFound")),
       h("div", { class: "setup-options" }, optionNodes),
       newRow,
@@ -2155,7 +2299,9 @@ function renderChoice() {
           h("span", { class: "mono muted", title: choice.folder }, shortFolder(choice.folder))),
         h("span", { class: "arrow" }, "←"),
         party(t("syncingNow"), "current", current.title, current.detail, "live")),
-      h("div", { class: "options" }, keep, take),
+      // The risky answer first, the main one last on the right (the dialogs' button order); Keep
+      // still has the focus, so Enter keeps
+      h("div", { class: "options" }, take, keep),
       h("p", { class: "note center" }, t("choiceWaiting"))));
   document.body.append(dialog);
   popIn(dialog.firstChild);

@@ -32,7 +32,14 @@
     ? [{ id: "a1", title: "DataStore: set PlayerData/Player_48210377 in Anime Astral", text: "Universe 7012345678 (Anime Astral)\nStore PlayerData, key Player_48210377\n\nNew value (412 bytes):\n{\n  \"Coins\": 125000,\n  \"Rebirths\": 7,\n  \"Pets\": [\"Golden Dragon\", \"Neon Cat\"]\n}\n\nAsked by: Claude (Anime Astral), tool datastore", expiresAt: now + 4.5 * 60_000 }]
     : [];
 
+  // The page's start, in ms from this script: each listen, each event and its listener count
+  // (capture.mjs prints it on a shot that is never ready)
+  const timeline = [];
+  // The app has had its first hub-state (the screen to open waits for it, below)
+  let stateDelivered = false;
+  const mark = (what) => timeline.push(`${what}@${Math.round(performance.now())}`);
   const emit = (event, payload) => {
+    if (event === "navigate" || event === "hub-state") mark(`${event}>${listeners.get(event)?.size ?? 0}`);
     for (const fn of listeners.get(event) ?? []) fn({ event, payload });
   };
   const hubState = () => (params.get("offline")
@@ -199,7 +206,9 @@
       return reject(new Error(`harness: unknown command ${command}`));
     }
     try {
-      resolve(structuredClone(fn(args)));
+      // An answer held back (&hold=, below) is a promise: it never settles, as a slow hub
+      const out = fn(args);
+      resolve(out instanceof Promise ? out : structuredClone(out));
     } catch (error) {
       if (String(error.message).startsWith("harness: no answer")) problems.push(error.message);
       reject(error.message);
@@ -209,18 +218,47 @@
   const listen = (event, fn) => {
     if (!listeners.has(event)) listeners.set(event, new Set());
     listeners.get(event).add(fn);
+    if (event === "navigate" || event === "hub-state") mark(`listen:${event}`);
     // The app polls the hub every second; here the state arrives once, as soon as it is listened to
-    if (event === "hub-state") setTimeout(() => fn({ event, payload: hubState() }), 0);
+    if (event === "hub-state") setTimeout(() => {
+      mark("hub-state>first");
+      fn({ event, payload: hubState() });
+      stateDelivered = true;
+    }, 0);
     return Promise.resolve(() => listeners.get(event)?.delete(fn));
   };
 
-  // A window that is shown (pollers run, idle.js) and focused (animations play) unless &unfocused=1
+  // A window that is shown (pollers run, idle.js) and focused (animations play) unless &unfocused=1.
+  // The title bar's buttons (windowcontrols.js) act on this one: a maximise toggles its state and
+  // tells the resize listeners, as Tauri's tauri://resize does; each call is recorded in
+  // __harness.windowCalls. A minimise or close changes nothing shown (the page stays captured).
+  const windowCalls = [];
+  const resized = new Set();
+  const winState = { maximized: false, slowNextRead: 0 };
+  const resize = () => setTimeout(() => resized.forEach((fn) => fn({ event: "tauri://resize", payload: { width: innerWidth, height: innerHeight } })), 0);
   const win = {
     isFocused: async () => !params.get("unfocused"),
     isVisible: async () => true,
     isMinimized: async () => false,
+    // The state when asked; winState.slowNextRead (ms) holds the next answer back, so a shot can
+    // make two answers arrive out of order
+    isMaximized: async () => {
+      const answer = winState.maximized;
+      const wait = winState.slowNextRead;
+      winState.slowNextRead = 0;
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      return answer;
+    },
+    isFullscreen: async () => false,
     onFocusChanged: async () => () => {},
-    onResized: async () => () => {},
+    onResized: async (fn) => (resized.add(fn), () => resized.delete(fn)),
+    minimize: async () => void windowCalls.push("minimize"),
+    toggleMaximize: async () => {
+      windowCalls.push("toggleMaximize");
+      winState.maximized = !winState.maximized;
+      resize();
+    },
+    close: async () => void windowCalls.push("close"),
   };
 
   window.__TAURI__ = { core: { invoke }, event: { listen }, window: { getCurrentWindow: () => win } };
@@ -228,22 +266,43 @@
   // What the capture script drives and reads
   window.__harness = {
     problems,
+    timeline,
     go: (view, placeId, id) => emit("navigate", { view, placeId: placeId ?? null, id: id ?? null }),
     emit,
+    windowCalls,
+    winState,
+    winResize: () => resize(),
   };
   if (params.get("view") || params.get("place")) {
-    // After main.js listens to "navigate" (its last await)
-    const start = Date.now();
+    // Once main.js listens to "navigate" (its last await) AND has had its first hub-state: a
+    // navigate before that state is undone by it (main.js onState opens Output while no game is
+    // chosen; caught under load 04/12/26: navigate at 45 ms, the state at 49 ms, the page left on
+    // Output). No give-up: one sent with no listener was lost, and a page that never gets here
+    // fails its shot (capture.mjs waits for `navigated`)
     const tick = setInterval(() => {
-      if (listeners.get("navigate")?.size || Date.now() - start > 5000) {
+      if (listeners.get("navigate")?.size && stateDelivered) {
         clearInterval(tick);
         window.__harness.go(params.get("view") ?? "output", params.get("place"), params.get("id"));
+        window.__harness.navigated = true;
       }
     }, 20);
   }
 
+  // Merges and Conflict while the hub is slow or failing: &hold=<path> never answers that GET (the
+  // screen as it loads), &fail=<path> answers it with an error (/api/merges, /api/conflict)
+  if (params.get("hold") || params.get("fail")) {
+    const get = commands.hub_get;
+    commands.hub_get = (args) => {
+      const at = new URL(String(args.path), "http://hub").pathname;
+      if (at === params.get("hold")) return new Promise(() => {});
+      if (at === params.get("fail")) throw new Error(`the hub did not answer ${at}`);
+      return get(args);
+    };
+  }
+
   // The Queue and Folder states: &queue=empty|stuck|foreign|busy (fixtures.js queueStates),
-  // &queueError=1 (the hub answers no queue), &noFolder=1 (the open game has no folder)
+  // &queueError=1 (the hub answers no queue), &queueSlow=1 (no answer in the page's first 4 s),
+  // &noFolder=1 (the open game has no folder)
   if (F.queueStates[params.get("queue")]) Object.assign(F.queue, F.queueStates[params.get("queue")]);
   if (params.get("queueError")) {
     const get = commands.hub_get;
@@ -252,11 +311,21 @@
       return get(args);
     };
   }
+  if (params.get("queueSlow")) {
+    // Every answer asked in the page's first 4 s comes at 4 s (the view may draw twice on load)
+    const core = window.__TAURI__.core;
+    const real = core.invoke;
+    const at = Date.now() + 4000;
+    core.invoke = (command, args = {}) => (command === "hub_get" && String(args.path).startsWith("/api/queue?") && Date.now() < at
+      ? new Promise((r) => setTimeout(r, at - Date.now())).then(() => real(command, args))
+      : real(command, args));
+  }
   if (params.get("noFolder")) state.places[0].folder = "";
 
   // Dialogs, menu, toast and tray: more states. &choice=studio (a second Studio wants a place),
   // &setupExisting=1 (three folders already stamped with the place), &picked=<path> (the folder
-  // picker's answer), &approvalLong=1 (a long write), &manyPlaces=1 (nine games).
+  // picker's answer), &approvalLong=1 (a long write), &aiMany=1 (ten AI folders), &manyPlaces=1
+  // (nine games).
   // __harness.hubState() is the state the next poll would carry.
   if (params.get("choice") === "studio") {
     state.pending = [{ id: "c3", kind: "studioInUse", placeId: "122779716334700", placeName: "Anime Astral Copy", folder: "E:\\Dev\\AnimeAstralCopy", other: { kind: "studio" }, since: now - 5000, lastSeen: now }];
@@ -264,6 +333,14 @@
   if (params.get("approvalLong") && approvals.length) {
     const players = Array.from({ length: 40 }, (_, i) => `    "Player_${48210377 + i}": { "Coins": ${125000 + i * 1000}, "Rebirths": ${i % 9} }`).join(",\n");
     approvals[0] = { ...approvals[0], title: "DataStore: set 40 entries of PlayerData in Anime Astral, the published experience, for the rebalance of rebirth costs", text: `Universe 7012345678 (Anime Astral)\nStore PlayerData, 40 keys\n\nNew values:\n{\n${players}\n}\n\nAsked by: Claude (Anime Astral), tool datastore` };
+  }
+  // &aiMany=1: Connect to AI with ten AI folders (account folders of T3 Code providers, ~/.claude-*),
+  // one more not installed: the list is the part of the dialog that shrinks and scrolls
+  if (params.get("aiMany")) {
+    const accounts = ["segunda", "proxy", "work", "t3-claude", "t3-review", "lab"].map((name, i) => ({
+      id: `claude:${name}`, label: `Claude Code (${name})`, dir: `C:\\Users\\dev\\.claude-${name}`, installed: true, connected: i % 2 === 0 }));
+    F.aiClients = { clients: [...F.aiClients.clients, ...accounts,
+      { id: "codex:work", label: "Codex (work)", dir: "C:\\Users\\dev\\.codex-work", installed: false, connected: false }] };
   }
   if (params.get("manyPlaces")) {
     const more = ["Speed Run", "Tower Tycoon", "Pet Sim Lab", "Racing Test", "Map Builder", "Anime Legacy Copy"];
@@ -325,4 +402,22 @@
     delete F.ai.detected.claude.model;
   }
   if (params.get("qsOld")) F.queueSettings.infraWaitSec = 15;
+})();
+
+// Settings' other states: &setErrors=1 (the hub answers neither the Queue's settings nor the
+// automation), &setSlow=1 (Open Cloud's file and the AI folders never answer: still reading).
+// Wrapped over the recorder above, before the page's modules read the invoke
+(() => {
+  const params = new URLSearchParams(location.search);
+  if (!params.get("setErrors") && !params.get("setSlow")) return;
+  const core = window.__TAURI__.core;
+  const real = core.invoke;
+  core.invoke = (command, args = {}) => {
+    const path = String(args.path ?? "");
+    if (params.get("setErrors") && command === "hub_get" && (path.startsWith("/api/queue/settings") || path.startsWith("/api/automation"))) {
+      return Promise.reject(`the hub did not answer ${path}`);
+    }
+    if (params.get("setSlow") && (command === "cloud_settings" || command === "ai_clients")) return new Promise(() => {});
+    return real(command, args);
+  };
 })();

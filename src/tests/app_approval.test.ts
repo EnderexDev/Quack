@@ -197,3 +197,57 @@ test("app toasts: a line that only informs is an info toast, an error is an erro
     assert.ok(kind === undefined || ["true", "false", '"info"', '"success"', '"error"'].includes(kind), m[0]);
   }
 });
+
+// 04/12/26, the new layout (spec "Layout novo e barra de título própria"): the dialogs, the menu,
+// the toast and the tray take the kit's radii (kit.css --kit-r-*), so they read as the same
+// family as the panels and cards of the window. The look only: the approval's own tests above
+// still hold every rule of when it shows and what it sends.
+test("app dialogs in the new layout: the kit's radii, a long pick list that scrolls inside its dialog, the risky answer first", () => {
+  const strip = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+  /** The body of the rule whose selector list is exactly `selector` */
+  const rule = (css: string, selector: string) => {
+    const found = [...strip(css).matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) => m[1].trim() === selector);
+    assert.ok(found, `${selector} has a rule`);
+    return found[2];
+  };
+  const dialogs = read("ui/dialogs.css");
+  assert.match(rule(dialogs, ".dialog"), /border-radius: var\(--kit-r-panel\);/, "a dialog is a panel");
+  assert.match(rule(dialogs, ".menu"), /border-radius: var\(--kit-r-card\);/, "the menu is a card");
+  assert.match(rule(dialogs, ".toast"), /border-radius: var\(--kit-r-pill\);/, "the toast is a pill");
+  assert.match(rule(read("ui/tray.css"), ".tray"), /border-radius: var\(--kit-r-panel\);/, "the tray panel is a panel");
+  // Ten AI folders at 820 x 560 pushed the title out of sight (the whole dialog scrolled): the
+  // list is the part that shrinks and scrolls, as the approval's text is
+  const list = rule(dialogs, ".dialog > .setup-options");
+  assert.match(list, /flex-shrink: 1;/);
+  assert.match(list, /overflow-y: auto;/);
+  assert.match(list, /min-height: 3\.5rem;/, "the floor is one card at its smallest, so a short list keeps its height");
+  assert.match(list, /padding: 0\.25rem;/, "room for the focus ring the scroll would clip");
+  // An AI that is not installed has nothing to tick: the box keeps its place, unseen
+  assert.match(rule(dialogs, ".ai-option.off input"), /visibility: hidden;/);
+  const ui = read("ui/main.js");
+  // The choice: the main answer last, on the right, and still the one with the focus
+  const choice = between(ui, "function renderChoice(", "\n// ----------");
+  assert.match(choice, /h\("div", \{ class: "options" \}, take, keep\)/);
+  assert.match(choice, /keep\.focus\(\);\n\}/);
+  // The subject under a dialog's title and the tray's port are mono pills, as the game's ids under its title
+  assert.match(between(ui, "async function renderSetup(", "\n/** One dialog"), /h\("span", \{ class: "pill mono" \}, `place \$\{choice\.placeId\}`\)/);
+  assert.match(read("ui/tray.html"), /<span class="pill mono" id="port"><\/span>/);
+});
+
+// 04/12/26, the owner's call ("Opaco"): the page's text read faintly through a dialog, whose
+// background let 6 % through (--glass-strong, alpha 0.94). A dialog is now that colour with no
+// transparency; the menu and the toast keep the glass. The shots read the computed alpha
+// (capture.mjs, the dialog shots' opaque check).
+test("app dialogs: a dialog's background is opaque, the menu and the toast keep their glass", () => {
+  const strip = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (css: string, selector: string) => {
+    const found = [...strip(css).matchAll(/([^{}]+)\{([^}]*)\}/g)].find((m) => m[1].trim() === selector);
+    assert.ok(found, `${selector} has a rule`);
+    return found[2];
+  };
+  const dialogs = read("ui/dialogs.css");
+  assert.match(rule(dialogs, ".dialog"), /background: var\(--dialog-bg\);/, "a dialog takes the opaque token");
+  assert.match(read("ui/base.css"), /--dialog-bg: rgb\(22, 22, 28\);/, "the token is --glass-strong's colour with no alpha");
+  assert.match(rule(dialogs, ".menu"), /background: var\(--glass-strong\);/, "the menu keeps the glass");
+  assert.match(rule(dialogs, ".toast"), /background: var\(--glass-strong\);/, "the toast keeps the glass");
+});

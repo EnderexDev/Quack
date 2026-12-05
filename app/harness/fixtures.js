@@ -224,7 +224,8 @@
           { name: "rebirth: costs scale", client: { name: "Claude (Anime Astral)" }, verdict: "pass", ms: 48_000, at: now - 22 * min },
           { name: "hud: windows open", client: { name: "Codex (Quack Share)" }, verdict: "fail", reason: "check: expected 9 windows, got 8", ms: 61_000, at: now - 40 * min },
         ],
-        today: { jobs: 12, passed: 10, plays: 7, sharedPlays: 3, jobsPerPlay: 1.7, queueP50Ms: 38_000, queueP90Ms: 2.4 * min, grants: 15, grantsCapped: 1, failures: { check: 1, infra: 2 }, notRun: 2 },
+        // An hour-long wait: the widest value a tile shows ("1 h 5 min")
+        today: { jobs: 12, passed: 10, plays: 7, sharedPlays: 3, jobsPerPlay: 1.7, queueP50Ms: 65 * min, queueP90Ms: 130 * min, grants: 15, grantsCapped: 1, failures: { check: 1, infra: 2 }, notRun: 2 },
       },
     },
   };

@@ -166,9 +166,206 @@ pub fn resolve(profile: Option<OsString>, port: Option<OsString>, base_identifie
     Ok(Some(TestProfile { identifier: format!("{base_identifier}.test-{:08x}", short_hash(&key)), root, port }))
 }
 
+// ---------- Where a test window starts ----------
+//
+// tao 0.37 (platform_impl/windows/window.rs, init) keeps a window's starting position only when
+// the point lies on a monitor; any other point opens the window at Windows' default place
+// (CW_USEDEFAULT), on screen: OFF_SCREEN itself is never kept (measured 04/12/26: main opened at
+// 128,128 on the primary monitor). Only that creation show is non-activating (MARKER_DONT_FOCUS,
+// cleared once the window exists), so a test window must be created shown. It starts on a
+// monitor's bottom-right corner, the first pixel past it, which tao accepts (its bounds are
+// inclusive) and from which the window covers no pixel of any monitor; it is then moved to
+// OFF_SCREEN, where nothing clamps it.
+
+/** A monitor as tao sees it: its rect in physical pixels and its scale */
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub scale: f64,
+}
+
+/**
+ * Where tao 0.37 puts a window asked to start at the logical `point`: the first monitor (in
+ * EnumDisplayMonitors order, which available_monitors keeps) whose bounds hold the point
+ * converted with that monitor's scale (rounded, as the dpi crate does), its left bound loosened by
+ * the window's frame thickness there. None: no monitor holds it, and the window opens at
+ * Windows' default place.
+ */
+pub fn tao_start(point: (f64, f64), screens: &[Screen], frame: impl Fn(&Screen) -> i32) -> Option<(i32, i32)> {
+    screens.iter().find_map(|s| {
+        let (px, py) = ((point.0 * s.scale).round() as i64, (point.1 * s.scale).round() as i64);
+        let (x, y, w, h, f) = (s.x as i64, s.y as i64, s.w as i64, s.h as i64, frame(s) as i64);
+        (x <= px + f && px <= x + w && y <= py && py <= y + h).then_some((px as i32, py as i32))
+    })
+}
+
+/** Whether a rect (x, y, width, height, physical) covers a pixel of any monitor */
+pub fn on_a_screen(rect: (i32, i32, i32, i32), screens: &[Screen]) -> bool {
+    let (x, y, w, h) = (rect.0 as i64, rect.1 as i64, rect.2 as i64, rect.3 as i64);
+    screens.iter().any(|s| {
+        let (sx, sy, sw, sh) = (s.x as i64, s.y as i64, s.w as i64, s.h as i64);
+        x < sx + sw && sx < x + w && y < sy + sh && sy < y + h
+    })
+}
+
+/**
+ * A logical starting point tao keeps, and the physical point it gives, from which a window up to
+ * `max` (physical width and height) covers no monitor pixel: the first monitor whose
+ * bottom-right corner works. None when none does (the window would land on a screen).
+ */
+pub fn corner_start(screens: &[Screen], frame: impl Fn(&Screen) -> i32, max: (i32, i32)) -> Option<((f64, f64), (i32, i32))> {
+    screens.iter().find_map(|s| {
+        let logical = ((s.x as f64 + s.w as f64) / s.scale, (s.y as f64 + s.h as f64) / s.scale);
+        let start = tao_start(logical, screens, &frame)?;
+        (!on_a_screen((start.0, start.1, max.0, max.1), screens)).then_some((logical, start))
+    })
+}
+
+// ---------- The harness's own desktop ----------
+//
+// real-window.mjs starts the app on a Windows desktop of its own (CreateDesktop, never switched
+// to, app/harness/desktop.cs): nothing on it reaches the owner's screen or focus, so its window may
+// be maximised there. QUACK_TEST_DESKTOP names that desktop. The app checks it before any window
+// and ends (exit 5) unless it runs on that desktop and that desktop is not the input one; only
+// then does the watch stop ending the app for a window on a monitor (that monitor is the test
+// desktop's), and checks instead that the test desktop never becomes the input desktop.
+
+pub const DESKTOP_VAR: &str = "QUACK_TEST_DESKTOP";
+/** The desktops of the owner's session that a test desktop can never be */
+const OWNER_DESKTOPS: [&str; 3] = ["Default", "Winlogon", "Screen-saver"];
+
+/**
+ * QUACK_TEST_DESKTOP against the desktop the app runs on (`own`) and the input desktop (`input`),
+ * both by name. Ok(None): unset (or empty), the app as before. Ok(Some(name)): proven. Err: set and
+ * not proven, and the app must not start.
+ */
+pub fn test_desktop(wanted: Option<OsString>, profile: bool, own: impl FnOnce() -> Option<String>, input: impl FnOnce() -> Option<String>) -> Result<Option<String>, String> {
+    // Unset: nothing is read, so a normal start is the old path
+    let Some(wanted) = wanted.filter(|w| !w.is_empty()) else { return Ok(None) };
+    if !profile {
+        return Err(format!("{DESKTOP_VAR} is set without {PROFILE_VAR}"));
+    }
+    let wanted = wanted.to_str().ok_or_else(|| format!("{DESKTOP_VAR} is not text"))?;
+    if OWNER_DESKTOPS.iter().any(|d| d.eq_ignore_ascii_case(wanted)) {
+        return Err(format!("{DESKTOP_VAR} names {wanted}, a desktop of the owner's"));
+    }
+    let (own, input) = (own(), input());
+    let (own, input) = (own.as_deref(), input.as_deref());
+    let own = own.ok_or("the app's own desktop could not be read")?;
+    if !own.eq_ignore_ascii_case(wanted) {
+        return Err(format!("the app runs on the desktop {own}, not on {wanted}"));
+    }
+    match input {
+        None => Err("the input desktop could not be read".into()),
+        Some(input) if input.eq_ignore_ascii_case(own) => Err(format!("the test desktop {own} is the input desktop: the owner would see it")),
+        Some(_) => Ok(Some(own.to_string())),
+    }
+}
+
+/**
+ * One round of the watch on a proven test desktop: Ok(true) checked, Ok(false) the input desktop
+ * could not be read (unchecked: the watch ends the app when that lasts), Err when the test desktop
+ * is the one on screen.
+ */
+pub fn desktop_round(own: &str, input: Option<&str>) -> Result<bool, String> {
+    match input {
+        Some(input) if input.eq_ignore_ascii_case(own) => Err(format!("the test desktop {own} became the input desktop")),
+        Some(_) => Ok(true),
+        None => Ok(false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /** test_desktop with the two names already read */
+    fn td(wanted: Option<OsString>, profile: bool, own: Option<&str>, input: Option<&str>) -> Result<Option<String>, String> {
+        test_desktop(wanted, profile, || own.map(String::from), || input.map(String::from))
+    }
+
+    #[test]
+    fn a_normal_start_reads_no_desktop_and_a_stray_variable_fails_closed() {
+        // Unset: neither name is read (a normal user's start is the old path)
+        let never = || -> Option<String> { panic!("a desktop name was read with QUACK_TEST_DESKTOP unset") };
+        assert_eq!(test_desktop(None, false, never, never), Ok(None));
+        assert_eq!(test_desktop(Some("".into()), true, never, never), Ok(None));
+        // Set with no test profile: refused (exit 5) before any name is read, never ignored
+        assert!(test_desktop(Some("quack-harness-1".into()), false, never, never).unwrap_err().contains(PROFILE_VAR));
+    }
+
+    #[test]
+    fn the_watch_on_a_test_desktop_ends_the_app_once_it_is_on_screen() {
+        assert_eq!(desktop_round("quack-harness-1", Some("Default")), Ok(true));
+        assert_eq!(desktop_round("quack-harness-1", None), Ok(false));
+        assert!(desktop_round("quack-harness-1", Some("Quack-Harness-1")).is_err());
+    }
+
+    #[test]
+    fn a_test_desktop_is_proven_before_it_is_trusted() {
+        let name = Some(OsString::from("quack-harness-1"));
+        // Unset: the app as before, wherever it runs
+        assert_eq!(td(None, true, Some("Default"), Some("Default")), Ok(None));
+        assert_eq!(td(Some("".into()), true, Some("Default"), Some("Default")), Ok(None));
+        // On it, and it is not the input desktop: proven
+        assert_eq!(td(name.clone(), true, Some("quack-harness-1"), Some("Default")), Ok(Some("quack-harness-1".into())));
+        assert_eq!(td(name.clone(), true, Some("QUACK-HARNESS-1"), Some("Default")), Ok(Some("QUACK-HARNESS-1".into())), "names compare in any case");
+        // Started on the owner's desktop (a plain spawn): refused, before any window
+        assert!(td(name.clone(), true, Some("Default"), Some("Default")).is_err());
+        // Another desktop than the one named
+        assert!(td(name.clone(), true, Some("quack-harness-2"), Some("Default")).is_err());
+        // The owner switched to it, or nothing can say which one he sees
+        assert!(td(name.clone(), true, Some("quack-harness-1"), Some("quack-harness-1")).unwrap_err().contains("input desktop"));
+        assert!(td(name.clone(), true, Some("quack-harness-1"), None).is_err());
+        assert!(td(name.clone(), true, None, Some("Default")).is_err());
+        // A name of the owner's desktops, even with the app on it, or no test profile at all
+        for owner in ["Default", "default", "Winlogon", "Screen-saver"] {
+            assert!(td(Some(owner.into()), true, Some(owner), Some("quack-harness-1")).is_err(), "{owner}");
+        }
+        assert!(td(name, false, Some("quack-harness-1"), Some("Default")).is_err());
+    }
+
+    // The owner's two monitors as tao listed them (window-probe.mjs, 04/12/26, physical): a
+    // 3840 x 2160 at 150 % on the left, first, and the 2560 x 1440 primary at 125 %
+    const LEFT: Screen = Screen { x: -3840, y: 0, w: 3840, h: 2160, scale: 1.5 };
+    const PRIMARY: Screen = Screen { x: 0, y: 0, w: 2560, h: 1440, scale: 1.25 };
+
+    #[test]
+    fn tao_drops_an_off_screen_start_and_keeps_a_corner() {
+        let screens = [LEFT, PRIMARY];
+        // OFF_SCREEN is on no monitor: Windows' default place, on screen
+        assert_eq!(tao_start(OFF_SCREEN, &screens, |_| 11), None);
+        // The left monitor's corner, the first pixel past it: kept (the probe read main at
+        // 0,2160), under the primary's bottom edge, so a window from there covers nothing
+        let (logical, start) = corner_start(&screens, |_| 11, (1936, 1366)).unwrap();
+        assert_eq!((logical, start), ((0.0, 1440.0), (0, 2160)));
+        assert!(!on_a_screen((start.0, start.1, 1936, 1366), &screens));
+        // The primary's own corner works as well
+        assert_eq!(tao_start((2048.0, 1152.0), &[PRIMARY], |_| 11), Some((2560, 1440)));
+        // One pixel back would cover a monitor pixel
+        assert!(on_a_screen((-1, 2159, 10, 10), &screens));
+    }
+
+    #[test]
+    fn a_corner_with_a_monitor_beyond_it_is_skipped() {
+        // A monitor to the right of the primary, lower: the primary's corner would land on it
+        let right = Screen { x: 2560, y: 400, w: 1920, h: 1080, scale: 1.0 };
+        let screens = [PRIMARY, right];
+        let (_, start) = corner_start(&screens, |_| 0, (1500, 1000)).unwrap();
+        assert_eq!(start, (4480, 1480), "the right monitor's own corner");
+        assert!(!on_a_screen((start.0, start.1, 1500, 1000), &screens));
+        // A small monitor left of a big one: its corner is the big one's left edge, so a window
+        // from there would cover the big one; the big one's own corner is taken
+        let small = Screen { x: -1000, y: 0, w: 1000, h: 500, scale: 1.0 };
+        let big = Screen { x: 0, y: 0, w: 4000, h: 3000, scale: 2.0 };
+        assert_eq!(tao_start((0.0, 500.0), &[small, big], |_| 0), Some((0, 500)));
+        assert_eq!(corner_start(&[small, big], |_| 0, (1500, 1000)), Some(((2000.0, 1500.0), (4000, 3000))));
+        // No monitor at all: nothing to start on
+        assert_eq!(corner_start(&[], |_| 0, (1500, 1000)), None);
+    }
 
     fn temp_profile(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("quack-test-profile-{name}-{}", std::process::id()));

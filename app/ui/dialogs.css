@@ -9,14 +9,14 @@
    time, never paused, and leaves nothing behind once done. */
 
 /* ---------- Menu ---------- */
-/* A glass card with 14 px corners under (or over) the button that opened it, rows of 2 rem */
+/* A card with the kit's card corners (18 px) under (or over) the button that opened it, rows of 2 rem */
 /* Under the dialogs (20 and up): a menu left open never covers an approval that arrives */
 .menu { position: fixed; z-index: 15; min-width: 12.5rem; max-width: 20rem; max-height: calc(100vh - 1rem); overflow-y: auto;
   display: flex; flex-direction: column; gap: 0.125rem; padding: 0.375rem;
-  background: var(--glass-strong); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: var(--shadow-popup); transform-origin: top right; }
+  background: var(--glass-strong); border: 1px solid var(--line-strong); border-radius: var(--kit-r-card); box-shadow: var(--shadow-popup); transform-origin: top right; }
 .menu.up { transform-origin: bottom right; }
-.menu .label { padding: 0.375rem 0.625rem 0.25rem; font-size: 0.6875rem; }
-.menu button { flex: none; display: flex; align-items: center; gap: 0.625rem; height: 2rem; padding: 0 0.625rem; border-radius: 0.625rem; text-align: left;
+.menu .label { padding: 0.375rem 0.75rem 0.25rem; font-size: 0.6875rem; }
+.menu button { flex: none; display: flex; align-items: center; gap: 0.625rem; height: 2rem; padding: 0 0.75rem; border-radius: 0.75rem; text-align: left;
   color: var(--text-soft); font-size: 0.8125rem; font-weight: 500; white-space: nowrap; transition: background-color var(--t-fast), color var(--t-fast); }
 .menu button:hover, .menu button:focus-visible { background: var(--surface-2); color: var(--text); outline: none; }
 /* The saved pick: full text and a neutral tick (the brand stays for the screen's main action) */
@@ -26,10 +26,11 @@
 .menu { --menu-tick: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M3.5 8.5l3 3 6-7'/></svg>"); }
 
 /* ---------- Toast ---------- */
-/* A dark glass pill at the bottom, its kind in a small circle: success, info, error. Over every
-   dialog: an error raised from inside one must be read */
+/* A dark glass pill at the bottom (the kit's pill radius), its kind in a small circle: success,
+   info, error. Over every dialog: an error raised from inside one must be read. A long one wraps
+   inside the pill: the side padding keeps the text off its round ends */
 .toast { position: fixed; left: 0; right: 0; bottom: 1.5rem; margin-inline: auto; width: max-content; max-width: min(35rem, calc(100vw - 2rem)); z-index: 40;
-  display: flex; align-items: center; gap: 0.625rem; min-height: 2.5rem; padding: 0.375rem 1rem 0.375rem 0.5rem; border-radius: var(--r-md);
+  display: flex; align-items: center; gap: 0.625rem; min-height: 2.5rem; padding: 0.375rem 1.25rem 0.375rem 0.5rem; border-radius: var(--kit-r-pill);
   background: var(--glass-strong); border: 1px solid var(--line-strong); box-shadow: var(--shadow-popup);
   color: var(--text); font-size: 0.8125rem; font-weight: 600; line-height: 1.4; }
 .toast-icon { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; font-size: 0.75rem; font-weight: 800; line-height: 1;
@@ -40,16 +41,21 @@
 
 /* ---------- Dialogs ---------- */
 /* The dim behind a dialog is a plain translucent colour (no blur: the WebView has no GPU) */
-.overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 1rem; background: rgba(4, 4, 6, 0.66); }
-.dialog { width: min(36rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow-y: auto; display: flex; flex-direction: column; gap: 1rem;
-  padding: 1.375rem 1.5rem 1.25rem; border-radius: 1.375rem; background: var(--glass-strong); border-color: var(--line-strong); box-shadow: var(--shadow-popup); }
+/* The dim covers the top bar, but a dialog stays under the bar's band (--kit-titlebar-h, shell.css):
+   the kit's window layer lays a drag area over the whole bar above every overlay, so a tall
+   dialog (the long approval at 820 x 560) reaching into the band would lose its top to it */
+.overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: var(--kit-titlebar-h) 1rem 1rem; background: rgba(4, 4, 6, 0.66); }
+.dialog { width: min(36rem, calc(100vw - 2rem)); max-height: calc(100vh - var(--kit-titlebar-h) - 1rem); overflow-y: auto; display: flex; flex-direction: column; gap: 1rem;
+  padding: 1.375rem 1.5rem 1.25rem; border-radius: var(--kit-r-panel); background: var(--dialog-bg); border-color: var(--line-strong); box-shadow: var(--shadow-popup); }
 .dialog > * { flex-shrink: 0; }
 .dialog.wide { width: min(44rem, calc(100vw - 2rem)); }
-.dialog h2 { margin: 0; font-size: 1.25rem; line-height: 1.2; overflow-wrap: anywhere; }
+/* The title in the weight of the window's big title (kit-title), at a dialog's size */
+.dialog h2 { margin: 0; font-size: 1.375rem; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; overflow-wrap: anywhere; }
 .dialog p { margin: 0; color: var(--text-soft); line-height: 1.5; font-size: 0.84375rem; }
 /* The eyebrow, the title and what it is about, close together */
 .dlg-head { display: flex; align-items: flex-start; gap: 0.875rem; }
-.dlg-head > .grow { display: flex; flex-direction: column; gap: 0.375rem; }
+.dlg-head > .grow { display: flex; flex-direction: column; align-items: flex-start; gap: 0.375rem; min-width: 0; }
+.dlg-head > .grow > * { max-width: 100%; }
 .dlg-head .mono { color: var(--muted); }
 /* The last row: a short line on the left, the buttons on the right (the main one last) */
 .dlg-foot { display: flex; align-items: center; gap: 0.625rem; flex-wrap: wrap; padding-top: 0.25rem; }
@@ -97,6 +103,13 @@
 
 /* A pick among a few (a folder, an AI): neutral cards, the picked one lit in white */
 .setup-options { display: flex; flex-direction: column; gap: 0.5rem; }
+/* A long list (ten AI folders at 820 x 560) is the part of its dialog that shrinks and scrolls, as
+   the approval's text is: the title and the buttons stay on screen. Its floor is one card at its
+   smallest (3rem) plus the padding, so a short list keeps its own height. The 0.25rem padding is
+   room for the focus ring (2 px + 2 px offset), which the scroll would clip, taken back by the
+   margins; on the right the margin also takes back the scrollbar (0.75rem, base.css), which sits
+   in the dialog's padding, so the cards keep the width of the rest */
+.dialog > .setup-options { flex-shrink: 1; min-height: 3.5rem; overflow-y: auto; padding: 0.25rem; margin: -0.25rem -1rem -0.25rem -0.25rem; scrollbar-gutter: stable; }
 .setup-option { display: flex; align-items: center; gap: 0.875rem; min-height: 3.5rem; text-align: left; padding: 0.625rem 0.875rem; border-radius: var(--r-md);
   background: var(--surface-1); border: 1px solid var(--line); color: var(--text-soft); transition: background-color var(--t-fast), border-color var(--t-fast); }
 .setup-option:hover { background: var(--surface-2); }
@@ -118,7 +131,7 @@
 .ai-option.off:hover { background: transparent; }
 .ai-option.off b { color: var(--muted); }
 .ai-option.off .mono { color: var(--faint); }
-.ai-option.off input { border-color: var(--faint); cursor: default; }
+.ai-option.off input { visibility: hidden; }
 
 /* The window's smallest size (820 x 560): tighter, so the answers stay on screen */
 @media (max-height: 660px) {

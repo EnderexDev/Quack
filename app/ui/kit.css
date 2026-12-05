@@ -1,0 +1,411 @@
+/* Quack's copy of Quackify's src/styles/kit.css (2619f35043498a7073c7f8b3ec9d241995cd0408 at 2619f35), made by app/scripts/kit-sync.mjs:
+   the same names and rules, px above 2 written in rem (px / 16). Never edit this file by hand:
+   change the kit in Quackify and run the script again. Quack's own title bar rules (its height,
+   the icons' size, dialogs under the bar) live in shell.css and dialogs.css. */
+
+/* Kit: the shared pieces of the new layout (floating panels, square soft buttons, pills, the
+   window's own title bar). Written to be copied as is into the other Quack apps: it reads only
+   the colour names every app has (--text, --muted, --line, --surface-2, --surface-3, --bg) and
+   sets its own shape and size names under --kit-*. It needs no reset of the app's: every piece
+   carries its own box-sizing, padding, font and cursor.
+
+   The app sets, where it sets its own colours for a light theme: --kit-shadow-color (the panels'
+   shadow; the default is for a dark theme). Optional, read with a fallback where they are used
+   (so an app's value wins whatever the order of the stylesheets): --kit-panel-bg (a panel's and a
+   card's background, default --surface-2), --kit-blur (their backdrop-filter, default none) and
+   --kit-card-blur (a card's own, default --kit-blur: an app with many cards over a moving
+   background can drop it there and keep it on the few panels).
+
+   THE PIECES (layout spec "Layout novo", 04/12/26):
+
+   Window
+     .window-controls / WindowControls   minimise, maximise or restore, close (WindowControls.tsx)
+     .window-strip / WindowStrip         the bar of a screen with no top bar
+     .kit-icon-btn                       a 1.875rem square soft button (an icon in the middle)
+     .kit-pill (+ .on)                   a 1.875rem high choice in a row of filters; .on is white
+   Layout
+     .kit-panel                          a floating panel: background, hairline, radius 20, shadow
+     .kit-card                           a floating card for one block of a page (a highlight, a
+                                         shelf, a list): .kit-panel's look, radius 18, padding 16,
+                                         position: relative (for a .kit-corner-btn)
+     .kit-rail                           the column of icons: a .kit-panel laid out as a column
+       .kit-rail-item (+ .on)            one 2.625rem icon in it; give it aria-label and title (its
+                                         tooltip). .on (the page open) is a white square, never
+                                         the accent
+       .kit-rail-sep                     a short line between groups
+       .kit-rail-fill                    pushes what follows to the bottom (Settings)
+     .kit-title                          a page's big title (34/600); wrap its dim part in
+                                         <span class="kit-dim">: "Boa noite, <span>Bruno</span>"
+     .kit-stat                           a big thin number: <div class="kit-stat">
+                                           <span class="kit-stat-label">Ouvido hoje</span>
+                                           <span class="kit-stat-value">3h 42<small>min</small></span>
+                                         </div> (44/300, the unit 0.9375rem muted)
+     .kit-corner-btn                     the 1.75rem button in a card's top right corner (inside a
+                                         .kit-card or any position: relative box); only where it
+                                         has a real action
+     .kit-seg / .kit-seg-btn (+ .on)     a pill segmented control (Queue | History): a light
+       .kit-seg-pill                     glass pill marks the one picked; .kit-seg-pill is the
+                                         sliding pill when the app animates it (Segmented.tsx)
+
+   In Quackify: a page wraps each of its blocks in .kit-card. Two shared pieces already carry the
+   card look and must not be wrapped again: a Card (each card of a shelf or a grid is its own
+   floating card) and a TrackList (the list is one card). A Shelf is a title and a row of Cards,
+   with no card around it. */
+
+:root {
+  /* Shape */
+  --kit-r-panel: 1.25rem;
+  --kit-r-card: 1.125rem;
+  --kit-r-btn: 0.625rem;
+  --kit-r-pill: 999px;
+  --kit-gap: 0.625rem;
+  --kit-rail-w: 4rem;
+  --kit-shadow-color: rgba(0, 0, 0, 0.28);
+
+  /* The title bar: its height, and the size of each window button. */
+  --kit-titlebar-h: 2.75rem;
+  --kit-wc-size: 1.875rem;
+  --kit-close: #e5484d;
+}
+
+/* A floating panel. The colour is read here, on the panel, so a light theme set on any ancestor
+   (a class, an attribute, a media query) reaches it. */
+.kit-panel,
+.kit-card {
+  box-sizing: border-box;
+  background: var(--kit-panel-bg, var(--surface-2));
+  border: 1px solid var(--line);
+  -webkit-backdrop-filter: var(--kit-blur, none);
+  backdrop-filter: var(--kit-blur, none);
+  border-radius: var(--kit-r-panel);
+  box-shadow: 0 0.625rem 1.875rem var(--kit-shadow-color);
+}
+
+.kit-card {
+  position: relative;
+  -webkit-backdrop-filter: var(--kit-card-blur, var(--kit-blur, none));
+  backdrop-filter: var(--kit-card-blur, var(--kit-blur, none));
+  padding: 1rem;
+  border-radius: var(--kit-r-card);
+  color: var(--text);
+}
+
+/* ---- The rail: one column of icons ---- */
+
+.kit-rail {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+  width: var(--kit-rail-w);
+  min-height: 0;
+  padding: 0.625rem 0;
+}
+
+.kit-rail-item {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.625rem;
+  height: 2.625rem;
+  border-radius: 0.8125rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  transition:
+    color var(--t-fast, 150ms),
+    background var(--t-fast, 150ms);
+}
+
+.kit-rail-item:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+/* The page open: a white square, like the active pill. */
+.kit-rail-item.on {
+  background: var(--text);
+  color: var(--bg, #000);
+}
+
+.kit-rail-sep {
+  flex: none;
+  width: 1.625rem;
+  height: 1px;
+  margin: 0.25rem 0;
+  background: var(--line);
+}
+
+.kit-rail-fill {
+  flex: 1;
+  min-height: 0;
+}
+
+/* ---- Page title, big number, corner button ---- */
+
+.kit-title {
+  box-sizing: border-box;
+  margin: 0;
+  font-size: 2.125rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.kit-dim {
+  color: color-mix(in srgb, var(--text) 32%, transparent);
+}
+
+.kit-stat {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  min-width: 0;
+}
+
+.kit-stat-label {
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+
+.kit-stat-value {
+  font-size: 2.75rem;
+  font-weight: 300;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.kit-stat-value small {
+  margin-left: 0.25rem;
+  font-size: 0.9375rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+.kit-corner-btn {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.5625rem;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  transition:
+    color var(--t-fast, 150ms),
+    background var(--t-fast, 150ms);
+}
+
+.kit-corner-btn:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+/* ---- Segmented control: pills in a pill ---- */
+
+.kit-seg {
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  padding: 0.1875rem;
+  border-radius: var(--kit-r-pill);
+  background: var(--surface-2);
+}
+
+.kit-seg-btn {
+  box-sizing: border-box;
+  margin: 0;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+  position: relative;
+  flex: 1;
+  padding: 0.3125rem 0.75rem;
+  border: none;
+  border-radius: var(--kit-r-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color var(--t-fast, 150ms);
+}
+
+.kit-seg-btn:hover,
+.kit-seg-btn.on {
+  color: var(--text);
+}
+
+/* Without the sliding pill, the one picked carries it. */
+.kit-seg:not(:has(.kit-seg-pill)) .kit-seg-btn.on,
+.kit-seg-pill {
+  background: var(--surface-3);
+}
+
+.kit-seg-pill {
+  position: absolute;
+  top: 0.1875rem;
+  bottom: 0.1875rem;
+  left: 0;
+  border-radius: var(--kit-r-pill);
+}
+
+.kit-rail-item:focus-visible,
+.kit-corner-btn:focus-visible,
+.kit-seg-btn:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* A square soft button: a light surface, a hairline and the icon in the middle. */
+.kit-icon-btn {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: var(--kit-wc-size);
+  height: var(--kit-wc-size);
+  border-radius: var(--kit-r-btn);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  transition:
+    color var(--t-fast, 150ms),
+    background var(--t-fast, 150ms),
+    border-color var(--t-fast, 150ms);
+}
+
+.kit-icon-btn:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+/* The text colour: the one colour with full contrast on every app's background, light or dark
+   (an accent like yellow on cream is about 1.6:1). */
+.kit-icon-btn:focus-visible,
+.kit-pill:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+/* A choice in a row of filters. */
+.kit-pill {
+  box-sizing: border-box;
+  margin: 0;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  height: 1.875rem;
+  padding: 0 0.875rem;
+  border-radius: var(--kit-r-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.78125rem;
+}
+
+.kit-pill.on {
+  background: var(--text);
+  color: var(--bg, #000);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+/* ---- Window controls: minimise, maximise or restore, and close ---- */
+
+.window-controls {
+  display: flex;
+  gap: 0.375rem;
+  flex: none;
+}
+
+.window-controls .close:hover {
+  background: var(--kit-close);
+  border-color: transparent;
+  color: #fff;
+}
+
+/* While a full-window overlay is open (useWindowModal), the bar's drag area and the window
+   buttons again, above every overlay (WindowLayer). Below the resize edge. */
+.window-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 2147482000;
+  pointer-events: none;
+}
+
+.window-layer-drag,
+.window-layer-controls {
+  position: fixed;
+  pointer-events: auto;
+}
+
+/* The resize edge at the top of a frameless window (WindowEdges): invisible, above everything, and
+   thinner than the gap above the window buttons, so it never covers them. */
+.window-edge {
+  position: fixed;
+  top: 0;
+  height: var(--kit-edge, 0.3125rem);
+  z-index: 2147483000;
+}
+
+.window-edge.top {
+  left: 0.625rem;
+  right: 0.625rem;
+  cursor: ns-resize;
+}
+
+.window-edge.top-left,
+.window-edge.top-right {
+  width: 0.625rem;
+  cursor: nwse-resize;
+}
+
+.window-edge.top-left {
+  left: 0;
+}
+
+.window-edge.top-right {
+  right: 0;
+  cursor: nesw-resize;
+}
+
+/* The bar of a screen that has no top bar of its own (the splash, the login): only the place to
+   drag the window from and its buttons. */
+.window-strip {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: var(--kit-titlebar-h);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 0.625rem;
+  z-index: 50;
+}

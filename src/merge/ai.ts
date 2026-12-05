@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AiProvider, QuackConfig } from "../config.js";
+import { testProfile, type TestProfile } from "../testProfile.js";
 import { run } from "./cli.js";
 
 /**
@@ -100,7 +101,18 @@ function notInstalled(error: unknown, name: string): ProviderStatus {
   return { installed: false, loggedIn: false, problem: code === "ENOENT" ? `${name} is not installed` : (error as Error).message };
 }
 
-export async function detectAi(settings: MergeSettings): Promise<Detected> {
+/**
+ * In a test profile (testProfile.ts) neither CLI runs: both read as not installed, so no merge of
+ * a test run ever reaches an AI either. A profile that is not usable gives the same, with its reason.
+ */
+export function testProfileDetected(profile: TestProfile): Detected {
+  const problem = "root" in profile ? "test profile: the AI CLIs are not run" : profile.problem;
+  return { claude: { installed: false, loggedIn: false, problem }, codex: { installed: false, loggedIn: false, problem } };
+}
+
+export async function detectAi(settings: MergeSettings, env: NodeJS.ProcessEnv = process.env): Promise<Detected> {
+  const test = testProfile(env);
+  if (test) return testProfileDetected(test);
   const [claude, codex] = await Promise.all([detectClaude(settings), detectCodex(settings)]);
   return { claude, codex };
 }

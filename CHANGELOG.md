@@ -6,6 +6,18 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.48] - 2026-12-05
+
+### Changed
+- The app's window has a new layout and its own title bar. The Windows frame is gone: the top bar carries the logo, the path ("Quack / game / screen") and the minimise, maximise and close buttons, and it is the area the window is dragged by. Close still hides the window to the tray. The six screens of a game (Output, Playtest, Merges, Analysis, Queue, Folder) are icons in a bar on the left, with the count of conflicts and findings on the icon, and Settings is the gear at its foot; the games list is the panel beside them. Every screen, the dialogs and the tray panel draw as loose rounded cards, with the game's name as a big title and its numbers as big thin figures. Notices at the top take up to two lines, or one line with the whole text in the tooltip when the window is under 660 px high. The Snap Layouts menu Windows shows on its own maximise button is gone with the frame. The window buttons were tested in a real window; dragging, the double click that should maximise and resizing by the edges were not, since no test moves the real mouse.
+- In the dialog that asks about a folder another connection uses, Take over is now on the left and Keep on the right. Keep still has the focus, so Enter keeps.
+- A dialog's background is fully opaque. It was 94% opaque, and the page behind showed faintly through the dialog's boxes. The menu and the toast keep their glass.
+- In the Folder screen, arming Remove scrolls its warning into view when the window is too short to show it. In the Queue, a row whose name is cut shows the whole name in a tooltip.
+
+### Fixed
+- Connect to AI with many AI folders no longer pushes the dialog's title off the window at the smallest size: the list scrolls inside the dialog.
+- The Output log's "Live" pill no longer shows while the head says "No daemon running": it shows only while the game has a daemon.
+
 ## [1.0.47] - 2026-12-04
 
 ### Fixed
@@ -467,7 +479,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.47...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.48...HEAD
+[1.0.48]: https://github.com/EnderexDev/Quack/compare/v1.0.47...v1.0.48
 [1.0.47]: https://github.com/EnderexDev/Quack/compare/v1.0.46...v1.0.47
 [1.0.46]: https://github.com/EnderexDev/Quack/compare/v1.0.45...v1.0.46
 [1.0.45]: https://github.com/EnderexDev/Quack/compare/v1.0.44...v1.0.45

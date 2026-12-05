@@ -6,7 +6,7 @@
 //   node app/harness/capture.mjs --out <dir> [--ui <dir>] [--only <name,name>] [--prefix <p>]
 //
 // Edge runs with --disable-gpu, as the app's WebView2 does (tauri.conf.json).
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,13 +37,19 @@ export const SHOTS = [
   { name: "settings-1920", query: "view=settings", size: BIG, ready: "document.querySelectorAll('.card').length > 5" },
   { name: "notices", query: "rule=1&hubOld=1", size: WINDOW, ready: WAIT_LOG },
   { name: "playtest", query: "view=playtest", size: WINDOW, ready: WAIT_LOG },
-  { name: "merges", query: "view=merges", size: WINDOW, ready: "document.querySelectorAll('.mrow').length > 2" },
-  { name: "conflict", query: "view=merges", size: WINDOW, ready: "document.querySelectorAll('.mrow').length > 2", then: "document.querySelector('.mrow .pill.warn').click()", settle: "document.querySelector('.diff')" },
+  // The log's Live pill only with a daemon (the owner's call, 04/12/26): Anime Astral Copy has a
+  // session, Quack Lab none ("No daemon running" in the head); one log card read in each
+  { name: "b-output-daemon", query: "view=output&place=122779716334700", size: WINDOW, ready: WAIT_LOG,
+    check: "document.querySelectorAll('.log-panel').length === 1 && [...document.querySelectorAll('.log-panel .pill.live')].filter((n) => n.getClientRects().length).length === 1" },
+  { name: "b-output-no-daemon", query: "view=output&place=98112345678901", size: WINDOW, ready: "document.querySelector('.head h1')?.textContent === 'Quack Lab' && document.querySelector('.log-panel')",
+    check: "document.querySelectorAll('.log-panel').length === 1 && document.querySelectorAll('#logLive').length === 1 && [...document.querySelectorAll('.log-panel .pill.live')].filter((n) => n.getClientRects().length).length === 0 && document.querySelector('.head-status').textContent.includes('No daemon running')" },
+  { name: "merges", query: "view=merges", size: WINDOW, ready: "document.querySelectorAll('.mrow').length > 2", c1: [1, "merges", "s.c1.fits"] },
+  { name: "conflict", query: "view=merges", size: WINDOW, ready: "document.querySelectorAll('.mrow').length > 2", then: "document.querySelector('.mrow .pill.warn').click()", settle: "document.querySelector('.diff')", c1: [3, "conflict", "true"] },
   // A write changes the example data: resolving the conflict clears the tab's count and its row
   { name: "resolved", query: "view=merges", size: WINDOW, ready: "document.querySelectorAll('.mrow').length > 2",
     then: "document.querySelector('.mrow .pill.warn').click(); new Promise((r) => { const t = setInterval(() => { const b = [...document.querySelectorAll('.actions .btn')].find((x) => x.textContent === 'Keep'); if (b) { clearInterval(t); b.click(); r(); } }, 50); })",
     settle: "document.getElementById('mergeBadge').classList.contains('hidden') && !document.querySelector('.mrow .pill.warn') && document.querySelectorAll('.mrow').length > 2" },
-  { name: "analysis", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1" },
+  { name: "analysis", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1", c1: [3, "analysis", "true"] },
   // Quack Test's two settings, in a game's Analysis tab (its own value off) and in Settings
   { name: "quacktest-game", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1",
     then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })",
@@ -53,8 +59,8 @@ export const SHOTS = [
   { name: "quacktest-settings", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
     then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })",
     check: "[...document.querySelectorAll('.field')].filter((f) => f.textContent.includes('Quack Test')).length === 2" },
-  { name: "queue", query: "view=queue", size: WINDOW, ready: "document.querySelectorAll('.card').length > 3" },
-  { name: "folder", query: "view=folder", size: WINDOW, ready: "document.querySelector('.place')" },
+  { name: "queue", query: "view=queue", size: WINDOW, ready: "document.querySelectorAll('.queue .qcard').length > 3", check: stageCheck(5, 6, 6) },
+  { name: "folder", query: "view=folder", size: WINDOW, ready: "document.querySelector('.place')", check: stageCheck(1, 0, 0) },
   { name: "settings", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5" },
   { name: "offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')" },
   { name: "menu", query: "", size: WINDOW, ready: WAIT_LOG, then: "document.querySelector('#openCode .more').click()", settle: "document.querySelector('.menu')" },
@@ -78,17 +84,22 @@ export const SHOTS = [
   { name: "controls-1920", page: "__harness/controls.html", query: "", size: { width: 1920, height: 1300 }, ready: "document.readyState === 'complete' && document.fonts.status === 'loaded'" },
   { name: "tray", page: "tray.html", query: "", size: { width: 320, height: 400 }, ready: "document.querySelectorAll('#list .game').length > 1", background: { r: 32, g: 36, b: 44, a: 1 } },
   // The Queue in each state (stub.js &queue=), at the three sizes, Dev and Portuguese, and its two danger buttons driven
-  { name: "queue-busy", query: "view=queue&queue=busy", size: WINDOW, ready: "document.querySelector('.queue .qalert, .queue .qlock') && document.querySelectorAll('.queue .qrow').length > 6" },
-  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6" },
-  { name: "queue-busy-1920", query: "view=queue&queue=busy", size: BIG, ready: "document.querySelectorAll('.queue .qrow').length > 6" },
-  { name: "queue-820", query: "view=queue", size: SMALL, ready: "document.querySelector('.queue .qlock')" },
-  { name: "queue-1920", query: "view=queue", size: BIG, ready: "document.querySelector('.queue .qlock')" },
-  { name: "queue-dev", query: "flavor=dev&view=queue", size: WINDOW, ready: "document.querySelector('.queue .qlock')" },
-  { name: "queue-pt", query: "lang=pt&view=queue&queue=busy", size: WINDOW, ready: "document.querySelectorAll('.queue .qrow').length > 6" },
-  { name: "queue-stuck", query: "view=queue&queue=stuck", size: WINDOW, ready: "document.querySelector('.queue .qalert')" },
-  { name: "queue-foreign-pt-820", query: "lang=pt&view=queue&queue=foreign", size: SMALL, ready: "document.querySelector('.queue .qalert')" },
-  { name: "queue-empty", query: "view=queue&queue=empty", size: WINDOW, ready: "document.querySelector('.queue .qlock.free')" },
-  { name: "queue-error", query: "view=queue&queueError=1", size: WINDOW, ready: "document.querySelector('.queue .qfail')" },
+  { name: "queue-busy", query: "view=queue&queue=busy", size: WINDOW, ready: "document.querySelector('.queue .qalert, .queue .qlock') && document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
+  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 3) },
+  { name: "queue-busy-1920", query: "view=queue&queue=busy", size: BIG, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
+  { name: "queue-820", query: "view=queue", size: SMALL, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 3) },
+  { name: "queue-1920", query: "view=queue", size: BIG, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
+  { name: "queue-2560", query: "view=queue", size: HUGE, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
+  { name: "queue-busy-pt-820", query: "lang=pt&view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 3) },
+  // While the first answer is out (stub.js &queueSlow=1 holds it 4 s): the view is there, empty, and unframed
+  { name: "queue-loading", query: "view=queue&queueSlow=1", size: WINDOW, ready: "document.querySelector('#content > .queue') && document.querySelector('.head h1')",
+    check: "!document.getElementById('content').classList.contains('kit-card') && document.querySelector('.queue').childElementCount === 0" },
+  { name: "queue-dev", query: "flavor=dev&view=queue", size: WINDOW, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
+  { name: "queue-pt", query: "lang=pt&view=queue&queue=busy", size: WINDOW, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
+  { name: "queue-stuck", query: "view=queue&queue=stuck", size: WINDOW, ready: "document.querySelector('.queue .qalert')", check: stageCheck(6, 6, 6) },
+  { name: "queue-foreign-pt-820", query: "lang=pt&view=queue&queue=foreign", size: SMALL, ready: "document.querySelector('.queue .qalert')", check: stageCheck(6, 6, 3) },
+  { name: "queue-empty", query: "view=queue&queue=empty", size: WINDOW, ready: "document.querySelector('.queue .qlock.free')", check: stageCheck(4, 6, 6) },
+  { name: "queue-error", query: "view=queue&queueError=1", size: WINDOW, ready: "document.querySelector('.queue .qfail')", check: stageCheck(1, 0, 0) },
   // Free the lock: a first click arms it (red), a second frees Studio
   { name: "queue-release-armed", query: "view=queue", size: WINDOW, ready: "document.querySelector('.queue .qlock .btn')",
     then: "document.querySelector('.queue .qlock .btn').click()", settle: "document.querySelector('.queue .qlock .btn.armed')?.textContent === 'Free it?'" },
@@ -102,11 +113,13 @@ export const SHOTS = [
     then: "document.querySelector('.queue .qalert .btn').click(); new Promise((r) => setTimeout(() => { document.querySelector('.queue .qalert .btn').click(); r(); }, 150))",
     settle: "!document.querySelector('.queue .qalert') && document.querySelector('.toast .toast-text')?.textContent.startsWith('Studio unstuck')" },
   // The Folder at the three sizes, Dev, Remove armed in Portuguese, removed, and a game with no folder
-  { name: "folder-820", query: "view=folder", size: SMALL, ready: "document.querySelector('.folder .place')" },
-  { name: "folder-1920", query: "view=folder", size: BIG, ready: "document.querySelector('.folder .place')" },
-  { name: "folder-dev", query: "flavor=dev&view=folder", size: WINDOW, ready: "document.querySelector('.folder .place')" },
+  { name: "folder-820", query: "view=folder", size: SMALL, ready: "document.querySelector('.folder .place')", check: stageCheck(1, 0, 0) },
+  { name: "folder-1920", query: "view=folder", size: BIG, ready: "document.querySelector('.folder .place')", check: stageCheck(1, 0, 0) },
+  { name: "folder-2560", query: "view=folder", size: HUGE, ready: "document.querySelector('.folder .place')", check: stageCheck(1, 0, 0) },
+  { name: "folder-dev", query: "flavor=dev&view=folder", size: WINDOW, ready: "document.querySelector('.folder .place')", check: stageCheck(1, 0, 0) },
   { name: "folder-armed-pt-820", query: "lang=pt&view=folder", size: SMALL, ready: "document.querySelector('.folder .btn.danger')",
-    then: "document.querySelector('.folder .btn.danger').click()", settle: "document.querySelector('.folder .btn.danger.armed') && !document.querySelector('.folder .note.bad').classList.contains('hidden')" },
+    then: "document.querySelector('.folder .btn.danger').click()", settle: "document.querySelector('.folder .btn.danger.armed') && !document.querySelector('.folder .note.bad').classList.contains('hidden') && document.querySelector('.folder .note.bad').getBoundingClientRect().bottom <= document.querySelector('.folder').getBoundingClientRect().bottom + 1",
+    check: stageCheck(1, 0, 0) },
   { name: "folder-removed", query: "view=folder", size: WINDOW, ready: "document.querySelector('.folder .btn.danger')",
     then: "document.querySelector('.folder .btn.danger').click(); document.querySelector('.folder .btn.danger').click()",
     settle: "document.querySelector('.toast') && ![...document.querySelectorAll('.side .game b')].some((b) => b.textContent === 'Anime Astral Copy')" },
@@ -121,19 +134,70 @@ export const SHOTS = [
     check: "(() => { const names = [...document.querySelectorAll('.side .game b')].map((b) => b.textContent); return names.includes('Strike Reborn') && !names.includes('Quack Lab') && names.includes('Anime Astral Copy'); })()" },
   { name: "folder-rename-pt-820", query: "lang=pt&view=folder", size: SMALL, ready: "document.querySelector('.folder .place')",
     then: "[...document.querySelectorAll('.folder .field .btn')].find((b) => b.textContent === 'Renomear').click()",
-    settle: "document.querySelector('.folder .field .field-input')" },
-  { name: "folder-none", query: "view=folder&noFolder=1", size: WINDOW, ready: "document.querySelector('.folder > .empty')" },
+    settle: "document.querySelector('.folder .field .field-input')", check: stageCheck(1, 0, 0) },
+  { name: "folder-none", query: "view=folder&noFolder=1", size: WINDOW, ready: "document.querySelector('.folder > .empty')", check: stageCheck(1, 0, 0) },
   // The busy Queue scrolled to its end: Waiting, Recent and Today
   // Scrolled, then past two polls (each 1.5 s redraws the cards): the scroll stays where it was
   { name: "queue-busy-end", query: "view=queue&queue=busy", size: WINDOW, ready: "document.querySelectorAll('.queue .qrow').length > 6",
     then: "const v = document.querySelector('.queue'); v.scrollTop = 1e6; window.__qTop = v.scrollTop; window.__qAt = Date.now()",
     settle: "window.__qTop > 0 && Date.now() - window.__qAt > 3200", check: "Math.abs(document.querySelector('.queue').scrollTop - window.__qTop) < 2" },
+  // Today in Portuguese at the window's size (the narrowest six tiles, the longest labels), the
+  // hour-long wait of the busy example in its last tile
+  { name: "queue-busy-end-pt", query: "lang=pt&view=queue&queue=busy", size: WINDOW, ready: "document.querySelectorAll('.queue .qrow').length > 6",
+    then: "document.querySelector('.queue').scrollTop = 1e6", settle: "document.querySelector('.queue').scrollTop > 0", check: stageCheck(5, 6, 6) },
   { name: "queue-busy-end-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6",
     then: "document.querySelector('.queue').scrollTop = 1e6", settle: "document.querySelector('.queue').scrollTop > 0" },
   { name: "queue-busy-end-1920", query: "view=queue&queue=busy", size: BIG, ready: "document.querySelectorAll('.queue .qrow').length > 6",
     then: "document.querySelector('.queue').scrollTop = 1e6", settle: "document.querySelector('.queue').scrollTop > 0" },
   ...G1_SHOTS(),
 ];
+
+/**
+ * The Queue and the Folder in the new layout (04/12/26): straight on the stage, out of the
+ * #content frame, each block a loose .kit-card lined up with the game's numbers above, no card
+ * inside a card, no horizontal scroll, and a name or hint cut short keeps its tooltip. `cards` is
+ * how many loose cards the view shows, `tiles` and `cols` Today's tiles and their columns (0 for
+ * none), `minCut` how many names or hints at least are cut short (so the tooltip check reads some:
+ * on a page with Today, the rows it reads must exist too). A declaration, so the shots above can use it before the consts below exist. A failed
+ * check logs what it read as a console error, which the run lists
+ */
+function stageCheck(cards, tiles = 0, cols = 0, minCut = 0) {
+  return `(() => {
+    const view = document.querySelector('#content > .view');
+    const nums = document.querySelector('.nums')?.getBoundingClientRect();
+    // Wide enough, and tall enough where a line may wrap (a big number's glyphs pass its line
+    // box by design: line-height 1, as the game's numbers)
+    const wide = (n) => n.scrollWidth <= n.clientWidth + 1;
+    const fits = (n) => wide(n) && n.scrollHeight <= n.clientHeight + 1;
+    const loose = view ? [...view.children].filter((n) => n.classList.contains('kit-card')) : [];
+    const tileList = [...document.querySelectorAll('.queue .qstats > .kit-stat')];
+    const cut = [...document.querySelectorAll('.queue .qmain b, .queue .qmain .hint')].filter((n) => n.getClientRects().length && n.scrollWidth > n.clientWidth + 1);
+    const g = {
+      framed: document.getElementById('content').classList.contains('kit-card'),
+      nested: document.querySelectorAll('#main .kit-card .kit-card').length,
+      oldCards: view ? view.querySelectorAll('.card, .stat, .stats').length : -1,
+      children: view ? view.childElementCount : 0,
+      cards: loose.length,
+      edges: loose.map((c) => { const r = c.getBoundingClientRect(); return [Math.round(r.left - (nums?.left ?? 0)), Math.round(r.right - (nums?.right ?? 0))]; }),
+      hscroll: !view || view.scrollWidth > view.clientWidth + 1 || document.documentElement.scrollWidth > innerWidth,
+      tiles: tileList.length,
+      cols: new Set(tileList.map((t) => Math.round(t.getBoundingClientRect().left))).size,
+      tilesFit: tileList.every((t) => wide(t.querySelector('.kit-stat-value')) && fits(t.querySelector('.kit-stat-label'))),
+      mains: document.querySelectorAll('.queue .qmain').length,
+      cut: cut.length,
+      cutTitled: cut.every((n) => !!n.title),
+      bigLines: [...document.querySelectorAll('.queue .qlock .qmain b, .folder .place b')].every(fits),
+      widths: view ? [view.scrollWidth, view.clientWidth, document.documentElement.scrollWidth, innerWidth] : null,
+      misfit: [...document.querySelectorAll('.queue .qstats .kit-stat-label, .queue .qlock .qmain b, .folder .place b')].filter((n) => !fits(n)).map((n) => [n.className || n.tagName, n.scrollWidth, n.clientWidth, n.scrollHeight, n.clientHeight]),
+    };
+    const ok = !g.framed && g.nested === 0 && g.oldCards === 0 && g.cards === ${cards} && g.children === ${cards} && !!nums && g.edges.every(([l, r]) => Math.abs(l) <= 1 && Math.abs(r) <= 1)
+      && !g.hscroll && g.tiles === ${tiles} && g.cols === ${cols} && g.tilesFit && g.cutTitled && g.bigLines
+      && (${tiles} === 0 || g.mains > 0) && g.cut >= ${minCut};
+    window.__stage = g;
+    if (!ok || window.__stageDump) console.error('stage', JSON.stringify(g));
+    return ok;
+  })()`;
+}
 
 // Dialogs, menu, toast and tray (the dialogs group): every dialog at the three sizes, with and
 // without the focus, and the flows driven by their own buttons, checked by the command they call
@@ -146,6 +210,8 @@ export const SHOTS = [
   // Every one of them that shows is wholly inside the window (and at least one shows)
   const inView = (selector) => `[...document.querySelectorAll('${selector}')].filter((n) => n.getClientRects().length).every((n) => { const r = n.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }) && [...document.querySelectorAll('${selector}')].some((n) => n.getClientRects().length)`;
   const clickText = (text) => `[...document.querySelectorAll('button')].find((b) => b.textContent === '${text}').click()`;
+  // The dialog's own background is opaque (the owner's call, 04/12/26): alpha 1, and at least one dialog read
+  const opaque = (id) => `((ds) => ds.length > 0 && ds.every((n) => { const p = getComputedStyle(n).backgroundColor.replace(/[^0-9.,]/g, '').split(',').map(Number); return p.length === 3 || p[3] === 1; }))([...document.querySelectorAll('#${id} .dialog')])`;
   const later = (ms, js) => `new Promise((r) => setTimeout(() => { ${js}; r(); }, ${ms}))`;
   const dialogs = [
     { key: "approval", id: "approval", query: "approval=1", ready: "document.querySelector('#approval textarea')" },
@@ -158,8 +224,18 @@ export const SHOTS = [
     for (const [label, size] of sizes) {
       for (const idle of [false, true]) {
         SHOTS.push({ name: `dlg-${d.key}-${label}${idle ? "-idle" : ""}`, query: `${d.query}${idle ? "&unfocused=1" : ""}`, size, ready: d.ready, then: d.then, settle: d.settle,
-          check: `${shown(d.id)} && ${inView(`#${d.id} .btn, #${d.id} .option`)}` });
+          check: `${shown(d.id)} && ${opaque(d.id)} && ${inView(`#${d.id} .btn, #${d.id} .option`)}` });
       }
+    }
+    // The new layout (04/12/26): every dialog on a 2560 screen, and each in Dev and in Portuguese
+    // at the smallest size (the approval's and the choice's own are below); the title and every
+    // button inside the window, the dialog itself not scrolled (only its list or text may be)
+    const whole = `${shown(d.id)} && ${opaque(d.id)} && ${inView(`#${d.id} .btn, #${d.id} .option, #${d.id} h2`)} && document.querySelector('#${d.id} .dialog').scrollTop === 0`;
+    SHOTS.push({ name: `dlg-${d.key}-2560`, query: d.query, size: HUGE, ready: d.ready, then: d.then, settle: d.settle, check: whole });
+    if (d.key === "setup" || d.key === "ai") {
+      SHOTS.push({ name: `dlg-${d.key}-dev`, query: `flavor=dev&${d.query}`, size: WINDOW, ready: d.ready, then: d.then, settle: d.settle, check: whole });
+      // Settings' button reads "Conectar à IA" in Portuguese
+      SHOTS.push({ name: `dlg-${d.key}-pt-820`, query: `lang=pt&${d.query}`, size: SMALL, ready: d.ready, then: d.then?.replace("Connect to AI", "Conectar à IA"), settle: d.settle, check: whole });
     }
   }
   const tray = { page: "tray.html", size: { width: 320, height: 520 }, background: { r: 32, g: 36, b: 44, a: 1 }, ready: "document.querySelector('#list .game, #list .traymsg') && document.getElementById('pause').textContent" };
@@ -172,6 +248,11 @@ export const SHOTS = [
     { name: "dlg-approval-unanswerable-820", query: "approval=1&approvalLong=1", size: SMALL, ready: "document.querySelector('#approval textarea')",
       then: "window.__harness.emit('hub-state', { ...window.__harness.hubState(), approvalsAnswerable: false })", settle: "document.querySelector('#approval .note.bad')",
       check: `${inView("#approval .btn, #approval .note.bad")} && [...document.querySelectorAll('#approval .btn')].every((b) => b.disabled)` },
+    // Over Merges (C1's screen, the page under it restyled): the approval whole, on top of the page
+    // (the point at Refuse's centre answers the approval), Refuse still focused
+    ...[["dlg-approval-merges", WINDOW], ["dlg-approval-merges-pt-820", SMALL, "lang=pt&"]].map(([name, size, lang = ""]) => ({
+      name, query: `${lang}approval=1&view=merges`, size, ready: "document.querySelectorAll('.mrow').length > 2 && document.querySelector('#approval textarea')",
+      check: `${shown("approval")} && ${inView("#approval .btn, #approval h2")} && (() => { const r = document.querySelector('#approval .btn.yellow').getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('#approval') && document.activeElement === document.querySelector('#approval .btn.yellow'); })()` })),
     // Accept and Refuse: the answer the app sends, the popup gone, and gone still after the next state
     { name: "dlg-approval-accept", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')",
       then: `document.querySelector('#approval .btn.danger').click(); ${later(500, "window.__harness.emit('hub-state', window.__harness.hubState())")}`, settle: "!document.querySelector('#approval') && document.querySelector('.toast.success')",
@@ -183,6 +264,9 @@ export const SHOTS = [
     { name: "dlg-choice-pt-820", query: "lang=pt&choice=folder", size: SMALL, ready: "document.querySelector('#choice .parties')", check: `${shown("choice")} && ${inView("#choice .option")}` },
     { name: "dlg-choice-dev", query: "flavor=dev&choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')", check: shown("choice") },
     { name: "dlg-choice-studio", query: "choice=studio", size: WINDOW, ready: "document.querySelector('#choice .parties')", check: shown("choice") },
+    // The two answers: Take over first, Keep (the main one, the focus) last on the right, side by side
+    { name: "dlg-choice-order", query: "choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')",
+      check: "(() => { const o = [...document.querySelectorAll('#choice .option')]; if (o.length !== 2) return false; const [take, keep] = o.map((n) => n.getBoundingClientRect()); return o[0].classList.contains('take') && o[1].classList.contains('keep') && keep.left >= take.right && Math.abs(keep.top - take.top) < 0.5 && document.activeElement === o[1]; })()" },
     { name: "dlg-choice-keep", query: "choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')", then: "document.querySelector('#choice .option.keep').click()",
       settle: "!document.querySelector('#choice')", check: posted("/api/choice", "body.id === 'c1' && body.decision === 'cancel'") },
     { name: "dlg-choice-take", query: "choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')", then: "document.querySelector('#choice .option.take').click()",
@@ -204,6 +288,19 @@ export const SHOTS = [
     { name: "dlg-ai-connect", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
       then: `${clickText("Connect to AI")}; ${later(400, "document.querySelectorAll('#aiConnect .ai-option input')[2].click(); document.querySelector('#aiConnect .btn.yellow').click()")}`, settle: "!document.querySelector('#aiConnect')",
       check: called("ai_clients", "c.args.connect === true && c.args.only.join() === 'claude,cursor'") },
+    // One folder to pick: the list is as tall as its one card (no empty band under it), and the
+    // list's padding leaves room for the focus ring (2 px + 2 px offset) on every side the scroll clips
+    ...[["dlg-setup-one", WINDOW], ["dlg-setup-one-820", SMALL]].map(([name, size]) => ({ name, query: "choice=setup", size, ready: "document.querySelectorAll('#choice .setup-option').length === 1",
+      check: "(() => { const o = document.querySelectorAll('#choice .setup-option'); if (o.length !== 1) return false; const l = document.querySelector('#choice .setup-options'); const lr = l.getBoundingClientRect(); const c = o[0].getBoundingClientRect(); const pad = parseFloat(getComputedStyle(l).paddingBottom); return Math.abs(lr.bottom - pad - c.bottom) < 0.5 && c.top - lr.top >= 3.5 && c.left - lr.left >= 3.5 && lr.bottom - c.bottom >= 3.5; })()" })),
+    // Ten AI folders at the smallest size: the list shrinks and scrolls, the title and the buttons
+    // stay, and the dialog itself is not scrolled (before 04/12/26 the title went out of sight)
+    { name: "dlg-ai-many-820", query: "view=settings&aiMany=1", size: SMALL, ready: "document.querySelectorAll('.card').length > 5",
+      then: clickText("Connect to AI"), settle: "document.querySelectorAll('#aiConnect .ai-option').length === 10",
+      check: `${inView("#aiConnect .btn, #aiConnect h2")} && document.querySelector('#aiConnect .dialog').scrollTop === 0 && document.querySelector('#aiConnect .setup-options').scrollHeight > document.querySelector('#aiConnect .setup-options').clientHeight && Math.abs(document.querySelector('#aiConnect .ai-option').getBoundingClientRect().right - document.querySelector('#aiConnect .dlg-foot').getBoundingClientRect().right) < 0.5` },
+    // Not installed: greyed, and nothing to tick (the box keeps its place, unseen); two of the ten
+    { name: "dlg-ai-off", query: "view=settings&aiMany=1", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
+      then: clickText("Connect to AI"), settle: "document.querySelectorAll('#aiConnect .ai-option').length === 10",
+      check: "document.querySelectorAll('#aiConnect .ai-option.off').length === 2 && [...document.querySelectorAll('#aiConnect .ai-option.off input')].every((i) => i.disabled && getComputedStyle(i).visibility === 'hidden') && [...document.querySelectorAll('#aiConnect .ai-option:not(.off) input')].every((i) => getComputedStyle(i).visibility === 'visible')" },
     // The menu: at the smallest size, picking an item, and near the bottom (it opens upwards)
     { name: "dlg-menu-820", query: "", size: SMALL, ready: WAIT_LOG, then: "document.querySelector('#openCode .more').click()", settle: "document.querySelector('.menu')",
       check: `${inView(".menu")} && !document.querySelector('.menu').classList.contains('up')` },
@@ -212,12 +309,21 @@ export const SHOTS = [
     { name: "dlg-menu-bottom-820", query: "view=settings", size: SMALL, ready: "document.querySelector('#set-ai button.pill')",
       then: `document.querySelector('#set-ai button.pill').scrollIntoView({ block: 'end' }); ${later(200, "document.querySelector('#set-ai button.pill').click()")}`, settle: "document.querySelector('.menu')",
       check: `${inView(".menu")} && document.querySelector('.menu').classList.contains('up')` },
+    { name: "dlg-menu-dev", query: "flavor=dev", size: WINDOW, ready: WAIT_LOG, then: "document.querySelector('#openCode .more').click()", settle: "document.querySelector('.menu')",
+      check: "document.querySelectorAll('.menu button.on').length === 1 && document.activeElement === document.querySelector('.menu button.on')" },
     { name: "dlg-menu-idle", query: "unfocused=1", size: WINDOW, ready: `document.body.classList.contains('idle') && ${WAIT_LOG}`, then: "document.querySelector('#openCode .more').click()", settle: "document.querySelector('.menu')",
       check: "getComputedStyle(document.querySelector('.menu')).opacity === '1' && document.querySelector('.menu').getAnimations().length === 0" },
     // The three toasts, and an error over a dialog
     { name: "dlg-toast-success", query: "", size: WINDOW, ready: WAIT_LOG, then: "import('/common.js').then((m) => m.toast('Answer sent'))", settle: "document.querySelector('.toast.success')" },
     { name: "dlg-toast-info", query: "", size: WINDOW, ready: WAIT_LOG, then: "import('/common.js').then((m) => m.toast('Quack 1.0.40 is the newest version', 'info'))", settle: "document.querySelector('.toast.info')" },
     { name: "dlg-toast-error", query: "", size: WINDOW, ready: WAIT_LOG, then: "import('/common.js').then((m) => m.toast('Error: the hub did not answer on port 3826', true))", settle: "document.querySelector('.toast.error')" },
+    { name: "dlg-toast-success-dev", query: "flavor=dev", size: WINDOW, ready: WAIT_LOG, then: "import('/common.js').then((m) => m.toast('Answer sent'))", settle: "document.querySelector('.toast.success')" },
+    { name: "dlg-toast-info-dev", query: "flavor=dev", size: WINDOW, ready: WAIT_LOG, then: "import('/common.js').then((m) => m.toast('Quack 1.0.40 is the newest version', 'info'))", settle: "document.querySelector('.toast.info')" },
+    { name: "dlg-toast-error-dev", query: "flavor=dev", size: WINDOW, ready: WAIT_LOG, then: "import('/common.js').then((m) => m.toast('Error: the hub did not answer on port 3826', true))", settle: "document.querySelector('.toast.error')" },
+    // A long error at the smallest size wraps inside the pill, whole and inside the window
+    { name: "dlg-toast-long-820", query: "lang=pt", size: SMALL, ready: WAIT_LOG,
+      then: "import('/common.js').then((m) => m.toast('Erro: não foi possível gravar ServerScriptService/Services/TradeService.luau: EBUSY, o recurso está ocupado ou bloqueado por outro programa', true))", settle: "document.querySelector('.toast.error')",
+      check: `${inView(".toast")} && document.querySelector('.toast').getBoundingClientRect().height > 48 && document.querySelector('.toast-text').scrollWidth <= document.querySelector('.toast-text').clientWidth` },
     { name: "dlg-toast-over-dialog-820", query: "approval=1&unfocused=1", size: SMALL, ready: "document.querySelector('#approval textarea')",
       then: "import('/common.js').then((m) => m.toast('Error: the hub did not answer on port 3826', true))", settle: "document.querySelector('.toast.error')",
       check: "getComputedStyle(document.querySelector('.toast')).opacity === '1' && document.elementFromPoint(innerWidth / 2, document.querySelector('.toast').getBoundingClientRect().top + 8)?.closest('.toast')" },
@@ -229,6 +335,13 @@ export const SHOTS = [
     { ...tray, name: "tray-many", query: "manyPlaces=1&refused=1", check: "document.getElementById('list').scrollHeight > document.getElementById('list').clientHeight" },
     { ...tray, name: "tray-dev", query: "flavor=dev" },
     { ...tray, name: "tray-pt", query: "lang=pt&refused=1" },
+    // Every state in Dev too
+    { ...tray, name: "tray-dev-paused", query: "flavor=dev&paused=1" },
+    { ...tray, name: "tray-dev-offline", query: "flavor=dev&offline=1" },
+    { ...tray, name: "tray-dev-empty", query: "flavor=dev&noGames=1" },
+    { ...tray, name: "tray-dev-errors", query: "flavor=dev&refused=1" },
+    // The size logic kept: the last height asked of Rust is the panel plus its 9 px margin, inside Rust's 120 to 720 clamp
+    { ...tray, name: "tray-dev-many", query: "flavor=dev&manyPlaces=1&refused=1", check: "document.getElementById('list').scrollHeight > document.getElementById('list').clientHeight && ((h) => h === Math.ceil(document.getElementById('tray').getBoundingClientRect().height) + 9 && h >= 120 && h <= 720)(window.__harness.calls.filter((c) => c.command === 'tray_fit').at(-1)?.args.height)" },
     // Each of its buttons, by the command it calls: a game in the middle, Open window, Pause all, Quit
     { ...tray, name: "tray-buttons", query: "",
       then: "document.querySelectorAll('#list .game')[1].click(); document.getElementById('open').click(); document.getElementById('pause').click(); document.getElementById('quit').click()",
@@ -252,41 +365,64 @@ function G1_SHOTS() {
   const sent = (action) => `window.__harness.calls.some((c) => c.command === 'hub_post' && c.args.path === '/api/conflict/resolve' && c.args.body.id === 'a3f9c1' && c.args.body.action === '${action}')`;
   const opened = (file) => `window.__harness.calls.some((c) => c.command === 'open_path' && c.args.editor === true && c.args.path === 'E:\\\\Dev\\\\AnimeAstralCopy\\\\${file}')`;
   const analysisIs = (panel, prod) => `Object.assign(${F}.analysis, ${panel}); Object.assign(${F}.productionErrors, ${prod})`;
+  // The new layout's reading of each screen (C1_PROBE, attached once shell() exists): how many
+  // cards it shows, which screen's own checks, and the shot's own
+  const M = (extra = "true") => ({ c1: [1, "merges", extra] });
+  const C = (extra = "true") => ({ c1: [3, "conflict", extra] });
+  const A = (extra = "true") => ({ c1: [3, "analysis", extra] });
   return [
-    { name: "g1-merges-820", query: "view=merges", size: SMALL, ready: merges },
-    { name: "g1-merges-1920", query: "view=merges", size: BIG, ready: merges },
-    { name: "g1-merges-dev", query: "view=merges&flavor=dev", size: WINDOW, ready: merges },
-    { name: "g1-merges-pt-820", query: "view=merges&lang=pt", size: SMALL, ready: merges },
-    { name: "g1-merges-empty", query: "view=merges&place=138530444532741", size: WINDOW, ready: "document.querySelector('.mlist .empty strong')" },
+    { name: "g1-merges-820", query: "view=merges", size: SMALL, ready: merges, ...M("s.c1.scrolls") },
+    { name: "g1-merges-1920", query: "view=merges", size: BIG, ready: merges, ...M("s.c1.fits") },
+    { name: "g1-merges-2560", query: "view=merges", size: HUGE, ready: merges, ...M("s.c1.fits") },
+    { name: "g1-merges-dev", query: "view=merges&flavor=dev", size: WINDOW, ready: merges, ...M("s.c1.fits") },
+    { name: "g1-merges-pt-820", query: "view=merges&lang=pt", size: SMALL, ready: merges, ...M("s.c1.scrolls") },
+    { name: "g1-merges-empty", query: "view=merges&place=138530444532741", size: WINDOW, ready: "document.querySelector('.mlist .empty strong')", c1: [1, "", "s.c1.fits"] },
+    // The hub slow (the list before its first answer) and failing (an error toast, the list empty)
+    { name: "g1-merges-loading", query: "view=merges&hold=/api/merges", size: WINDOW, ready: "document.querySelector('.mpanel') && window.__harness.calls.some((c) => c.args?.path?.startsWith('/api/merges'))",
+      c1: [1, "", "s.c1.rows === 0"] },
+    { name: "g1-merges-error", query: "view=merges&fail=/api/merges", size: WINDOW, ready: "document.querySelector('.mpanel') && document.querySelector('.toast.error')",
+      c1: [1, "", "s.c1.rows === 0"] },
+    { name: "g1-conflict-loading", query: "view=merges&hold=/api/conflict", size: WINDOW, ready: merges, then: open, settle: "document.querySelector('.cf-wait')",
+      c1: [1, "", "!document.querySelector('.diff')"] },
+    // The conflict cannot be read: an error toast, and back to the list
+    { name: "g1-conflict-error", query: "view=merges&fail=/api/conflict", size: WINDOW, ready: merges, then: open,
+      settle: "document.querySelector('.toast.error') && document.querySelector('.main').dataset.view === 'merges' && document.querySelectorAll('.mrow').length > 2", ...M() },
     // A conflict older than the history: no time and no method, never "Invalid Date"
     { name: "g1-merges-old-conflict", query: "view=merges", size: WINDOW, ready: merges,
       then: `${F}.merges['122779716334700'].conflicts.push({ agentVersion: 'b70c4e', file: 'ServerScriptService/Old/ShopService.luau' })`,
       settle: "document.querySelectorAll('.mrow').length === 6", check: "!/Invalid/.test(document.querySelector('.mlist').textContent) && document.querySelectorAll('.mrow.waiting').length === 2" },
-    { name: "g1-conflict-820", ...conflict(), size: SMALL },
-    { name: "g1-conflict-1920", ...conflict(), size: BIG },
-    { name: "g1-conflict-dev", ...conflict(), query: "view=merges&flavor=dev", size: WINDOW },
-    { name: "g1-conflict-pt-820", ...conflict(), query: "view=merges&lang=pt", size: SMALL },
+    { name: "g1-conflict-820", ...conflict(), size: SMALL, ...C() },
+    { name: "g1-conflict-1920", ...conflict(), size: BIG, ...C() },
+    { name: "g1-conflict-2560", ...conflict(), size: HUGE, ...C() },
+    { name: "g1-conflict-dev", ...conflict(), query: "view=merges&flavor=dev", size: WINDOW,
+      ...C("getComputedStyle(document.querySelector('#content .btn.yellow')).backgroundImage.includes('94, 227, 106')") },
+    { name: "g1-conflict-pt-820", ...conflict(), query: "view=merges&lang=pt", size: SMALL, ...C() },
+    // The editor's menu (Open in ▾) over the conflict: the one overlay this screen opens
+    { name: "g1-conflict-menu", query: "view=merges", size: WINDOW, ready: merges,
+      then: `${open}; new Promise((r) => { const t = setInterval(() => { const b = document.querySelector('.cf-name .more'); if (b) { clearInterval(t); b.click(); r(); } }, 50); })`,
+      settle: "document.querySelector('.menu')", ...C("document.querySelector('.menu').getBoundingClientRect().bottom <= innerHeight") },
     // Both versions the same now, and the script gone from disk
-    { name: "g1-conflict-same", ...conflict(`${F}.conflict.saved = ${F}.conflict.current; `), size: WINDOW, check: "document.querySelector('.cf-note') && document.querySelectorAll('.pane .ln').length > 10" },
-    { name: "g1-conflict-gone", ...conflict(`${F}.conflict.current = null; `), size: WINDOW, check: "document.querySelector('.pane .gap') && document.querySelectorAll('.pane .lost').length > 5" },
+    { name: "g1-conflict-same", ...conflict(`${F}.conflict.saved = ${F}.conflict.current; `), size: WINDOW, ...C("document.querySelector('.cf-note') && document.querySelectorAll('.pane .ln').length > 10") },
+    { name: "g1-conflict-gone", ...conflict(`${F}.conflict.current = null; `), size: WINDOW, ...C("document.querySelector('.pane .gap') && document.querySelectorAll('.pane .lost').length > 5") },
     // Each side's button sends its own action, and the view goes back to the list
     { name: "g1-conflict-keep", query: "view=merges", size: WINDOW, ready: merges, then: click("Keep"),
       settle: "!document.querySelector('.diff') && document.querySelectorAll('.mrow').length > 2", check: `${sent("keep")} && !${sent("useDisk")}` },
     { name: "g1-conflict-usedisk", query: "view=merges", size: WINDOW, ready: merges, then: click("Use the disk version"),
       settle: "!document.querySelector('.diff') && document.querySelectorAll('.mrow').length > 2", check: `${sent("useDisk")} && !${sent("keep")}` },
-    { name: "g1-analysis-820", query: "view=analysis", size: SMALL, ready: findings },
-    { name: "g1-analysis-1920", query: "view=analysis", size: BIG, ready: findings },
-    { name: "g1-analysis-dev", query: "view=analysis&flavor=dev", size: WINDOW, ready: findings },
-    { name: "g1-analysis-pt-820", query: "view=analysis&lang=pt", size: SMALL, ready: findings },
-    { name: "g1-analysis-empty", query: "view=analysis&place=138530444532741", size: WINDOW, ready: "document.querySelectorAll('.alist .empty').length === 2" },
+    { name: "g1-analysis-820", query: "view=analysis", size: SMALL, ready: findings, ...A() },
+    { name: "g1-analysis-1920", query: "view=analysis", size: BIG, ready: findings, ...A() },
+    { name: "g1-analysis-2560", query: "view=analysis", size: HUGE, ready: findings, ...A() },
+    { name: "g1-analysis-dev", query: "view=analysis&flavor=dev", size: WINDOW, ready: findings, ...A() },
+    { name: "g1-analysis-pt-820", query: "view=analysis&lang=pt", size: SMALL, ready: findings, ...A() },
+    { name: "g1-analysis-empty", query: "view=analysis&place=138530444532741", size: WINDOW, ready: "document.querySelectorAll('.alist .empty').length === 2", c1: [3, "", "true"] },
     { name: "g1-analysis-running", query: "view=analysis", size: WINDOW, ready: findings,
       then: analysisIs("{ state: 'running', at: undefined, findings: [] }", "{ state: 'problem', problem: 'Open Cloud answered 403: the key has no universe-places:read for this game', fresh: [] }"),
-      settle: "document.querySelector('.ainfo.busy') && document.querySelector('.aproblem')" },
+      settle: "document.querySelector('.ainfo.busy') && document.querySelector('.aproblem')", c1: [3, "", "true"] },
     { name: "g1-analysis-off", query: "view=analysis", size: WINDOW, ready: findings,
       then: analysisIs("{ state: 'off', findings: [] }", "{ state: 'off', fresh: [] }"),
-      settle: "document.querySelectorAll('.alist .empty').length === 2 && document.querySelector('.apanel .btn:disabled')" },
+      settle: "document.querySelectorAll('.alist .empty').length === 2 && document.querySelector('.apanel .btn:disabled')", c1: [3, "", "true"] },
     { name: "g1-analysis-error", query: "view=analysis", size: WINDOW, ready: findings,
-      then: analysisIs("{ state: 'error', error: 'luau-lsp exited with code 3', findings: [] }", "{}"), settle: "document.querySelector('.ainfo.bad') && !document.querySelector('.alist .empty')" },
+      then: analysisIs("{ state: 'error', error: 'luau-lsp exited with code 3', findings: [] }", "{}"), settle: "document.querySelector('.ainfo.bad') && !document.querySelector('.alist .empty')", c1: [3, "", "true"] },
     // A finding's line and the second file's name each open their own file in the editor
     { name: "g1-analysis-open", query: "view=analysis", size: WINDOW, ready: findings,
       then: "document.querySelector('.frow button.file').click(); document.querySelectorAll('.fhead')[1].click()",
@@ -301,10 +437,10 @@ function G1_SHOTS() {
     // one file, a long rule and message, errors with no script or no line
     { name: "g1-merges-many", query: "view=merges", size: WINDOW, ready: merges,
       then: `${F}.merges['122779716334700'].entries.push(...Array.from({ length: 18 }, (_, i) => ({ t: new Date(Date.now() - (100 + i * 7) * 60000).toISOString(), file: 'ServerScriptService/Services/Feature' + i + 'Service.luau', method: i % 3 ? 'text' : 'ai', ms: i % 3 ? 2 + i : 1800 + i * 90 })))`,
-      settle: "document.querySelectorAll('.mrow').length === 23" },
+      settle: "document.querySelectorAll('.mrow').length === 23", ...M("s.c1.scrolls") },
     { name: "g1-merges-many-820", query: "view=merges", size: SMALL, ready: merges,
       then: `${F}.merges['122779716334700'].entries.push(...Array.from({ length: 18 }, (_, i) => ({ t: new Date(Date.now() - 2 * 86400000 - i * 60000).toISOString(), file: 'ReplicatedStorage/Shared/Config/Very/Deep/Folder/Feature' + i + 'Config.luau', method: 'text', ms: 4 })))`,
-      settle: "document.querySelectorAll('.mrow').length === 23" },
+      settle: "document.querySelectorAll('.mrow').length === 23", ...M("s.c1.scrolls") },
     ...["", "-errors"].map((part) => ({ name: `g1-analysis-many${part}`, query: "view=analysis", size: WINDOW, ready: findings,
       then: `${F}.analysis.findings = [
         ...[12, 40, 88, 131].map((line) => ({ file: 'ServerScriptService/Services/TradeService.luau', line, rule: line === 40 ? 'unknown-member-of-required-module' : 'nil-index', message: line === 40 ? 'TradeService.accept calls Inventory.transferAll, but ReplicatedStorage.Shared.Inventory returns no member named transferAll (it has transfer, transferMany and clear); the call errors the first time a trade is accepted' : 'a.Inventory may be nil here' })),
@@ -312,7 +448,7 @@ function G1_SHOTS() {
         ${F}.productionErrors.fresh.push({ hash: '7f3a90c2', source: 'Client', message: 'Script timeout: exhausted allowed execution time', count: 4 }, { at: 'ServerScriptService/Data/ProfileTemplate.luau', hash: '11ab', source: 'Server', message: 'DataStore request was added to queue', count: 1200 });
         new Promise((r) => { const t = setInterval(() => { if (document.querySelectorAll('.fgroup').length >= 9) { clearInterval(t); ${part ? "document.querySelectorAll('.apanel')[1].scrollIntoView(); " : ""}r(); } }, 50); })`,
       settle: "document.querySelectorAll('.fgroup').length >= 9",
-      check: "[...document.querySelectorAll('.frow .file')].every((n) => n.scrollWidth <= n.clientWidth + 1)" })),
+      ...A("[...document.querySelectorAll('.frow .file')].every((n) => n.scrollWidth <= n.clientWidth + 1)") })),
     // Empty or missing fields read as missing: an error string "" keeps the folder, and an error
     // with no source, message, hash or count shows no "undefined"
     { name: "g1-merges-sparse", query: "view=merges", size: WINDOW, ready: merges,
@@ -347,7 +483,8 @@ SHOTS.push(
     name: `set-${p}${id}`, query: `view=settings${p ? "&lang=pt" : ""}`, size: WINDOW, ready: SET_READY,
     then: setClick(id), settle: setStill(`document.querySelector('.set-index [data-sec="${id}"]').classList.contains('on')`), check: setAt(id),
   }))),
-  { name: "set-820", query: "view=settings", size: SMALL, ready: SET_READY, check: `getComputedStyle(document.querySelector('.set-index')).display === 'none' && ${SET_NO_BRAND}` },
+  // The index is the shell's panel beside the rail (04/12/26), shown at the minimum too
+  { name: "set-820", query: "view=settings", size: SMALL, ready: SET_READY, check: `!!document.querySelector('.side .set-index') && getComputedStyle(document.querySelector('.set-index')).display !== 'none' && ${SET_NO_BRAND}` },
   { name: "set-pt-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY },
   { name: "set-820-queue", query: "view=settings", size: SMALL, ready: SET_READY,
     then: "(() => { const l = document.querySelector('.set-list'); l.scrollTop += document.getElementById('set-queue').getBoundingClientRect().top - l.getBoundingClientRect().top; })()", settle: setStill("true") },
@@ -371,7 +508,7 @@ SHOTS.push(
   { name: "set-pt-search-none", query: "view=settings&lang=pt", size: WINDOW, ready: SET_READY, then: setType("zzqx"), settle: "!document.querySelector('.set-empty.hidden')" },
   // Driven: the language changes live, a switch and a number reach their command with the value
   { name: "set-lang", query: "view=settings", size: WINDOW, ready: SET_READY,
-    then: "[...document.querySelectorAll('#set-general .seg button')].find((b) => b.textContent === 'Português').click()",
+    then: "[...document.querySelectorAll('#set-general .kit-seg-btn')].find((b) => b.textContent === 'Português').click()",
     settle: `document.querySelector('.set-title h1')?.textContent === 'Configurações' && ${SET_READY}`,
     check: `${setCalled("c === 'set_settings' && a.language === 'pt'")} && document.querySelector('.set-index [data-sec="general"]').textContent === 'Geral' && document.documentElement.lang === 'pt-BR'` },
   { name: "set-notify", query: "view=settings", size: WINDOW, ready: SET_READY, then: `${notifyRow}.querySelector('.tog').click()`, settle: `${notifyRow}?.querySelector('.tog.off')`,
@@ -397,7 +534,7 @@ SHOTS.push(
   ...["none", "both", "unknown"].map((which) => ({
     name: `set-ai-${which}`, query: `view=settings&ai=${which}`, size: WINDOW, ready: SET_READY, then: setClick("ai"), settle: setStill("true"),
     check: which === "unknown" ? "!document.querySelector('#set-ai .field') && document.querySelector('#set-ai .note')"
-      : which === "both" ? "document.querySelector('#set-ai .seg') && document.querySelector('#set-ai .set-warn')"
+      : which === "both" ? "document.querySelector('#set-ai .kit-seg') && document.querySelector('#set-ai .set-warn')"
       : "document.querySelector('#set-ai .tog.ro') && document.querySelectorAll('#set-ai .note').length === 3",
   })),
   { name: "set-pt-ai-both", query: "view=settings&ai=both&lang=pt", size: WINDOW, ready: SET_READY, then: setClick("ai"), settle: setStill("true") },
@@ -438,6 +575,419 @@ SHOTS.push(
     check: "document.querySelectorAll('#set-queue .field').length === 13 && document.querySelector('#set-queue input[aria-label=\"Waits between infra tries (s, comma)\"]').value === '15'" },
 );
 
+/**
+ * The title bar (the main window has no Windows frame, 04/12/26). A point "drags" when Tauri's own
+ * drag script would start a drag there (tauri 2.12 src/window/scripts/drag.js, isDragRegion, run
+ * on the element under the point and its parents): the bar's empty area and the brand do, a tab,
+ * a window button or a dialog does not. Read with elementFromPoint, so whatever covers a point
+ * (a dialog's dim) is what answers. Also used by real-window.mjs, on the real window's page.
+ */
+export const TITLEBAR_PROBE = `(() => {
+  const CLICKABLE = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'LABEL', 'SUMMARY']);
+  const ROLES = new Set(['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'switch', 'option']);
+  const clickable = (el) => CLICKABLE.has(el.tagName) || (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false') || (el.hasAttribute('tabindex') && el.getAttribute('tabindex') !== '-1') || ROLES.has(el.getAttribute('role'));
+  const drags = (target) => {
+    for (let el = target; el; el = el.parentElement) {
+      const attr = el.getAttribute('data-tauri-drag-region');
+      if (clickable(el) && attr === null) return false;
+      if (attr === null) continue;
+      if (attr === 'false') return false;
+      if (attr === 'deep') return true;
+      if (attr === '' || attr === 'true') return el === target;
+    }
+    return false;
+  };
+  const at = (x, y) => document.elementFromPoint(x, y);
+  const mid = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const buttons = [...document.querySelectorAll('.topbar .window-controls button')];
+  const barEl = document.querySelector('.topbar');
+  const bar = barEl.getBoundingClientRect();
+  const controls = document.querySelector('.topbar .window-controls').getBoundingClientRect();
+  const crumbEl = document.querySelector('.topbar .crumb');
+  const crumb = crumbEl.getBoundingClientRect();
+  const brand = document.querySelector('.topbar .brand .word');
+  const rail = [...document.querySelectorAll('.rail .navlink')];
+  const dialog = document.querySelector('.overlay .dialog');
+  const d = dialog?.getBoundingClientRect();
+  const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  // Empty bar: between the path and the buttons, half way down the bar. With a dialog open the
+  // page is under its dim and the kit's window layer drags the whole bar but the buttons
+  const gap = [(crumb.right + controls.left) / 2, bar.top + bar.height / 2];
+  // A button's centre lands on a window button at the same place in its set: the bar's own, or
+  // with a dialog open the layer's copy laid exactly over it (and it is that one, then)
+  const layer = document.querySelector('.window-layer:not(.hidden)');
+  const hitAt = (b, i) => { const hit = at(...mid(b))?.closest('.window-controls button'); return !!hit && [...hit.parentElement.children].indexOf(hit) === i && (layer ? layer.contains(hit) : hit === b); };
+  const [b0, b1] = buttons.map((b) => b.getBoundingClientRect());
+  // With the layer shown: its drag area is the bar's rect, and each copy lies on its original
+  const same = (a, b) => ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - b[k]) <= 0.5);
+  const copies = layer ? [...layer.querySelectorAll('.window-controls button')] : [];
+  // The path's text: the middle of its last word (it ends at the screen's name)
+  const crumbText = crumbEl.lastElementChild;
+  return {
+    labels: buttons.map((b) => b.getAttribute('aria-label')),
+    titles: buttons.map((b) => b.title),
+    maxState: buttons[1]?.dataset.state,
+    buttonsHit: buttons.map(hitAt),
+    buttonsDrag: buttons.map((b) => drags(at(...mid(b)))),
+    // The gap between two window buttons drags, as on Windows' own title bar
+    controlsGapDrags: drags(at((b0.right + b1.left) / 2, (b0.top + b0.bottom) / 2)),
+    layerShown: !!layer,
+    layerExact: layer ? same(layer.querySelector('.window-layer-drag').getBoundingClientRect(), bar) && copies.length === 3 && copies.every((c, i) => same(c.getBoundingClientRect(), buttons[i].getBoundingClientRect())) : null,
+    // The covered buttons are out of the tab order while their copies show, and only then
+    ownInert: !!barEl.querySelector(':scope > .window-controls').inert,
+    gapDrags: controls.left - crumb.right >= 4 && drags(at(...gap)),
+    brandDrags: drags(at(...mid(brand))),
+    crumbDrags: !crumbText || drags(at(...mid(crumbText))),
+    // The rail is the page's: no icon drags the window, and the gear (never disabled) answers its
+    // own click (under a dialog's dim, nothing of the page does)
+    railDrag: rail.map((n) => drags(at(...mid(n)))).some(Boolean),
+    railHit: at(...mid(rail[rail.length - 1]))?.closest('.navlink') === rail[rail.length - 1],
+    railCount: rail.length,
+    inView: controls.right <= innerWidth && controls.top >= 0 && controls.bottom <= bar.bottom,
+    clearOfCrumb: controls.left >= crumb.right,
+    // Every icon of the rail shows whole, the gear at its foot included
+    railFits: (() => { const r = document.querySelector('.rail'); return r.scrollHeight <= r.clientHeight + 1 && rail.every((n) => { const b = n.getBoundingClientRect(); const o = r.getBoundingClientRect(); return b.top >= o.top && b.bottom <= o.bottom; }); })(),
+    iconPx: buttons.map((b) => b.querySelector('svg')?.getBoundingClientRect().width),
+    rootPx: parseFloat(getComputedStyle(document.documentElement).fontSize),
+    dialog: dialog ? { top: d.top, barBottom: bar.bottom, clearOfButtons: !overlaps(d, controls), bandDrags: drags(at(Math.max(4, d.left / 2), bar.top + bar.height / 2)) && drags(at(innerWidth * 0.4, 4)) } : null,
+  };
+})()`;
+const TITLEBAR_OK = "(p.buttonsHit.every(Boolean) && p.buttonsHit.length === 3 && !p.buttonsDrag.some(Boolean) && p.controlsGapDrags && p.gapDrags && p.brandDrags && p.crumbDrags && !p.railDrag && p.railCount === 7"
+  + " && (p.dialog ? !p.railHit && p.layerShown && p.layerExact && p.ownInert : p.railHit && !p.layerShown && !p.ownInert) && p.inView && p.clearOfCrumb && p.railFits)";
+const titlebar = (extra = "true") => `(() => { const p = ${TITLEBAR_PROBE}; window.__titlebar = p; return ${TITLEBAR_OK} && (${extra}); })()`;
+const winBtn = (i) => `document.querySelectorAll('.topbar .window-controls button')[${i}]`;
+const labels = (...l) => `p.labels.join() === '${l.join()}' && p.titles.join() === '${l.join()}'`;
+SHOTS.push(
+  // The bar at the window's size, the minimum, a big screen; its buttons and drag areas read by point
+  { name: "titlebar", query: "", size: WINDOW, ready: WAIT_LOG, check: titlebar(`${labels("Minimize", "Maximize", "Close")} && p.maxState === 'maximize' && p.railHit`) },
+  { name: "titlebar-820", query: "", size: SMALL, ready: WAIT_LOG, check: titlebar("p.railHit") },
+  // The longest tab names (Portuguese) at the minimum, beside the buttons
+  { name: "titlebar-pt-820", query: "lang=pt", size: SMALL, ready: WAIT_LOG, check: titlebar(`${labels("Minimizar", "Maximizar", "Fechar")} && p.railHit`) },
+  // In rem, the icons grow with the window: 0.75rem at the root size
+  { name: "titlebar-1920", query: "", size: BIG, ready: WAIT_LOG, check: titlebar("p.rootPx > 20 && p.iconPx.every((w) => Math.abs(w - 0.75 * p.rootPx) < 0.5)") },
+  { name: "titlebar-pt", query: "lang=pt", size: WINDOW, ready: WAIT_LOG, check: titlebar(labels("Minimizar", "Maximizar", "Fechar")) },
+  // A language change relabels the buttons without a reload
+  { name: "titlebar-pt-switch", query: "", size: WINDOW, ready: WAIT_LOG, then: "window.__TAURI__.core.invoke('set_settings', { language: 'pt' })",
+    settle: `${winBtn(2)}.title === 'Fechar'`, check: titlebar(labels("Minimizar", "Maximizar", "Fechar")) },
+  // Dev, a window button focused: the landed kit's focus ring is the text colour, in both flavors
+  // (Quackify b47177e: the brand on light themes was 1.6:1); the brand stays green on the page
+  { name: "titlebar-dev", query: "flavor=dev", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`, then: `${winBtn(1)}.focus()`,
+    settle: `document.activeElement === ${winBtn(1)}`, check: titlebar(`getComputedStyle(${winBtn(1)}).outlineColor === 'rgb(246, 244, 238)' && getComputedStyle(document.documentElement).getPropertyValue('--brand-400').trim() === '#5ee36a'`) },
+  // Hovered: lit neutral; close: red, white icon
+  { name: "titlebar-hover", query: "", size: WINDOW, ready: WAIT_LOG, hover: ".topbar .window-controls button:nth-child(1)",
+    check: titlebar(`${winBtn(0)}.matches(':hover') && getComputedStyle(${winBtn(0)}).backgroundColor !== getComputedStyle(${winBtn(1)}).backgroundColor`) },
+  { name: "titlebar-close-hover", query: "", size: WINDOW, ready: WAIT_LOG, hover: ".topbar .window-controls .close",
+    check: titlebar(`getComputedStyle(${winBtn(2)}).backgroundColor === 'rgb(229, 72, 77)' && getComputedStyle(${winBtn(2)}).color === 'rgb(255, 255, 255)'`) },
+  // Maximise through the button's own click: the window says it is maximised on its resize, and
+  // the button turns into Restore; a second click restores it
+  { name: "titlebar-maximized", query: "", size: WINDOW, ready: WAIT_LOG, then: `${winBtn(1)}.click()`, settle: `${winBtn(1)}.dataset.state === 'restore'`,
+    check: titlebar(`${labels("Minimize", "Restore", "Close")} && window.__harness.winState.maximized && window.__harness.windowCalls.join() === 'toggleMaximize'`) },
+  { name: "titlebar-maximized-pt", query: "lang=pt", size: WINDOW, ready: WAIT_LOG, then: `${winBtn(1)}.click()`, settle: `${winBtn(1)}.dataset.state === 'restore'`,
+    check: titlebar(labels("Minimizar", "Restaurar", "Fechar")) },
+  { name: "titlebar-restored", query: "", size: WINDOW, ready: WAIT_LOG,
+    then: `${winBtn(1)}.click(); new Promise((r) => { const t = setInterval(() => { if (${winBtn(1)}.dataset.state === 'restore') { clearInterval(t); ${winBtn(1)}.click(); r(); } }, 30); })`,
+    settle: `window.__harness.windowCalls.length === 2 && ${winBtn(1)}.dataset.state === 'maximize'`,
+    check: titlebar(`${labels("Minimize", "Maximize", "Close")} && !window.__harness.winState.maximized`) },
+  // Two maximise reads answered out of order: a slow one (asked before the click, the window not
+  // maximised) lands after the click's own; the icon keeps the newest answer, Restore
+  { name: "titlebar-max-out-of-order", query: "", size: WINDOW, ready: WAIT_LOG,
+    then: `window.__harness.winState.slowNextRead = 400; window.__harness.winResize(); setTimeout(() => ${winBtn(1)}.click(), 60); window.__oooAt = Date.now()`,
+    settle: "Date.now() - window.__oooAt > 900",
+    check: titlebar(`${labels("Minimize", "Restore", "Close")} && p.maxState === 'restore' && window.__harness.winState.maximized`) },
+  // Minimise and close call the window's own (close is the frame's: main.rs hides it to the tray)
+  { name: "titlebar-min-close", query: "", size: WINDOW, ready: WAIT_LOG, then: `${winBtn(0)}.click(); ${winBtn(2)}.click()`,
+    settle: "window.__harness.windowCalls.join() === 'minimize,close'", check: "!window.__harness.calls.some((c) => ['quit', 'hide_window'].includes(c.command))" },
+  // Every state of the window draws the bar: no hub, no games
+  { name: "titlebar-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: titlebar() },
+  { name: "titlebar-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')", check: titlebar() },
+  // A dialog's dim covers the bar: the buttons stay above it and clickable, the band above the
+  // dialog drags the window, the tabs under the dim cannot be reached, and the dialog keeps out of
+  // the band and clear of the buttons. At the minimum with a long write too
+  ...[
+    ["approval", "approval=1", "document.querySelector('#approval textarea')", WINDOW],
+    ["approval-long-820", "approval=1&approvalLong=1", "document.querySelector('#approval textarea')", SMALL],
+    ["choice", "choice=folder", "document.querySelector('#choice .parties')", WINDOW],
+    ["setup-820", "choice=setup&setupExisting=1", "document.querySelectorAll('#choice .setup-option').length === 4", SMALL],
+  ].map(([name, query, ready, size]) => ({ name: `titlebar-dialog-${name}`, query, size, ready,
+    check: titlebar("!p.railHit && p.dialog && p.dialog.top >= p.dialog.barBottom - 0.5 && p.dialog.clearOfButtons && p.dialog.bandDrags") })),
+  { name: "titlebar-dialog-ai", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
+    then: "[...document.querySelectorAll('button')].find((b) => b.textContent === 'Connect to AI').click()", settle: "document.querySelectorAll('#aiConnect .ai-option').length > 2",
+    check: titlebar("!p.railHit && p.dialog && p.dialog.top >= p.dialog.barBottom - 0.5 && p.dialog.clearOfButtons && p.dialog.bandDrags") },
+  // The buttons work with a dialog open: close through the click of the button that is under the
+  // close button's centre (the layer's copy), and the dialog stays open
+  { name: "titlebar-dialog-close", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')",
+    then: `(() => { const r = ${winBtn(2)}.getBoundingClientRect(); const b = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest('button'); window.__closeFromLayer = !!b.closest('.window-layer'); b.click(); })()`,
+    settle: "window.__harness.windowCalls.join() === 'close'", check: "window.__closeFromLayer && document.querySelector('#approval')" },
+  // The layer's copies speak the page's language too
+  { name: "titlebar-dialog-pt", query: "approval=1&lang=pt", size: WINDOW, ready: "document.querySelector('#approval textarea')",
+    check: titlebar("p.dialog && [...document.querySelectorAll('.window-layer .window-controls button')].map((b) => b.getAttribute('aria-label')).join() === 'Minimizar,Maximizar,Fechar'") },
+  // The dialog answered: the layer goes with it, and the bar is the bar again
+  { name: "titlebar-dialog-gone", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')",
+    then: "document.querySelector('#approval .btn.yellow').click()", settle: "!document.querySelector('#approval')", check: titlebar("!p.dialog") },
+  // Each window button is reached once by Tab, with a dialog open (the covered originals are
+  // inert, their copies take the turn) and without one
+  ...[["", "", WAIT_LOG], ["-dialog", "approval=1", "document.querySelector('#approval textarea')"], ["-dialog-820", "choice=setup&setupExisting=1", "document.querySelectorAll('#choice .setup-option').length === 4"]].map(([name, query, ready]) => ({
+    name: `titlebar-tab${name}`, query, size: name.endsWith("820") ? SMALL : WINDOW, ready, tab: true,
+    check: `(() => { const wc = window.__tabSeen.filter((e) => e?.closest?.('.window-controls')); const l = wc.map((e) => e.getAttribute('aria-label')); return l.join() === 'Minimize,Maximize,Close' && wc.every((e) => ${name ? "!!e.closest('.window-layer')" : "!e.closest('.window-layer')"}); })()` })),
+);
+
+// The shell in the new layout (04/12/26): the rail, the games panel, the big title, the numbers
+// and the log, read for overflow and clipped text at every size, and each state of the window
+const SHELL_PROBE = `(() => {
+  const fits = (n) => n.scrollWidth <= n.clientWidth + 1;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const log = document.getElementById('log');
+  const main = document.querySelector('.main');
+  return {
+    page: document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth,
+    side: [...document.querySelectorAll('.side .game b, .side .label, .side-title, .side-add, .set-index button')].filter((n) => n.getClientRects().length).every(fits),
+    head: [...document.querySelectorAll('.head h1, .head-screen, .num .kit-stat-label, .num .kit-stat-value, .meta .pill, .crumb b')].filter((n) => n.getClientRects().length).every(fits),
+    main: fits(main) && [...main.querySelectorAll('.top, .nums, .head')].every(fits),
+    // Each notice shown (an update, the old hub, the rule for AI): inside the window, its whole
+    // text as its tooltip, and its text cut or not (two lines from 660 px high, one below)
+    notices: [...document.querySelectorAll('.notices > .update:not(.hidden)')].map((n) => {
+      const g = n.querySelector('.grow');
+      const lines = Math.round(g.getBoundingClientRect().height / parseFloat(getComputedStyle(g).lineHeight));
+      return { id: n.id, inside: fits(n) && n.getBoundingClientRect().right <= innerWidth, titled: !!g.textContent && g.title === g.textContent,
+        lines, clipped: g.scrollHeight > g.clientHeight + 1 || g.scrollWidth > g.clientWidth + 1 };
+    }),
+    tall: innerHeight >= 660,
+    logPx: log ? log.clientHeight : null,
+    logTall: !log || log.clientHeight >= 7 * rem,
+    rail: document.querySelectorAll('.rail .navlink').length === 7 && !document.querySelector('.tabs, .topbar .navlink'),
+    view: main.dataset.view,
+  };
+})()`;
+/**
+ * The shell read whole. `notices`, when given, is how many notices the shot shows: the check fails
+ * when it finds another count (an empty list passes nothing). Every notice shown must sit inside
+ * the window with its text as its tooltip; in a window 660 px high or more it must also say its
+ * whole text in its two lines (below that it is one line, cut, with the tooltip)
+ */
+const shell = (extra = "true", notices) => `(() => { const s = ${SHELL_PROBE}; window.__shell = s;
+  const n = s.notices.every((x) => x.inside && x.titled && (s.tall ? !x.clipped && x.lines <= 2 : x.lines === 1)) && (${notices === undefined ? "true" : `s.notices.length === ${notices}`});
+  return s.page && s.side && s.head && s.main && n && s.logTall && s.rail && (${extra}); })()`;
+/** A count on a rail icon: shown, its number, and on the icon's top right corner */
+const badgeOn = (id, n) => `(() => { const b = document.getElementById('${id}'); const i = b.closest('.navlink').getBoundingClientRect(); const r = b.getBoundingClientRect(); return !b.classList.contains('hidden') && b.textContent === '${n}' && r.right > i.right - r.width && r.top < i.top + r.height && r.left < i.right && r.bottom > i.top; })()`;
+const crumbIs = (...parts) => `[...document.querySelectorAll('.crumb > :not(.sep)')].map((n) => n.textContent).join('/') === '${parts.join("/")}'`;
+// Merges, Conflict and Analysis in the new layout (task C1, 04/12/26), read in every shot that
+// carries `c1: [cards, screen, extra]`: the screen out of the #content frame, its blocks the kit's
+// cards straight on the stage (as many as `cards`, none inside another, each with the kit's own
+// background, corner and shadow, none past the page's edge), no pill row added, the brand on the
+// screen's one main action only, and each screen's own reading. Every count is reported, and a
+// reading that expected things fails on finding none
+const C1_PROBE = `(() => {
+  const content = document.getElementById('content');
+  const box = (n) => n.getBoundingClientRect();
+  const look = (n) => { const c = getComputedStyle(n); return [c.backgroundColor, c.borderTopLeftRadius, c.boxShadow].join(' / '); };
+  const ref = document.body.appendChild(document.createElement('div'));
+  ref.className = 'kit-card';
+  const kit = look(ref);
+  ref.remove();
+  const cards = [...content.querySelectorAll('.kit-card')];
+  const edge = box(content).right;
+  const brand = [...content.querySelectorAll('.btn.yellow, .pill.brand')];
+  const list = content.querySelector('.mpanel .list');
+  const panel = content.querySelector('.mpanel');
+  const rows = [...content.querySelectorAll('.mrow')];
+  const sides = [...content.querySelectorAll('.cf-side')].map(box);
+  const panes = [...content.querySelectorAll('.pane')];
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const lists = [...content.querySelectorAll('.alist')].map((l) => new Set([...l.querySelectorAll('.frow .msg')].map((m) => Math.round(box(m).left))));
+  return {
+    framed: content.classList.contains('kit-card'),
+    cards: cards.length,
+    nested: cards.filter((n) => n.parentElement.closest('.kit-card')).length,
+    kitLook: cards.length > 0 && cards.every((n) => look(n) === kit),
+    looks: [...new Set(cards.map(look))],
+    inside: cards.every((n) => box(n).left >= 0 && box(n).right <= Math.min(innerWidth, edge) + 0.5),
+    // Each block on the stage (a card, or Conflict's row of two) spans the stage, as the number
+    // cards above it do: its left on the stage's, its right on the stage's or on a scrollbar's
+    flush: (() => { const blocks = [...cards.filter((n) => !n.closest('.diff')), ...content.querySelectorAll('.diff')];
+      const view = content.querySelector('.view'); const bar = view ? view.offsetWidth - view.clientWidth : 0; const c = box(content);
+      return blocks.length > 0 && blocks.every((n) => Math.abs(box(n).left - c.left) <= 1 && Math.abs(box(n).right - (c.right - bar)) <= 1); })(),
+    seg: content.querySelectorAll('.kit-seg, .kit-pill').length,
+    brand: brand.length,
+    // Merges: its card ends with its rows (fits) or reaches the page's foot and scrolls inside
+    // (scrolls); the open conflict's row is the first and wears its own mark
+    fits: !list || (list.scrollHeight <= list.clientHeight + 1 && box(panel).bottom < box(content).bottom - 1),
+    scrolls: !!list && list.scrollHeight > list.clientHeight + 1 && Math.abs(box(panel).bottom - box(content).bottom) < 1.5,
+    rows: rows.length,
+    waitingFirst: rows.length > 0 && rows[0].classList.contains('waiting') && getComputedStyle(rows[0]).boxShadow.includes('inset') && getComputedStyle(rows[0]).backgroundColor !== getComputedStyle(rows[1] ?? rows[0]).backgroundColor,
+    // Conflict: two cards side by side, level; their panes level, as tall as each other, each its
+    // own scroll; the brand only on the right side's choice; the game's Open in steps aside
+    sides: sides.length === 2 && sides[0].right <= sides[1].left && Math.abs(sides[0].top - sides[1].top) < 1 && Math.abs(sides[0].bottom - sides[1].bottom) < 1,
+    panes: panes.length,
+    panesLevel: panes.length === 2 && Math.abs(box(panes[0]).top - box(panes[1]).top) < 1 && Math.abs(box(panes[0]).height - box(panes[1]).height) < 1 && box(panes[0]).height >= 6 * rem && panes.every((p) => getComputedStyle(p).overflow === 'auto'),
+    brandRight: brand.length === 1 && !!brand[0].closest('.cf-side') && brand[0].closest('.cf-side') === content.querySelectorAll('.cf-side')[1],
+    openHidden: getComputedStyle(document.getElementById('openCode')).display === 'none',
+    // Analysis: in each list, every message starts on one line (the groups share the columns)
+    msgCells: content.querySelectorAll('.alist .frow .msg').length,
+    columns: lists.every((l) => l.size <= 1),
+  };
+})()`;
+const C1_SCREEN = {
+  merges: "s.c1.brand === 0 && s.c1.rows > 1 && s.c1.waitingFirst",
+  conflict: "s.c1.sides && s.c1.panes === 2 && s.c1.panesLevel && s.c1.brandRight && s.c1.openHidden",
+  analysis: "s.c1.brand === 0 && s.c1.msgCells > 1 && s.c1.columns",
+};
+// Read with the shell's probe (its readings are what a failure prints), held to the parts these
+// screens own: the page never scrolls sideways and the page column fits. The title, the games
+// panel and the rail are the shell's, held by its own b-* shots (at 820 px in Portuguese the
+// shell cuts the game's name beside "Junções" by 2 px on the base commit too: C1-report.md)
+for (const shot of SHOTS.filter((s) => s.c1)) {
+  const [cards, screen, extra] = shot.c1;
+  shot.check = `(() => { const s = ${SHELL_PROBE}; window.__shell = s; s.c1 = ${C1_PROBE};
+    return s.page && s.main && !s.c1.framed && s.c1.cards === ${cards} && s.c1.nested === 0 && s.c1.kitLook && s.c1.inside && s.c1.flush && s.c1.seg === 0 && (${C1_SCREEN[screen] ?? "true"}) && (${extra}); })()${shot.check ? ` && (${shot.check})` : ""}`;
+}
+
+SHOTS.push(
+  // Output, the screen Bruno approves first: Official and Dev at the window's size, the minimum,
+  // a big and a huge screen, Portuguese, and a counter on two icons
+  { name: "b-output", query: "update=1.0.41", size: WINDOW, ready: WAIT_LOG,
+    check: `${shell(`${crumbIs("Anime Astral Copy", "Output")} && document.querySelector('.head-screen').textContent === 'Output' && document.querySelector('.rail .on').dataset.view === 'output'`, 1)} && ${titlebar()}` },
+  { name: "b-output-dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`,
+    check: `${shell("true", 1)} && getComputedStyle(document.querySelector('#openCode .btn.yellow')).backgroundImage.includes('94, 227, 106')` },
+  { name: "b-output-820", query: "update=1.0.41", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 1)} && ${titlebar()}` },
+  { name: "b-output-pt-820", query: "lang=pt&update=1.0.41&rule=1", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 2)} && ${titlebar()}` },
+  { name: "b-output-1920", query: "update=1.0.41", size: BIG, ready: WAIT_LOG, check: shell("true", 1) },
+  { name: "b-output-2560", query: "update=1.0.41", size: HUGE, ready: WAIT_LOG, check: shell("true", 1) },
+  { name: "b-output-pt", query: "lang=pt", size: WINDOW, ready: WAIT_LOG,
+    check: shell(`${crumbIs("Anime Astral Copy", "Output")} && document.querySelector('.rail [data-view="merges"]').title === 'Junções' && document.querySelector('.side-title').textContent === 'Jogos'`, 0) },
+  // The notices in Portuguese, the longest texts: two at the window's size (two lines each, the
+  // whole sentence), and the old hub's notice with the rule's at the window's size
+  { name: "b-notices-pt", query: "lang=pt&update=1.0.41&rule=1", size: WINDOW, ready: WAIT_LOG, check: shell("true", 2) },
+  { name: "b-notices-hub", query: "rule=1&hubOld=1", size: WINDOW, ready: WAIT_LOG, check: shell("true", 2) },
+  { name: "b-counters", query: "", size: WINDOW, ready: WAIT_LOG,
+    check: `${badgeOn("mergeBadge", 1)} && ${badgeOn("analysisBadge", 3)} && document.querySelector('.rail [data-view="merges"]').getAttribute('aria-label') === 'Merges (1)'` },
+  // Every rail icon opens its screen, the gear opens Settings, and the big title and the path follow
+  { name: "b-rail-walk", query: "", size: WINDOW, ready: WAIT_LOG,
+    then: "window.__walk = []; (async () => { for (const v of ['playtest', 'merges', 'analysis', 'queue', 'folder', 'settings', 'output']) { document.querySelector(`.rail [data-view=\"${v}\"]`).click(); await new Promise((r) => setTimeout(r, 250)); window.__walk.push([v, document.querySelector('.rail .on')?.dataset.view, document.querySelector('.main').dataset.view, document.querySelector('.crumb > :last-child')?.textContent]); } })()",
+    settle: "window.__walk.length === 7",
+    check: "window.__walk.every(([v, on, view]) => on === v && view === v) && window.__walk.map((w) => w[3]).join() === 'Playtest,Merges,Analysis,Queue,Folder,Settings,Output'" },
+  // The card that leads to Merges opens it from its corner button
+  { name: "b-corner", query: "", size: WINDOW, ready: WAIT_LOG, then: "document.querySelectorAll('.num .kit-corner-btn')[0].click()", settle: "document.querySelector('.main').dataset.view === 'merges'",
+    check: "document.querySelectorAll('.num .kit-corner-btn').length === 0 || document.querySelector('.rail .on').dataset.view === 'merges'" },
+  // The window's states, each in the same shell
+  { name: "b-state-connected", query: "", size: WINDOW, ready: WAIT_LOG, check: shell("document.querySelector('.head-status .pill.live')") },
+  { name: "b-state-not-connected", query: "place=98112345678901", size: WINDOW, ready: "document.querySelector('.head h1')?.textContent === 'Quack Lab'", check: shell("!document.querySelector('.head-status .pill.live')") },
+  { name: "b-state-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: `${shell("s.view === 'offline'")} && ${titlebar()} && document.querySelectorAll('.rail .navlink:disabled').length === 6` },
+  { name: "b-state-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')", check: `${shell("s.view === 'none'")} && ${titlebar()}` },
+  { name: "b-state-setup", query: "choice=setup", size: WINDOW, ready: "document.querySelector('#choice .setup-option')", check: titlebar("p.dialog") },
+  { name: "b-state-choice", query: "choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')", check: titlebar("p.dialog") },
+  { name: "b-state-dialog", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')", check: titlebar("p.dialog && p.layerExact") },
+  { name: "b-state-dialog-820", query: "approval=1&approvalLong=1", size: SMALL, ready: "document.querySelector('#approval textarea')", check: titlebar("p.dialog && p.layerExact") },
+  // Settings from the gear: its index is the panel beside the rail, the page the whole width
+  { name: "b-settings", query: "view=settings", size: WINDOW, ready: SET_READY,
+    check: "document.querySelector('.side .set-index') && !document.querySelector('.side-title') && document.querySelector('.rail .gear.on') && document.querySelector('.set-list').getBoundingClientRect().width > document.querySelector('.set-view').getBoundingClientRect().width * 0.9" },
+  // At the minimum the index scrolls inside the panel, from its top (the panel has no title since
+  // task C3): scrolled to its end here, the panel itself never scrolls
+  { name: "b-settings-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY,
+    then: "(() => { const i = document.querySelector('.side .set-index'); i.style.scrollBehavior = 'auto'; i.scrollTop = 1e6; })()", settle: "document.querySelector('.side .set-index').scrollTop >= 0",
+    check: shell("(() => { const side = document.querySelector('.side'); const i = document.querySelector('.side .set-index'); const r = i.getBoundingClientRect(); const o = side.getBoundingClientRect(); return getComputedStyle(i).overflowY === 'auto' && side.scrollHeight <= side.clientHeight + 1 && side.scrollTop === 0 && !document.querySelector('.side-title') && r.top >= o.top && r.top - o.top < 1.25 * parseFloat(getComputedStyle(document.documentElement).fontSize) && r.bottom <= o.bottom + 1 && document.querySelector('.set-title h1').getClientRects().length === 1; })()", 0) },
+  // A window too short for the index (820 x 420 is under the window's minimum, a stand-in for a
+  // longer index): the index scrolls on its own and its last section is reachable
+  { name: "b-settings-index-scroll", query: "view=settings&lang=pt", size: { width: 820, height: 420 }, ready: SET_READY,
+    then: "(() => { const i = document.querySelector('.side .set-index'); i.style.scrollBehavior = 'auto'; i.scrollTop = 1e6; })()", settle: "document.querySelector('.side .set-index').scrollTop > 0",
+    check: "(() => { const side = document.querySelector('.side'); const i = document.querySelector('.side .set-index'); const last = [...i.querySelectorAll('button')].pop().getBoundingClientRect(); const r = i.getBoundingClientRect(); return i.scrollHeight > i.clientHeight && side.scrollTop === 0 && last.bottom <= r.bottom + 1 && !document.querySelector('.side-title') && r.top >= side.getBoundingClientRect().top; })()" },
+);
+
+// Settings in the new layout (task C3, 04/12/26). SET_PROBE reads the page as laid out: the nine
+// sections as loose kit cards (the radius, surface, hairline and shadow of a bare .kit-card), no
+// panel or #content frame around them, the title the size of a game's page title (a .head made
+// for the read and removed), the search on the title's row ending at the cards' edge, the panel
+// with no title and the index at its top, and each kit segmented control shown: its pill on the
+// lit button (or hidden with none lit), every button reachable by Tab, and no old .seg left
+const SET_PROBE = `(() => {
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const look = (n) => { const c = getComputedStyle(n); return [c.borderTopLeftRadius, c.backgroundColor, c.boxShadow, c.borderTopColor, c.borderTopWidth].join('|'); };
+  const ref = document.createElement('div'); ref.className = 'kit-card'; document.body.append(ref); const want = look(ref); ref.remove();
+  const main = document.getElementById('main');
+  const cards = [...main.querySelectorAll('.set-list > .set-group')];
+  const head = document.createElement('div'); head.className = 'head'; head.innerHTML = '<div class="head-title"><h1 class="display kit-title">x</h1></div>';
+  main.append(head); const outputTitle = getComputedStyle(head.querySelector('h1')).fontSize; head.remove();
+  const h1 = document.querySelector('.set-title h1'); const q = document.querySelector('.set-title .search-field');
+  const a = h1.getBoundingClientRect(); const b = q.getBoundingClientRect();
+  const first = cards.find((c) => c.getClientRects().length);
+  const segs = [...main.querySelectorAll('.kit-seg')].filter((g) => g.getClientRects().length).map((g) => {
+    const btns = [...g.querySelectorAll(':scope > .kit-seg-btn')]; const on = btns.find((x) => x.classList.contains('on')); const p = g.querySelector(':scope > .kit-seg-pill');
+    const keys = btns.length >= 2 && btns.every((x) => x.tagName === 'BUTTON' && x.tabIndex >= 0 && !x.disabled);
+    if (!on) return { btns: btns.length, on: null, ok: !!p && p.hidden && keys };
+    const r = on.getBoundingClientRect(); const pr = p.getBoundingClientRect();
+    return { btns: btns.length, on: on.textContent, ok: !p.hidden && Math.abs(r.left - pr.left) < 1.5 && Math.abs(r.width - pr.width) < 1.5 && Math.abs(r.top - pr.top) < 1.5 && keys };
+  });
+  const i = document.querySelector('.side .set-index'); const side = document.querySelector('.side');
+  // Nothing spills sideways: the list (it scrolls, so the shell's fits(main) cannot see it), each
+  // card, each row's children inside the row, and each row's label text a quarter rem clear of the
+  // control after it (its words, measured with a Range, not its box: a squeezed box hides that)
+  const l = main.querySelector('.set-list');
+  const rows = [...main.querySelectorAll('.set-group .field, .set-group .place')].filter((r) => r.getClientRects().length);
+  const clear = (g) => { const next = [...r2(g)].find((k) => k.getClientRects().length); if (!next) return true;
+    const range = document.createRange(); range.selectNodeContents(g); return range.getBoundingClientRect().right <= next.getBoundingClientRect().left - 0.25 * rem; };
+  const r2 = (g) => { const after = []; for (let n = g.nextElementSibling; n; n = n.nextElementSibling) after.push(n); return after; };
+  const spill = rows.filter((r) => { const rr = r.getBoundingClientRect(); const g = r.querySelector(':scope > .grow');
+    return [...r.children].some((k) => k.getBoundingClientRect().right > rr.right + 1) || (g && !clear(g)); }).map((r) => r.textContent.trim().slice(0, 30));
+  const wide = !l || l.scrollWidth > l.clientWidth + 1 || cards.some((c) => c.getClientRects().length && c.scrollWidth > c.clientWidth + 1);
+  return { rows: rows.length, spill, wide, cards: cards.length, kit: cards.length > 0 && cards.every((c) => look(c) === want), want, panel: main.classList.contains('kit-panel'), framed: !!main.querySelector('#content'),
+    oldSeg: main.querySelectorAll('.seg').length, segs, titleSize: getComputedStyle(h1).fontSize, outputTitle, titleRow: b.top < a.bottom && b.bottom > a.top && h1.getClientRects().length === 1,
+    edge: first ? Math.abs(b.right - first.getBoundingClientRect().right) : null, sideTitle: !!document.querySelector('.side-title'),
+    indexTop: !!i && i.getBoundingClientRect().top - side.getBoundingClientRect().top < 1.25 * rem };
+})()`;
+/** The shell read whole (`notices` of them shown), and Settings' page as SET_PROBE reads it, with `segs` kit controls shown */
+const setOk = (segs, extra = "true", notices = 0) => shell(`(() => { const t = ${SET_PROBE}; s.set = t;
+  return t.cards === 9 && t.rows > 0 && !t.spill.length && !t.wide && t.kit && !t.panel && !t.framed && t.oldSeg === 0 && t.segs.length === ${segs} && t.segs.every((x) => x.ok) && t.titleSize === t.outputTitle && t.titleRow
+    && t.edge !== null && t.edge < 1.5 && !t.sideTitle && t.indexTop && (${extra}); })()`, notices);
+const cloudKind = (label) => `[...document.querySelectorAll('#set-cloud .kit-seg-btn')].find((b) => b.textContent === '${label}').click()`;
+SHOTS.push(
+  // The page at the window's size in both flavors, the minimum in both languages, a big and a huge screen
+  { name: "c3-settings", query: "view=settings", size: WINDOW, ready: SET_READY, check: `${setOk(3, "t.segs.map((x) => x.on).join() === 'English,User,Every failure'")} && ${SET_NO_BRAND} && ${titlebar()}` },
+  { name: "c3-settings-dev", query: "view=settings&flavor=dev", size: WINDOW, ready: `${SET_READY} && document.documentElement.classList.contains('dev')`, check: `${setOk(3)} && ${SET_NO_BRAND}` },
+  { name: "c3-settings-820", query: "view=settings", size: SMALL, ready: SET_READY, check: `${setOk(3)} && ${titlebar()}` },
+  { name: "c3-settings-pt-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY, check: setOk(3, "t.segs.map((x) => x.on).join() === 'Português,Usuário,Toda falha'") },
+  { name: "c3-settings-1920", query: "view=settings", size: BIG, ready: SET_READY, check: setOk(3) },
+  { name: "c3-settings-2560", query: "view=settings", size: HUGE, ready: SET_READY, check: setOk(3) },
+  // Under an app update's notice: the cards keep their edge under the notice panel
+  { name: "c3-settings-notice", query: "view=settings&update=1.0.41", size: WINDOW, ready: SET_READY, check: setOk(3, "true", 1) },
+  // The end of the page (About) at the minimum in Portuguese
+  { name: "c3-settings-pt-820-end", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY, then: "document.querySelector('.set-list').scrollTop = 1e6",
+    settle: setStill("document.querySelector('.set-list').scrollTop > 0"), check: setOk(3) },
+  // Open Cloud's owner kind: the pill moves to Group with no redraw, and Save sends the group
+  { name: "c3-cloud-group", query: "view=settings", size: WINDOW, ready: SET_READY, then: `${setClick("cloud")}; ${cloudKind("Group")}`,
+    settle: setStill(`(${SET_PROBE}).segs.some((x) => x.on === 'Group' && x.ok)`), check: setOk(3, "t.segs.map((x) => x.on).join() === 'English,Group,Every failure'") },
+  { name: "c3-cloud-group-save", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("cloud")}; ${cloudKind("Group")}; document.querySelector('#set-cloud .set-id').value = '4321'; document.querySelector('#set-cloud .set-foot .btn.light').click()`,
+    settle: setStill(setCalled("c === 'cloud_settings' && a.groupId === '4321' && a.userId === null")), check: setOk(3) },
+  // The AI card with both AIs and none picked: a fourth control, its pill hidden until a pick
+  { name: "c3-ai-both", query: "view=settings&ai=both", size: WINDOW, ready: SET_READY, then: setClick("ai"), settle: setStill("true"),
+    check: setOk(4, "t.segs.filter((x) => x.on === null).length === 1 && document.querySelectorAll('#set-ai .kit-seg-btn').length === 2") },
+  { name: "c3-ai-both-pick", query: "view=settings&ai=both", size: WINDOW, ready: SET_READY,
+    then: `${setClick("ai")}; [...document.querySelectorAll('#set-ai .kit-seg-btn')].find((b) => b.textContent === 'Codex').click()`,
+    settle: setStill(setCalled("c === 'hub_post' && a.path === '/api/ai' && a.body.provider === 'codex'")), check: setOk(4) },
+  // A long list of games (nine), each with its Remove
+  { name: "c3-many-games", query: "view=settings&manyPlaces=1", size: WINDOW, ready: SET_READY, then: setClick("games"), settle: setStill("true"),
+    check: setOk(3, "document.querySelectorAll('#set-games .place').length === 9 && document.querySelectorAll('#set-games .place .btn.danger').length === 9") },
+  { name: "c3-many-games-pt-820", query: "view=settings&manyPlaces=1&lang=pt", size: SMALL, ready: SET_READY, then: setClick("games"), settle: setStill("true"),
+    check: setOk(3, "document.querySelectorAll('#set-games .place').length === 9") },
+  // The hub answers neither the Queue's settings nor the automation: each card says so, the rest stays
+  { name: "c3-errors", query: "view=settings&setErrors=1", size: WINDOW, ready: SET_READY, then: setClick("auto"), settle: setStill("true"),
+    check: setOk(2, "document.querySelector('#set-queue .note.bad') && document.querySelector('#set-auto .note.bad') && !document.querySelector('#set-queue .field')") },
+  // Still reading: Open Cloud and the AI folders not answered yet
+  { name: "c3-loading", query: "view=settings&setSlow=1", size: WINDOW, ready: "document.querySelectorAll('.set-group').length === 9", then: setClick("connect"), settle: setStill("true"),
+    check: setOk(3, "document.querySelector('#set-cloud .set-path').textContent === 'Reading...' && document.querySelectorAll('#set-connect .set-rows .field').length === 0") },
+  // The search at the minimum: one section left, then none (the empty card)
+  { name: "c3-search-pt-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY, then: setType("fila"), settle: "document.querySelector('.set-group.hidden')", check: setOk(1) },
+  { name: "c3-search-none-820", query: "view=settings", size: SMALL, ready: SET_READY, then: setType("zzqx"), settle: "!document.querySelector('.set-empty.hidden')",
+    check: shell("(() => { const e = document.querySelector('.set-empty'); const l = document.querySelector('.set-list'); return e.classList.contains('kit-card') && e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().right <= l.getBoundingClientRect().right + 1; })()", 0) },
+  // Connect to AI's dialog over the page (the dialog itself is task C4's)
+  { name: "c3-dialog-connect", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: "[...document.querySelectorAll('#set-connect button')].find((b) => b.textContent === 'Connect to AI').click()", settle: "document.querySelectorAll('#aiConnect .ai-option').length > 2",
+    check: `document.getElementById('aiConnect').parentElement === document.body && document.getElementById('aiConnect').classList.contains('overlay') && ${titlebar("p.dialog")}` },
+  { name: "c3-dialog-connect-pt-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY,
+    then: "[...document.querySelectorAll('#set-connect button')].find((b) => b.textContent === 'Conectar à IA').click()", settle: "document.querySelectorAll('#aiConnect .ai-option').length > 2",
+    check: titlebar("p.dialog") },
+);
+
+
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Starts Edge into `browser` (edge, profile, port as they come), so a failed start is still cleaned up */
@@ -460,10 +1010,24 @@ async function launchEdge(browser) {
       return null;
     }
   };
-  for (let i = 0; i < 150 && !spawnError && browser.edge.exitCode === null && !readPort(); i++) await sleep(100);
+  // While an Edge update waits for a restart (two versions in its Application folder, seen
+  // 04/12/26), the process started here hands the launch to a new one and exits with 0: the port
+  // then comes from that one, which the cleanup ends by its profile (edgesOf)
+  for (let i = 0; i < 150 && !spawnError && (browser.edge.exitCode === null || browser.edge.exitCode === 0) && !readPort(); i++) await sleep(100);
   if (spawnError) throw new Error(`Edge did not start: ${spawnError.message}`);
   browser.port = readPort();
   if (!browser.port) throw new Error(`Edge did not open its debugging port in 15 s (exit code ${browser.edge.exitCode})`);
+}
+
+/** Every Edge process (the browser and its helpers) started with this run's own Edge profile */
+function edgesOf(profile) {
+  // Only an Edge process whose --user-data-dir is exactly this run's temporary profile (quoted or
+  // not): the owner's own Edge never names it. Every one of them, the browser and its children
+  // (renderer, GPU, crashpad), since the cleanup ends each by its own PID and no tree: the
+  // crashpad handler outlived its browser in seven runs on 04/12/26
+  const script = "$re = '--user-data-dir=\"?' + [regex]::Escape($env:QUACK_EDGE_PROFILE) + '(\"|\\s|$)'; Get-CimInstance Win32_Process -Filter \"Name='msedge.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine -match $re } | ForEach-Object { $_.ProcessId }";
+  const out = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, QUACK_EDGE_PROFILE: profile } }).stdout ?? "";
+  return out.split(/\r?\n/).map((l) => Number(l.trim())).filter((pid) => pid > 0);
 }
 
 /** A request to Edge's own HTTP endpoint, with the same timeout as a CDP command */
@@ -565,11 +1129,38 @@ export async function capture({ ui, out, only, prefix = "" }) {
       // read only a page without the mark (a fresh window), never the previous shot's
       await page.send("Runtime.evaluate", { expression: "window.__harnessStale = true" });
       await page.send("Page.navigate", { url: `${server.url}/${shot.page ?? ""}?${shot.query}` });
-      const ready = await waitFor(page, `!window.__harnessStale && (${shot.ready})`);
+      // A shot that opens a screen (&view=, &place=) first waits for the stub to have sent the
+      // app's navigate (stub.js: after its listener and its first hub-state), then its own ready
+      // gets the whole wait: a page still on Output is then the screen's fault, not the start's
+      const opens = /(^|&)(view|place)=/.test(shot.query ?? "");
+      const navigated = !opens || (await waitFor(page, "!window.__harnessStale && window.__harness?.navigated === true", 20_000));
+      const ready = navigated && (await waitFor(page, `!window.__harnessStale && (${shot.ready})`));
+      // A page that never got ready says where its start stood: the screen shown and the stub's
+      // timeline (stub.js: each listen and event, in ms)
+      const unready = ready ? "" : (await page.send("Runtime.evaluate", { expression: "JSON.stringify({ view: document.querySelector('.main')?.dataset.view ?? null, timeline: window.__harness?.timeline ?? null })", returnByValue: true }).catch(() => null))?.result?.value ?? "";
       let settled = true;
       if (shot.then) {
         await page.send("Runtime.evaluate", { expression: shot.then });
         settled = await waitFor(page, shot.settle ?? "true");
+      }
+      // A pointer over an element (the headless page's own input, no real mouse): its :hover
+      if (shot.hover) {
+        const { result: at } = await page.send("Runtime.evaluate", { expression: `(() => { const r = document.querySelector(${JSON.stringify(shot.hover)})?.getBoundingClientRect(); return r ? [r.left + r.width / 2, r.top + r.height / 2] : null; })()`, returnByValue: true });
+        if (at.value) await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.value[0], y: at.value[1] });
+        else settled = false;
+        await sleep(250);
+      }
+      // Tab pressed through the page (the headless page's own keyboard, no real key) from nothing
+      // focused, until the focus comes back to where it started: window.__tabSeen holds the cycle
+      if (shot.tab) {
+        await page.send("Runtime.evaluate", { expression: "window.__tabSeen = []; document.activeElement?.blur?.()" });
+        let cycled = false;
+        for (let i = 0; i < 150 && !cycled; i++) {
+          for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
+          const { result } = await page.send("Runtime.evaluate", { expression: "(() => { const a = document.activeElement; const s = window.__tabSeen; if (s.length && a === s[0]) return true; s.push(a); return false; })()", returnByValue: true });
+          cycled = result.value === true;
+        }
+        if (!cycled) settled = false;
       }
       // Fonts in, the pulse ring still (a frozen frame of it reads as a stray circle), then a beat
       await page.send("Runtime.evaluate", { expression: "document.fonts.ready.then(() => { const s = document.createElement('style'); s.textContent = '.dot.live::after { animation: none !important; opacity: 0 !important; }'; document.head.append(s); })", awaitPromise: true });
@@ -578,17 +1169,21 @@ export async function capture({ ui, out, only, prefix = "" }) {
       const file = path.join(out, `${prefix}${shot.name}.png`);
       fs.writeFileSync(file, Buffer.from(data, "base64"));
       const { result } = await page.send("Runtime.evaluate", { expression: "JSON.stringify(window.__harness?.problems ?? ['no harness'])", returnByValue: true });
+      const timeline = (await page.send("Runtime.evaluate", { expression: "window.__harness?.timeline ?? []", returnByValue: true })).result.value;
       const checked = shot.check ? (await page.send("Runtime.evaluate", { expression: `Boolean(${shot.check})`, returnByValue: true })).result.value : true;
+      // The pointer leaves, so the next shot hovers nothing
+      if (shot.hover) await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
       const problems = [
-        ...(ready ? [] : [`never ready: ${shot.ready}`]),
+        ...(ready ? [] : [navigated ? `never ready: ${shot.ready} (page: ${unready})` : `never navigated: the stub never sent the screen in 20 s (page: ${unready})`]),
         ...(settled ? [] : [`never settled after "${shot.then}": ${shot.settle}`]),
-        ...(checked ? [] : [`check failed: ${shot.check}`]),
+        // A title bar check reads one probe: its readings say what failed, not the probe's code
+        ...(checked ? [] : [shot.check.includes(TITLEBAR_PROBE) || shot.check.includes(SHELL_PROBE) ? `check failed: ${(await page.send("Runtime.evaluate", { expression: "JSON.stringify({ shell: window.__shell ?? null, titlebar: window.__titlebar ?? null })", returnByValue: true })).result.value}` : `check failed: ${shot.check}`]),
         ...JSON.parse(result.value),
         ...events.filter((e) => e.method === "Runtime.exceptionThrown").map((e) => `exception: ${e.params.exceptionDetails.exception?.description ?? e.params.exceptionDetails.text}`),
         ...events.filter((e) => e.method === "Runtime.consoleAPICalled" && e.params.type === "error").map((e) => `console.error: ${e.params.args.map((a) => a.value ?? a.description).join(" ")}`),
         ...events.filter((e) => e.method === "Log.entryAdded" && e.params.entry.level === "error").map((e) => `log: ${e.params.entry.text} ${e.params.entry.url ?? ""}`),
       ];
-      report.push({ shot: shot.name, file, problems });
+      report.push({ shot: shot.name, file, problems, timeline });
     }
     page.close();
     const version = await edgeJson(port, "version");
@@ -608,7 +1203,16 @@ export async function capture({ ui, out, only, prefix = "" }) {
         await Promise.race([exited, sleep(5000)]);
       }
     }
-    if (profile) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    // An Edge this run's launch handed off to (above) is not `edge`, and a child can outlive its
+    // browser: each found by its own profile and ended by its own PID, never as a tree (/T would
+    // reach whatever the PID's tree holds by then)
+    if (profile) {
+      for (let i = 0; i < 20 && edgesOf(profile).length; i++) {
+        for (const pid of edgesOf(profile)) spawnSync("taskkill", ["/PID", String(pid), "/F"], { windowsHide: true });
+        await sleep(250);
+      }
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
   }
   return report;
 }

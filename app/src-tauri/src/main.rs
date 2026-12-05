@@ -118,6 +118,70 @@ fn test_profile() -> Option<&'static test_profile::TestProfile> {
     TEST_PROFILE.get().and_then(Option::as_ref)
 }
 
+/** Set once in main, after the profile: the harness's own desktop, proven (test_profile::test_desktop) */
+static TEST_DESKTOP: OnceLock<Option<String>> = OnceLock::new();
+
+fn test_desktop() -> Option<&'static str> {
+    TEST_DESKTOP.get().and_then(Option::as_deref)
+}
+
+/** The name of a desktop handle (GetUserObjectInformationW, UOI_NAME) */
+#[cfg(windows)]
+fn desktop_name(desk: isize) -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetUserObjectInformationW(object: isize, index: i32, info: *mut u16, length: u32, needed: *mut u32) -> i32;
+    }
+    if desk == 0 {
+        return None;
+    }
+    let mut buffer = [0u16; 256];
+    let mut needed = 0u32;
+    let ok = unsafe { GetUserObjectInformationW(desk, 2, buffer.as_mut_ptr(), (buffer.len() * 2) as u32, &mut needed) };
+    (ok != 0).then(|| String::from_utf16_lossy(&buffer[..buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len())]))
+}
+
+/** The desktop this thread runs on (the process's own: the app sets none) */
+#[cfg(windows)]
+fn own_desktop() -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetThreadDesktop(thread: u32) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    desktop_name(unsafe { GetThreadDesktop(GetCurrentThreadId()) })
+}
+
+/** The desktop that receives the user's input: the one on screen */
+#[cfg(windows)]
+fn input_desktop() -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> isize;
+        fn CloseDesktop(desk: isize) -> i32;
+    }
+    // DESKTOP_READOBJECTS: enough for its name
+    let desk = unsafe { OpenInputDesktop(0, 0, 0x0001) };
+    let name = desktop_name(desk);
+    if desk != 0 {
+        unsafe { CloseDesktop(desk) };
+    }
+    name
+}
+
+#[cfg(not(windows))]
+fn own_desktop() -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+fn input_desktop() -> Option<String> {
+    None
+}
+
 /** What a command that would change the machine (not the profile) answers in a test profile */
 const NOT_IN_TEST_PROFILE: &str = "not in a test profile (QUACK_TEST_PROFILE)";
 
@@ -1328,29 +1392,359 @@ fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     let mut config = app.config().app.windows.iter().find(|w| w.label == label).cloned().ok_or(tauri::Error::WindowNotFound)?;
     let dir = match test_profile() {
         Some(profile) => {
-            test_window(&mut config, label);
+            test_window(app, &mut config, label);
             profile.webview_dir()
         }
         None => app.path().app_local_data_dir()?.join(WEBVIEW_DIR),
     };
-    tauri::WebviewWindowBuilder::from_config(app, &config)?.data_directory(dir).build()
+    let started = Instant::now();
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.data_directory(dir).build()?;
+    if test_profile().is_some() {
+        // Shown at its corner since its creation: off to OFF_SCREEN at once (the probe moves its
+        // hidden windows itself, after reading them at the corner)
+        TEST_STARTS.lock().unwrap()[label]["buildMs"] = json!(started.elapsed().as_millis() as u64);
+        if probe_file().is_none() {
+            // Where tao put it must be the corner test_window computed: anything else (tao
+            // dropped the start, Windows' default place) may be on a screen, so the app ends
+            let expected = TEST_STARTS.lock().unwrap()[label]["physical"].clone();
+            let actual = window.outer_position().map(|p| json!([p.x, p.y])).unwrap_or(Value::Null);
+            if actual != expected {
+                refuse(&format!("{label} started at {actual} instead of its corner {expected}"));
+            }
+            let _ = window.set_position(off_screen_point(label));
+        }
+    }
+    Ok(window)
 }
 
 /**
  * A test profile's window: shown from its creation, which tao does without activating it when
- * `focus` is false (SW_SHOWNOACTIVATE; a later show() would activate it). Off screen, off the
- * taskbar and never focusable, so a test run neither takes the focus nor covers anything.
+ * `focus` is false (SW_SHOWNOACTIVATE; a later show() would activate it), off the taskbar and
+ * never focusable. It starts on a monitor's bottom-right corner, covering no monitor pixel
+ * (test_profile::corner_start: tao drops a start on no monitor and opens the window at Windows'
+ * default place, on screen, measured 04/12/26), and build_window moves it off screen as soon as
+ * it is built; setup checks it there and watches it (watch_off_screen). A screen layout with no
+ * such corner stops the app before any window.
+ * QUACK_TEST_WINDOW_PROBE builds it hidden instead (window_probe).
  */
-fn test_window(config: &mut tauri::utils::config::WindowConfig, label: &str) {
-    let (x, y) = test_profile::OFF_SCREEN;
-    config.visible = true;
+fn test_window(app: &AppHandle, config: &mut tauri::utils::config::WindowConfig, label: &str) {
+    let screens = screens(app);
+    // tao loosens a monitor's left bound by the frame thickness of a window with a shadow
+    let shadow = config.decorations || config.shadow;
+    // A bound on the window's physical size on any monitor, with its frame
+    let scale = screens.iter().map(|s| s.scale).fold(1.0, f64::max);
+    let max = ((config.width * scale) as i32 + 256, (config.height * scale) as i32 + 256);
+    let Some((start, physical)) = test_profile::corner_start(&screens, |s| if shadow { frame_thickness(s.scale) } else { 0 }, max) else {
+        eprintln!("Quack app: no monitor corner keeps a test window off every screen ({screens:?}): not starting");
+        std::process::exit(2);
+    };
+    TEST_STARTS.lock().unwrap()[label] = json!({ "logical": [start.0, start.1], "physical": [physical.0, physical.1], "max": [max.0, max.1] });
+    config.visible = probe_file().is_none();
     config.focus = false;
     config.focusable = false;
     config.skip_taskbar = true;
     config.always_on_top = false;
     config.center = false;
-    config.x = Some(if label == "main" { x } else { x + 4000.0 });
-    config.y = Some(y);
+    config.maximized = false;
+    config.x = Some(start.0);
+    config.y = Some(start.1);
+}
+
+/** Where each test window started (test_window), for the probe's report */
+static TEST_STARTS: Mutex<Value> = Mutex::new(Value::Null);
+
+/** The monitors as tao sees them, physical */
+fn screens(app: &AppHandle) -> Vec<test_profile::Screen> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| test_profile::Screen { x: m.position().x, y: m.position().y, w: m.size().width as i32, h: m.size().height as i32, scale: m.scale_factor() })
+        .collect()
+}
+
+/** tao's frame thickness at a scale (util::get_frame_thickness: SM_CXSIZEFRAME + SM_CXPADDEDBORDER) */
+#[cfg(windows)]
+fn frame_thickness(scale: f64) -> i32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+    }
+    let dpi = (scale * 96.0).round() as u32;
+    unsafe { GetSystemMetricsForDpi(32, dpi) + GetSystemMetricsForDpi(92, dpi) }
+}
+
+#[cfg(not(windows))]
+fn frame_thickness(_scale: f64) -> i32 {
+    0
+}
+
+/** Main and the tray panel, off every monitor (OFF_SCREEN, the tray 4000 px right of main) */
+fn off_screen_point(label: &str) -> PhysicalPosition<i32> {
+    let (x, y) = test_profile::OFF_SCREEN;
+    PhysicalPosition::new(if label == "main" { x } else { x + 4000.0 } as i32, y as i32)
+}
+
+/**
+ * A test window's rect (physical) and whether it covers a pixel of one of `screens` (the caller's
+ * one monitor read, so an empty second read can never pass for "off screen"); None when unreadable
+ */
+fn on_screen(window: &WebviewWindow, screens: &[test_profile::Screen]) -> Option<((i32, i32, i32, i32), bool)> {
+    let (p, s) = (window.outer_position().ok()?, window.outer_size().ok()?);
+    let rect = (p.x, p.y, s.width as i32, s.height as i32);
+    Some((rect, test_profile::on_a_screen(rect, screens)))
+}
+
+/**
+ * A test window found on a monitor ends the app on the spot (exit 3, no hub stop: the harness
+ * ends what the app started), with the reason in the profile's window-on-screen.txt
+ * (real-window.mjs reads it): someone is looking at that screen. A window that cannot be
+ * checked (no monitor read, or its rect unreadable) ends the app too when `strict` (setup's
+ * check); the watch passes it here and ends the app only when it lasts (watch_off_screen).
+ * Returns whether this window was checked.
+ */
+fn refuse_on_screen(app: &AppHandle, label: &str, strict: bool) -> bool {
+    let Some(window) = app.get_webview_window(label) else { return true };
+    let screens = screens(app);
+    let (reason, checked) = match on_screen(&window, &screens) {
+        _ if screens.is_empty() => (strict.then(|| format!("{label}: no monitor could be read")), false),
+        Some((rect, true)) => (Some(format!("{label} at {rect:?} on {screens:?}")), true),
+        Some((_, false)) => (None, true),
+        None => (strict.then(|| format!("{label}: its rect could not be read")), false),
+    };
+    if let Some(text) = reason {
+        refuse(&text);
+    }
+    checked
+}
+
+fn refuse(text: &str) -> ! {
+    eprintln!("Quack app: test window on a screen, or unchecked: {text}");
+    if let Some(profile) = test_profile() {
+        let _ = fs::write(profile.root.join("window-on-screen.txt"), text);
+    }
+    std::process::exit(3);
+}
+
+/**
+ * Every 50 ms for the app's life, both test windows against every monitor (refuse_on_screen):
+ * a maximise, a DPI change or anything else that brings one onto a screen ends the app. A window
+ * it cannot check for 10 rounds in a row (half a second) ends the app too, unless the app is
+ * quitting (its windows and monitor reads go away then): the watch stops at the quit. Every 20
+ * rounds it writes how many it ran to the profile's window-watch.txt, so the harness can tell the
+ * watch was alive. On the harness's own desktop (TEST_DESKTOP, proven in main) a window on a
+ * monitor is on that desktop's monitor, so each round checks instead that the test desktop is not
+ * the input desktop (test_profile::desktop_round).
+ */
+fn watch_off_screen(app: AppHandle) {
+    let file = test_profile().map(|p| p.root.join("window-watch.txt"));
+    let mut unchecked = 0;
+    for round in 1u64.. {
+        thread::sleep(Duration::from_millis(50));
+        if app.state::<Shared>().quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let all = match test_desktop() {
+            // On the harness's own desktop a window may be on a monitor (that desktop's, maximised):
+            // what must hold is that this desktop never becomes the one on screen
+            Some(own) => match test_profile::desktop_round(own, input_desktop().as_deref()) {
+                Ok(checked) => [checked; 2],
+                Err(reason) => refuse(&reason),
+            },
+            None => ["main", "tray"].map(|label| refuse_on_screen(&app, label, false)),
+        };
+        unchecked = if all.iter().all(|c| *c) { 0 } else { unchecked + 1 };
+        if unchecked >= 10 && !app.state::<Shared>().quitting.load(Ordering::SeqCst) {
+            refuse("a test window went unchecked for 10 rounds (no monitor or rect read)");
+        }
+        if round % 20 == 1 {
+            if let Some(file) = &file {
+                let _ = fs::write(file, round.to_string());
+            }
+        }
+    }
+}
+
+/**
+ * The guard's own probe (QUACK_TEST_WINDOW_PROBE_GUARD with the probe): main, built hidden, is
+ * put inside the first monitor, still hidden, and the watch must end the app with exit 3
+ */
+#[cfg(debug_assertions)]
+fn guard_probe(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    if let Some(s) = screens(app).first() {
+        let _ = window.set_position(PhysicalPosition::new(s.x + 100, s.y + 100));
+    }
+    if window.is_visible().unwrap_or(true) {
+        std::process::exit(4);
+    }
+}
+
+/**
+ * The hidden probes of a debug build's test profile: window_probe (exits) or, with
+ * QUACK_TEST_WINDOW_PROBE_GUARD, guard_probe and the watch, and then nothing else of the app (no
+ * hub): true. False when no probe was asked (always, in a release build)
+ */
+#[cfg(debug_assertions)]
+fn run_probe(app: &AppHandle) -> bool {
+    let Some(file) = probe_file() else { return false };
+    if std::env::var_os("QUACK_TEST_WINDOW_PROBE_GUARD").is_some() {
+        guard_probe(app);
+        let handle = app.clone();
+        thread::spawn(move || watch_off_screen(handle));
+        return true;
+    }
+    // QUACK_TEST_WINDOW_PROBE_WATCH=<ms>: the hidden windows off screen and the watch running
+    // that long, then the app ends (0): window-watch.txt then says how fast the watch goes
+    if let Some(ms) = std::env::var("QUACK_TEST_WINDOW_PROBE_WATCH").ok().and_then(|v| v.parse::<u64>().ok()) {
+        for label in ["main", "tray"] {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = window.set_position(off_screen_point(label));
+            }
+        }
+        let handle = app.clone();
+        thread::spawn(move || watch_off_screen(handle));
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(ms));
+            std::process::exit(0);
+        });
+        return true;
+    }
+    window_probe(app, &file);
+}
+
+#[cfg(not(debug_assertions))]
+fn run_probe(_app: &AppHandle) -> bool {
+    false
+}
+
+/** QUACK_TEST_WINDOW_PROBE=<file>, honoured only in a test profile of a debug build (window_probe) */
+#[cfg(not(debug_assertions))]
+fn probe_file() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(debug_assertions)]
+fn probe_file() -> Option<PathBuf> {
+    test_profile()?;
+    std::env::var_os("QUACK_TEST_WINDOW_PROBE").filter(|f| !f.is_empty()).map(PathBuf::from)
+}
+
+/** What the Tauri API reads of a window (physical), for the probe */
+#[cfg(debug_assertions)]
+fn window_facts(window: &WebviewWindow) -> Value {
+    let pair = |r: tauri::Result<PhysicalPosition<i32>>| r.map(|p| json!([p.x, p.y])).unwrap_or(Value::Null);
+    let size = |r: tauri::Result<tauri::PhysicalSize<u32>>| r.map(|s| json!([s.width, s.height])).unwrap_or(Value::Null);
+    json!({
+        "outer": pair(window.outer_position()), "outerSize": size(window.outer_size()),
+        "inner": pair(window.inner_position()), "innerSize": size(window.inner_size()),
+        "visible": window.is_visible().ok(), "decorated": window.is_decorated().ok(), "minimized": window.is_minimized().ok(),
+        "maximized": window.is_maximized().ok(), "scale": window.scale_factor().ok(),
+    })
+}
+
+/**
+ * The hidden probe (QUACK_TEST_WINDOW_PROBE): both test windows were built hidden at their
+ * corner. It reads where they are, moves them off screen as a shown run does, reads again, tries
+ * DWM's cloak and transitions attributes on main, writes it all to the file and exits. Nothing
+ * is ever shown; a window found visible ends it at once (exit 4).
+ */
+#[cfg(debug_assertions)]
+fn window_probe(app: &AppHandle, file: &Path) -> ! {
+    let windows = || ["main", "tray"].map(|l| (l, app.get_webview_window(l)));
+    let visible = |w: &WebviewWindow| w.is_visible().unwrap_or(true);
+    let mut report = json!({ "screens": format!("{:?}", screens(app)), "starts": TEST_STARTS.lock().unwrap().clone() });
+    for (label, window) in windows() {
+        let Some(window) = window else { continue };
+        if visible(&window) {
+            std::process::exit(4);
+        }
+        report["created"][label] = window_facts(&window);
+        let _ = window.set_position(off_screen_point(label));
+        report["moved"][label] = window_facts(&window);
+        let screens = screens(app);
+        report["movedOnScreen"][label] = json!(if screens.is_empty() { None } else { on_screen(&window, &screens).map(|(_, on)| on) });
+        report["exStyle"][label] = ex_style(&window);
+        // A hidden window keeps the default frame of its creation (tao's frameless WM_NCCALCSIZE
+        // runs on the first frame change, which a show brings): a frame change without a show
+        // reads what the users' start path (built hidden, then show()) gets
+        reframe(&window);
+        report["reframed"][label] = window_facts(&window);
+        if visible(&window) {
+            std::process::exit(4);
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        report["dwm"] = dwm_probe(&window);
+    }
+    let _ = fs::write(file, serde_json::to_string_pretty(&report).unwrap_or_default());
+    std::process::exit(0);
+}
+
+/** DWM's cloak (13 set, 14 read) and transitions (3) attributes on a window, each read before and after */
+#[cfg(all(windows, debug_assertions))]
+fn dwm_probe(window: &WebviewWindow) -> Value {
+    let Ok(hwnd) = window.hwnd() else { return Value::Null };
+    let hwnd = hwnd.0 as isize;
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const i32, size: u32) -> i32;
+        fn DwmGetWindowAttribute(hwnd: isize, attribute: u32, value: *mut i32, size: u32) -> i32;
+    }
+    let get = |attribute: u32| {
+        let mut value: i32 = -1;
+        let hr = unsafe { DwmGetWindowAttribute(hwnd, attribute, &mut value, 4) };
+        json!({ "hr": format!("{hr:#010x}"), "value": value })
+    };
+    let set = |attribute: u32, value: i32| format!("{:#010x}", unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, 4) });
+    let mut out = json!({});
+    out["cloakedBefore"] = get(14);
+    out["cloakSet"] = json!(set(13, 1));
+    out["cloakedAfter"] = get(14);
+    out["uncloakSet"] = json!(set(13, 0));
+    out["cloakedAfterUncloak"] = get(14);
+    out["transitionsBefore"] = get(3);
+    out["transitionsSet"] = json!(set(3, 1));
+    out["transitionsAfter"] = get(3);
+    out
+}
+
+#[cfg(all(not(windows), debug_assertions))]
+fn dwm_probe(_window: &WebviewWindow) -> Value {
+    Value::Null
+}
+
+/** SetWindowPos with only SWP_FRAMECHANGED (no move, size, z-order, activation or show) */
+#[cfg(all(windows, debug_assertions))]
+fn reframe(window: &WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    // SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+    const FLAGS: u32 = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020;
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe { SetWindowPos(hwnd.0 as isize, 0, 0, 0, 0, 0, FLAGS) };
+    }
+}
+
+#[cfg(all(not(windows), debug_assertions))]
+fn reframe(_window: &WebviewWindow) {}
+
+/** A window's extended styles (GWL_EXSTYLE), with the ones that decide Alt+Tab named */
+#[cfg(all(windows, debug_assertions))]
+fn ex_style(window: &WebviewWindow) -> Value {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+    }
+    let Ok(hwnd) = window.hwnd() else { return Value::Null };
+    let style = unsafe { GetWindowLongW(hwnd.0 as isize, -20) } as u32;
+    json!({ "hex": format!("{style:#010x}"), "toolWindow": style & 0x80 != 0, "appWindow": style & 0x40000 != 0, "noActivate": style & 0x0800_0000 != 0 })
+}
+
+#[cfg(all(not(windows), debug_assertions))]
+fn ex_style(_window: &WebviewWindow) -> Value {
+    Value::Null
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -1431,6 +1825,55 @@ mod tests {
                 assert_eq!(w["create"], false, "{} would be built outside build_window", w["label"]);
             }
         }
+    }
+
+    #[test]
+    fn the_main_window_draws_its_own_title_bar_in_both_flavors() {
+        // No Windows frame on main (the page's top bar is the title bar, app/ui/windowcontrols.js),
+        // but its shadow kept: on an undecorated window the shadow is what keeps the resize borders
+        // on the left, right and bottom (tao's WM_NCCALCSIZE insets) and Windows 11's rounded
+        // corners. The tray panel is unchanged: frameless, transparent, no shadow, not resizable.
+        let dev: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let official: Value = serde_json::from_str(include_str!("../tauri.official.conf.json")).unwrap();
+        for conf in [&dev, &official] {
+            let windows = conf["app"]["windows"].as_array().unwrap();
+            let main = windows.iter().find(|w| w["label"] == "main").unwrap();
+            assert_eq!(main["decorations"], false);
+            assert_eq!(main["shadow"], true);
+            assert_ne!(main["resizable"], false, "resized from its edges");
+            assert_ne!(main["transparent"], true, "nothing needs a transparent main window");
+            assert_eq!((main["minWidth"].as_u64(), main["minHeight"].as_u64()), (Some(820), Some(560)));
+            let tray = windows.iter().find(|w| w["label"] == "tray").unwrap();
+            assert_eq!((&tray["decorations"], &tray["transparent"], &tray["shadow"], &tray["resizable"]), (&json!(false), &json!(true), &json!(false), &json!(false)));
+        }
+        // The buttons' and the drag region's commands core:default lacks, granted to main only
+        let caps: Value = serde_json::from_str(include_str!("../capabilities/main-window.json")).unwrap();
+        assert_eq!(caps["windows"], json!(["main"]));
+        let mut granted: Vec<&str> = caps["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+        granted.sort();
+        assert_eq!(granted, ["core:window:allow-close", "core:window:allow-minimize", "core:window:allow-start-dragging", "core:window:allow-toggle-maximize"]);
+        // is-maximized and internal-toggle-maximize come with core:default (core:window:default)
+        // to both windows: the tray has those two (a read, and a no-op on a window that is not
+        // resizable), and none of the four above
+        let default: Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        assert_eq!(default["permissions"], json!(["core:default"]), "the tray gets core:default only");
+    }
+
+    #[test]
+    fn the_test_window_placement_still_reads_the_tao_it_was_measured_on() {
+        // test_profile::tao_start is a copy of tao 0.37's start-position rule (window.rs init),
+        // and window-probe.mjs measured it on 0.37.1. Another tao may place a window another way
+        let lock = include_str!("../Cargo.lock");
+        let version = lock
+            .split("[[package]]")
+            .find(|p| p.lines().any(|l| l.trim() == "name = \"tao\""))
+            .and_then(|p| p.lines().find_map(|l| l.trim().strip_prefix("version = \"")))
+            .map(|v| v.trim_end_matches('"').to_string());
+        let version = version.expect("tao is in Cargo.lock");
+        assert!(
+            version.starts_with("0.37."),
+            "tao is {version}, not 0.37: re-read its start position (platform_impl/windows/window.rs init), update test_profile::tao_start, then run node app/harness/window-probe.mjs and window-probe.mjs --guard before any shown run"
+        );
     }
 
     #[test]
@@ -2001,11 +2444,28 @@ impl ApprovalWatch {
 }
 
 /**
+ * A Windows notification from the poll (a conflict, a production error, a key that cannot read
+ * errors). Never in a test profile: a harness run that made a conflict would put a toast on the
+ * owner's screen
+ */
+fn notify_user(app: &AppHandle, title: &str, body: &str) {
+    if test_profile().is_some() {
+        return;
+    }
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+/**
  * A write started waiting for the user. In the background: the chime, the window back on the
  * taskbar minimized with its button flashing (never over a fullscreen game: the tray's native
  * menu lost the foreground to one, measured), and a toast whose click shows the popup.
  */
 fn alert_approval(app: &AppHandle, language: &str, approval: &Value) -> Option<approval::ToastHold> {
+    // A test profile's run plays no sound, shows no toast and never shows its window (a later
+    // show() activates it): the owner is using the screen
+    if test_profile().is_some() {
+        return None;
+    }
     approval::play_chime();
     if let Some(window) = app.get_webview_window("main") {
         if !window.is_visible().unwrap_or(false) {
@@ -2104,7 +2564,7 @@ fn poll_loop(app: AppHandle) {
                     if notify && count > *before.get(&id).unwrap_or(&0) {
                         let name = place["name"].as_str().unwrap_or(&id).to_string();
                         let body = if language == "pt" { format!("{name}: novo conflito") } else { format!("{name}: new conflict") };
-                        let _ = app.notification().builder().title(flavor::NAME).body(body).show();
+                        notify_user(&app, flavor::NAME, &body);
                     }
                 }
                 now.insert(id, count);
@@ -2126,7 +2586,7 @@ fn poll_loop(app: AppHandle) {
                         let message: String = latest["message"].as_str().unwrap_or_default().chars().take(140).collect();
                         let at = latest["at"].as_str().map(|a| format!(" ({a})")).unwrap_or_default();
                         let title = if language == "pt" { format!("{name}: erro novo em produção") } else { format!("{name}: new production error") };
-                        let _ = app.notification().builder().title(title).body(format!("{message}{at}")).show();
+                        notify_user(&app, &title, &format!("{message}{at}"));
                     }
                 }
                 errors_now.insert(id.clone(), count);
@@ -2137,7 +2597,7 @@ fn poll_loop(app: AppHandle) {
                         } else {
                             format!("{name}: the Open Cloud key cannot read this game's errors (it lacks universe.analytics:read)")
                         };
-                        let _ = app.notification().builder().title(flavor::NAME).body(body).show();
+                        notify_user(&app, flavor::NAME, &body);
                     }
                     problems_now.insert(id);
                 }
@@ -2255,6 +2715,14 @@ fn main() {
             std::process::exit(2);
         });
     let _ = TEST_PROFILE.set(profile);
+    // The harness's own desktop, proven before any window: set and not proven stops the app.
+    // Unset, no desktop name is read (the readers are passed, not called)
+    let desktop = test_profile::test_desktop(std::env::var_os(test_profile::DESKTOP_VAR), test_profile().is_some(), own_desktop, input_desktop)
+        .unwrap_or_else(|error| {
+            eprintln!("Quack app: {error}");
+            std::process::exit(5);
+        });
+    let _ = TEST_DESKTOP.set(desktop);
     let started_hidden = std::env::args().any(|arg| arg == "--hidden");
     // Managed before the builder runs: the windows in tauri.conf.json are created (and fire
     // focus events) before `setup`. Same folder Tauri's app_config_dir gives on Windows.
@@ -2335,6 +2803,18 @@ fn main() {
             // Both windows are built here, in WEBVIEW_DIR, before any thread that may show one
             build_window(app.handle(), "main")?;
             build_window(app.handle(), "tray")?;
+            // A test profile's windows: measured hidden and the app ends (the probe), or moved
+            // from their corner off every monitor and watched there for the app's life
+            if test_profile().is_some() {
+                if run_probe(app.handle()) {
+                    return Ok(());
+                }
+                for label in ["main", "tray"] {
+                    refuse_on_screen(app.handle(), label, true);
+                }
+                let handle = app.handle().clone();
+                thread::spawn(move || watch_off_screen(handle));
+            }
             // No native menu: Windows opens it under the cursor, over the taskbar, which covers
             // it whenever a fullscreen game keeps the foreground. Quit lives in the panel.
             // A test profile shows no icon: its panel is built all the same, off screen.

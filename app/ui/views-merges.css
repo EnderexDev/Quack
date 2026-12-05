@@ -6,7 +6,26 @@
 /* A file named twice over: its name to read at a glance, its folder quiet beside or under it */
 .mrow .dir, .fhead .dir, .cf-path { color: var(--faint); font-size: 0.6875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* ---------- The new layout (04/12/26) ----------
+   These three screens left the #content frame (main.js renderMain): each block is the kit's card
+   (kit.css .kit-card) straight on the stage, the kit's gap between them, under the shell's big
+   title. controls.css .panel and .card, linked after the kit, would put their darker well,
+   smaller corners and own padding back: the kit's look is set again here, and each card's
+   padding is its own. A list's heading sits where the Output log's does (shell.css .log-panel) */
+.mpanel.kit-card, .apanel.kit-card, .aown.kit-card, .conflict .kit-card, .cf-wait.kit-card { background: var(--kit-panel-bg); border-radius: var(--kit-r-card); color: inherit; }
+/* The conflict being read: the empty state's muted dots, in the card the conflict will fill */
+.cf-wait.kit-card { flex: none; color: var(--muted); }
+.mpanel.kit-card, .apanel.kit-card { padding: 0; }
+/* The cards line up with the number cards above them: no room kept beside the scrollbar
+   (controls.css .view keeps 0.25rem); a view that scrolls has its bar at the stage's edge */
+.view.conflict, .view.analysis { padding-right: 0; }
+.mpanel .panel-top, .apanel .panel-top { padding: 0.875rem 0.875rem 0.5rem 1.125rem; }
+
 /* ---------- Merges ---------- */
+/* As tall as its rows, never past the page: a long history scrolls inside the card, and a short
+   one leaves the stage below it empty instead of a tall empty card */
+.mpanel.kit-card { flex: 0 1 auto; }
+.mpanel .list { flex: 1 1 auto; min-height: 0; }
 .mlist { padding: 0 0.5rem 0.5rem; }
 /* Time, the file (name over folder), how it merged, and its result: a ms count, "seen", or the
    open conflict's button. The last two columns are fixed so every pill ends on the same line */
@@ -27,17 +46,20 @@
 .mrow .pill.warn { padding-right: 0.5rem; }
 
 /* ---------- Conflict ---------- */
-.view.conflict { gap: 0.875rem; container-type: inline-size; }
-.cf-title { display: flex; flex-direction: column; gap: 0.25rem; }
+.view.conflict { gap: var(--kit-gap); container-type: inline-size; }
+/* The card over the sides: what it is, the script's name (the card's h2) with Open in and Back */
+.cf-title.kit-card { flex: none; display: flex; flex-direction: column; gap: 0.25rem; padding: 0.75rem 1rem 0.875rem 1.125rem; }
 .cf-meta { display: flex; align-items: center; gap: 0.625rem; min-height: 1.625rem; flex-wrap: wrap; }
 .cf-name { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
-.cf-name h1 { margin: 0; font-size: 1.375rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cf-name h2 { margin: 0; font-size: 1.375rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cf-name > .actions { flex: none; flex-wrap: nowrap; gap: 0.5rem; }
-.cf-note { margin: 0; }
-/* The two sides side by side, as tall as the page leaves them; each scrolls its own code */
-.diff { flex: 1; min-height: 14rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 0.875rem; }
-.cf-side { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; min-height: 0; }
-.cf-head { display: flex; align-items: center; gap: 0.5rem; min-height: 1.625rem; padding: 0 0.25rem; }
+.cf-note { margin: 0; padding: 0 0.25rem; }
+/* The two sides side by side, a card each, as tall as the page leaves them; each scrolls its own
+   code. Each card spans the grid's three rows (its heading, its code, its choice) through a
+   subgrid, so a heading that takes two lines on one side moves both panes down together */
+.diff { flex: 1; min-height: 14rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto minmax(0, 1fr) auto; column-gap: var(--kit-gap); }
+.cf-side.kit-card { grid-row: span 3; display: grid; grid-template-rows: subgrid; row-gap: 0.625rem; min-width: 0; min-height: 0; padding: 0.75rem; }
+.cf-head { display: flex; align-items: center; gap: 0.5rem; min-height: 1.625rem; padding: 0 0.25rem 0 0.375rem; }
 .cf-side > .actions { flex: none; }
 .pane { flex: 1; min-height: 0; background: var(--well); border: 1px solid var(--line); border-radius: var(--r-md); padding: 0.625rem 0; overflow: auto; user-select: text; tab-size: 2; }
 .pane .ln { padding: 0 0.875rem; white-space: pre; line-height: 1.7; color: var(--text-soft); min-height: 1.7em; width: max-content; min-width: 100%; }
@@ -59,7 +81,11 @@
 .main:has(.view.conflict) .head-row #openCode { display: none; }
 
 /* ---------- Analysis ---------- */
+/* Three cards one under the other (findings, production errors, this game's automation): the view
+   is their one scroll, so no card has a height cap */
+.view.analysis { gap: var(--kit-gap); }
 .analysis .apanel { flex: none; overflow: visible; }
+.aown.kit-card { flex: none; padding: 1rem 1.125rem; }
 .ainfo { font-size: 0.75rem; color: var(--muted); }
 .ainfo.bad { color: var(--bad-soft); }
 /* Still running: a dot that breathes (opacity only) */

@@ -90,7 +90,7 @@ test("app styles: the layout grows with the window from one root size", () => {
   // Negative values (a translate) and an upper-case PX count too
   const px = [...body.matchAll(/(?<![\w.])-?(\d*\.?\d+)px\b/gi)].map((m) => m[0]).filter((v) => Math.abs(parseFloat(v)) > 2 && v.toLowerCase() !== "999px");
   assert.deepEqual(px, [], "px sizes in a stylesheet: write them in rem (px / 16)");
-  const inline = ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js"].flatMap((f) =>
+  const inline = ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js", "windowcontrols.js"].flatMap((f) =>
     [...fs.readFileSync(path.join(ui, f), "utf8").matchAll(/style: "([^"]*)"/g)]
       .filter((m) => [...m[1].matchAll(/(\d*\.?\d+)px\b/gi)].some((v) => parseFloat(v[1]) > 2))
       .map((m) => `${f}: ${m[0]}`));
