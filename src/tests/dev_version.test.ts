@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "scripts", "dev-version.mjs");
 // A path in a variable: the .mjs is plain JS, outside the TypeScript project
@@ -60,5 +60,31 @@ test("built installers are found in every Cargo target folder, Quack Dev only", 
     assert.deepEqual(devVersion.builtVersions(path.join(checkout, "missing")), []);
   } finally {
     fs.rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+// 08/12/26: `publish-dev-update.mjs --help` was taken for a normal run and started a publishing
+// build. The arguments are checked before anything else: --help answers the usage, anything unknown
+// is refused. Run with a PATH that holds only node (no git, npx or gh) and a kill timeout, so a
+// regression fails here instead of building or publishing
+test("publish-dev-update answers --help and refuses an unknown argument before any build step", () => {
+  const publish = path.join(path.dirname(script), "publish-dev-update.mjs");
+  const env: Record<string, string> = { PATH: path.dirname(process.execPath), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) };
+  const runIt = (...args: string[]) => spawnSync(process.execPath, [publish, ...args], { encoding: "utf8", env, timeout: 15_000, cwd: os.tmpdir() });
+  for (const flag of ["--help", "-h"]) {
+    const r = runIt(flag);
+    assert.equal(r.status, 0, `${flag}: ${r.stderr}`);
+    assert.match(r.stdout, /^usage: node app\/scripts\/publish-dev-update\.mjs \[x\.y\.z\] \[--local\]/);
+    assert.match(r.stdout, /--local\s+build only/);
+    assert.ok(!/Dev versions seen|building Quack Dev/.test(r.stdout + r.stderr), "nothing past the argument check ran");
+  }
+  // --help wins wherever it stands, even after an argument that would build
+  assert.equal(runIt("--local", "--help").status, 0);
+  for (const args of [["--made-up"], ["--local", "--publish-now"], ["1.0.200", "1.0.201"], ["v1.0.200"], ["-x"]]) {
+    const r = runIt(...args);
+    assert.equal(r.status, 2, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /^unknown argument: /);
+    assert.match(r.stderr, /\nusage: node app\/scripts\/publish-dev-update\.mjs/);
+    assert.ok(!/Dev versions seen|building Quack Dev/.test(r.stdout + r.stderr), `${args.join(" ")}: nothing past the argument check ran`);
   }
 });

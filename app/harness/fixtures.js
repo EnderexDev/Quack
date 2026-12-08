@@ -115,6 +115,27 @@
     checkedAt: now - 12 * min,
     fresh: [{ at: "ServerScriptService/Services/TradeService.luau:88", hash: "9c1e", source: "Server", message: "attempt to index nil with 'Inventory'", count: 37 }],
   };
+  // ?errors=examples: one error of each shape the hub sends since Observability phase 2
+  // (src/auto/errorsWatch.ts), oldest first as the hub keeps them: an older hub's error, a server
+  // error with only its version, a search given up, one still looking (no script line, no
+  // count) and one with its example session
+  const productionErrorsExamples = {
+    state: "on",
+    checkedAt: now - 8 * min,
+    fresh: [
+      { at: "StarterPlayer/StarterPlayerScripts/Controllers/ShopController.client.luau:52", hash: "5d20", source: "Client", message: "attempt to perform arithmetic (sub) on nil and number", count: 5, foundAt: now - 300 * min },
+      { at: "ServerScriptService/Services/QuestService.luau:140", hash: "a41f", source: "Server", message: "attempt to index nil with 'Progress'", count: 37, firstSeen: new Date(now - 200 * min).toISOString(), firstSeenPlaceVersion: 291, foundAt: now - 190 * min,
+        exampleSearch: { attempts: 0, sessionsRead: 0, lastAt: now - 190 * min, done: "server" } },
+      { at: "StarterPlayer/StarterPlayerScripts/Controllers/PetController.client.luau:301", hash: "c7b2", source: "Client", message: "Players.Player.PlayerGui.Pets.Frame is not a valid member of ScreenGui", count: 3, firstSeen: new Date(now - 26 * 60 * min).toISOString(), firstSeenPlaceVersion: 288, foundAt: now - 25 * 60 * min,
+        exampleSearch: { attempts: 24, sessionsRead: 480, lastAt: now - 60 * min, done: "gaveUp" } },
+      { hash: "e93d51aa", source: "Client", message: "Script timeout: exhausted allowed execution time", firstSeen: new Date(now - 130 * min).toISOString(), firstSeenPlaceVersion: 290, foundAt: now - 125 * min,
+        exampleSearch: { attempts: 2, sessionsRead: 31, lastAt: now - 65 * min } },
+      { at: "StarterPlayer/StarterPlayerScripts/Controllers/HudController.client.luau:214", hash: "1b8e", source: "Client", message: "Rebirth is not a valid member of Folder \"Remotes\"", count: 12, firstSeen: new Date(now - 70 * min).toISOString(), firstSeenPlaceVersion: 291, foundAt: now - 65 * min,
+        example: { sessionId: "3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17", placeId: "122779716334700", placeVersion: 291, platform: "Phone", os: "Android", exitReason: "Crashed", startedTime: new Date(now - 90 * min).toISOString(), durationMs: 14 * min,
+          line: "Players.Ana.PlayerScripts.Controllers.HudController:214: Rebirth is not a valid member of Folder \"Remotes\"" },
+        exampleSearch: { attempts: 1, sessionsRead: 7, lastAt: now - 8 * min, done: "found" } },
+    ],
+  };
   const automation = {
     settings: { global: { review: true, panel: true, errors: true, precommit: false, tests: true, playTests: true }, places: { "122779716334700": { precommit: true, playTests: false } } },
     effective: Object.fromEntries(places.map((p) => [p.placeId, { review: true, panel: true, errors: true, precommit: p.placeId === "122779716334700", tests: true, playTests: p.placeId !== "122779716334700" }])),
@@ -169,6 +190,7 @@
     conflict,
     analysis,
     productionErrors,
+    productionErrorsExamples,
     automation,
     queue,
     queueSettings,

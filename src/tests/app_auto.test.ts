@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The app's side of what runs on its own (12/11/26): the Analysis tab of each game, the settings
 // of the four features, and the notification of a new production error
 
 const app = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
-const read = (...parts: string[]) => fs.readFileSync(path.join(app, ...parts), "utf8");
+const read = (...parts: string[]) => fs.readFileSync(path.join(app, ...parts), "utf8").replace(/\r\n/g, "\n");
 
 function keysOf(language: "en" | "pt"): Set<string> {
   const text = read("ui", "i18n.js");
@@ -38,11 +39,14 @@ test("app: each game has an Analysis tab with the findings panel, the new produc
 });
 
 test("app: every string of the Analysis tab and the automation settings is in English and Portuguese", () => {
-  const main = read("ui", "main.js");
+  const main = read("ui", "main.js") + read("ui", "errorview.js");
   const en = keysOf("en");
   const pt = keysOf("pt");
-  const used = new Set([...main.matchAll(/\bt\("((?:analysis|errors|auto)\w*)"/g)].map((m) => m[1]));
+  const used = new Set([...main.matchAll(/\btn?\("((?:analysis|errors|auto)\w*)"/g)].map((m) => m[1]));
   for (const f of ["review", "panel", "errors", "precommit", "tests", "playTests"]) used.add(`auto_${f}`).add(`auto_${f}_hint`);
+  // An error's second line: tn's "Many" twins, and the platforms and endings picked from a table
+  for (const k of ["errorsExampleNone", "errorsExampleLooking"]) used.add(`${k}Many`);
+  for (const k of [...main.matchAll(/"((?:platform|exit)[A-Z]\w*)"/g)].map((m) => m[1])) used.add(k);
   assert.ok(used.size >= 25, `${used.size} keys`);
   for (const key of used) {
     assert.ok(en.has(key), `${key} in English`);
@@ -61,4 +65,103 @@ test("app: a new production error is a notification of its own, with its file an
   // not behind the conflicts' notify switch: the feature's own setting turns it on
   const block = loop.slice(loop.indexOf("let mut errors_now"), loop.indexOf("known_problems = problems_now"));
   assert.doesNotMatch(block, /\bnotify &&/);
+});
+
+// Observability phase 2 (08/12/26): an error's row shows the version it first appeared in and an
+// example session, the notification its version. The hub's JSON: ErrorsView.fresh[i].example,
+// .exampleSearch and .firstSeenPlaceVersion; /api/state's latestError.version
+
+type Part = { text: string; title?: string; copy?: string };
+type ErrorView = { errorSubline(e: unknown, t: unknown, tn: unknown): Part[] | null };
+type I18n = { t(key: string, vars?: Record<string, unknown>): string; tn(key: string, n: number): string; setLanguage(lang: string): void };
+const loadUi = async <T>(file: string): Promise<T> => import(`${pathToFileURL(path.join(app, "ui", file)).href}?t=${Math.random()}`);
+/** i18n.js in node: setLanguage only sets the page's lang */
+async function i18nIn(language: "en" | "pt"): Promise<I18n> {
+  (globalThis as { document?: unknown }).document ??= { documentElement: {} };
+  const i18n = await loadUi<I18n>("i18n.js");
+  i18n.setLanguage(language);
+  return i18n;
+}
+/** The harness's example errors (fixtures.js ?errors=examples), run as the page runs it */
+function harnessErrors(): Record<string, unknown>[] {
+  const window: { __QUACK_FIXTURES?: { productionErrorsExamples: { fresh: Record<string, unknown>[] } } } = {};
+  vm.runInNewContext(fs.readFileSync(path.join(app, "harness", "fixtures.js"), "utf8"), { window, Date, URLSearchParams });
+  return window.__QUACK_FIXTURES!.productionErrorsExamples.fresh;
+}
+const line = (parts: Part[] | null) => parts?.map((p) => p.text).join(" · ") ?? null;
+
+test("app: an error's second line, for each shape the hub sends (English and Portuguese)", async () => {
+  const { errorSubline } = await loadUi<ErrorView>("errorview.js");
+  const example = {
+    hash: "1b8e", source: "Client", message: "boom", count: 12, firstSeenPlaceVersion: 291,
+    example: { sessionId: "3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17", placeId: "1", placeVersion: 291, platform: "Phone", os: "Android", exitReason: "Crashed", line: "HudController:214: boom" },
+    exampleSearch: { attempts: 1, sessionsRead: 7, lastAt: 1, done: "found" },
+  };
+  const looking = { hash: "e93d", source: "Client", message: "boom", firstSeenPlaceVersion: 290, exampleSearch: { attempts: 2, sessionsRead: 31, lastAt: 1 } };
+  const gaveUp = { hash: "c7b2", source: "Client", message: "boom", firstSeenPlaceVersion: 288, exampleSearch: { attempts: 24, sessionsRead: 480, lastAt: 1, done: "gaveUp" } };
+  const noText = { hash: "c7b3", source: "Client", message: "", exampleSearch: { attempts: 1, sessionsRead: 1, lastAt: 1, done: "noText" } };
+  const server = { hash: "a41f", source: "Server", message: "boom", firstSeenPlaceVersion: 291, exampleSearch: { attempts: 0, sessionsRead: 0, lastAt: 1, done: "server" } };
+  const old = { at: "X.luau:52", hash: "5d20", source: "Client", message: "boom", count: 5 };
+
+  const en = await i18nIn("en");
+  const sub = (e: unknown) => errorSubline(e, en.t, en.tn);
+  assert.equal(line(sub(example)), "since v291 · example session · Phone/Android · crashed · 3f9c2a1e", "the session's own version is not said twice");
+  const id = sub(example)!.at(-1)!;
+  assert.deepEqual(id, { text: "3f9c2a1e", title: "3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17", copy: "3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17" }, "the whole id in the title and on the clipboard");
+  assert.equal(sub(example)![1].title, "HudController:214: boom", "the matching log line in the title");
+  assert.equal(line(sub({ ...example, firstSeenPlaceVersion: 290 })), "since v290 · example session · Phone/Android · v291 · crashed · 3f9c2a1e");
+  assert.equal(line(sub({ ...example, firstSeenPlaceVersion: null, example: { ...example.example, os: "Unknown", exitReason: "Ended" } })), "example session · Phone · v291 · ended · 3f9c2a1e");
+  assert.equal(line(sub(looking)), "since v290 · looking for a session with this error (31 read so far)");
+  assert.equal(line(sub(gaveUp)), "since v288 · no session with this error found (480 sessions read)");
+  assert.equal(line(sub(noText)), "no session with this error found (1 session read)");
+  assert.equal(line(sub(server)), "since v291", "a server error: its version only");
+  assert.equal(sub(old), null, "an older hub's error: no line at all");
+  // Missing or broken fields read as missing: never "undefined", "null" or "NaN"
+  for (const e of [{ exampleSearch: {} }, { exampleSearch: { sessionsRead: "x" } }, { example: { sessionId: "" } }, { example: {}, firstSeenPlaceVersion: "291" }, { example: { sessionId: "abc", placeVersion: null, platform: null } }]) {
+    assert.doesNotMatch(line(sub(e)) ?? "", /undefined|null|NaN/, JSON.stringify(e));
+  }
+  assert.equal(line(sub({ exampleSearch: {} })), "looking for a session with this error (0 read so far)");
+  assert.equal(sub({ example: {}, firstSeenPlaceVersion: "291" }), null);
+
+  const pt = await i18nIn("pt");
+  const subPt = (e: unknown) => errorSubline(e, pt.t, pt.tn);
+  assert.equal(line(subPt(example)), "desde a v291 · sessão de exemplo · Celular/Android · travou · 3f9c2a1e");
+  assert.equal(line(subPt(looking)), "desde a v290 · procurando uma sessão com este erro (31 lidas até agora)");
+  assert.equal(line(subPt(gaveUp)), "desde a v288 · nenhuma sessão com este erro (480 sessões lidas)");
+  assert.equal(line(subPt(server)), "desde a v291");
+  assert.equal(subPt(old), null);
+  pt.setLanguage("en");
+});
+
+test("app: the errors panel draws the second line under each production error, and the session id copies", () => {
+  const main = read("ui", "main.js");
+  assert.match(main, /import \{ errorSubline \} from "\.\/errorview\.js";/);
+  const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
+  assert.match(panel, /const parts = errorSubline\(e, t, tn\);\n\s+if \(!parts\) return node;/, "no line for an older hub's error");
+  assert.match(panel, /copyText\(p\.copy\)\.then\(\(\) => toast\(t\("errorsSessionCopied"\)\)\)/);
+  assert.match(panel, /row: withSubline\(row\(e\.at \|\| e\.hash,/, "each production error row, not the findings");
+  // On a line of its own, under the message and the count, with or without a count
+  const css = read("ui", "views-merges.css");
+  assert.match(css, /\.frow \.fsub \{ grid-column: 3 \/ -1;[^}]*color: var\(--muted\)/);
+});
+
+test("app: the harness shows one production error of each shape (?errors=examples)", async () => {
+  const { errorSubline } = await loadUi<ErrorView>("errorview.js");
+  const en = await i18nIn("en");
+  const lines = harnessErrors().map((e) => line(errorSubline(e, en.t, en.tn)));
+  assert.equal(lines.length, 5);
+  assert.ok(lines.includes(null), "an older hub's error");
+  assert.ok(lines.includes("since v291"), "a server error with its version only");
+  assert.ok(lines.some((l) => l?.includes("no session with this error found (480 sessions read)")), "a search given up");
+  assert.ok(lines.some((l) => l?.includes("looking for a session")), "a search still going");
+  assert.ok(lines.some((l) => l?.includes("example session · Phone/Android · crashed · 3f9c2a1e")), "an example session");
+  const stub = fs.readFileSync(path.join(app, "harness", "stub.js"), "utf8");
+  assert.match(stub, /if \(params\.get\("errors"\) === "examples"\) F\.productionErrors = F\.productionErrorsExamples;/);
+});
+
+test("app: the new production error's notification ends with its version when the hub knows it", () => {
+  const rust = read("src-tauri", "src", "main.rs");
+  const loop = rust.slice(rust.indexOf("fn poll_loop("), rust.indexOf("fn sleep_until_own_hub_exits("));
+  assert.match(loop, /let version = latest\["version"\]\.as_u64\(\)\.map\(\|v\| format!\(", v\{v\}"\)\)\.unwrap_or_default\(\);/, "a number only; without it nothing is added");
+  assert.match(loop, /notify_user\(&app, &title, &format!\("\{message\}\{at\}\{version\}"\)\);/);
 });

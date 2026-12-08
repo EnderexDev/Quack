@@ -6,6 +6,19 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.52] - 2026-12-08
+
+### Added
+- The alert of a new production error shows the place version the error first appeared in, and for a client error one example session where it happened: device, version, how the session ended and its id, found by searching the error's text in the logs of that version's sessions (crashed ones first), tried again every hour until found or dismissed, for at most 24 tries. Roblox's session logs hold fewer errors than its error counts, so some errors never get an example, and the row says how many sessions were read.
+
+### Changed
+- `play-sessions --compare` (`production_sessions` compare) takes each version's fps, memory and duration medians from sessions spread over the span that version was really played in inside the window (6 equal slices, from its first finished session to the medians' end) instead of the 500 most recently started. Finding that span takes at most 12 counts, shared by both versions: a normal comparison makes 21 requests, and the most it can make is 49, under Roblox's 50 a minute. A version with no finished session in the window is said to be newer than the windows' end, and its medians are not asked for.
+- `session-logs --search` with no session id (`production_session_logs` search) reads crashed sessions first, then ended ones, instead of the 20 most recently started: on a live game those had near-empty logs (0 hits in 59 logs against 9 in 20 crashed sessions, measured 08/12/26). A network failure, or a session whose log cannot be read, no longer loses what was already read: that log counts as not read, with its cause, a failed query for the ended sessions keeps the crashed ones, and the answer names only the groups it read.
+
+### Fixed
+- The Dev publish script refuses an argument it does not know instead of starting a publishing build.
+- Singular wording with one session or one line in `play-sessions` and `session-logs`, and the place's name instead of its bare id in the headers of `play-sessions --version`, `--compare` and `session-logs --search` when Roblox sends no name and the hub registers that place.
+
 ## [1.0.51] - 2026-12-08
 
 ### Fixed
@@ -499,7 +512,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.51...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.52...HEAD
+[1.0.52]: https://github.com/EnderexDev/Quack/compare/v1.0.51...v1.0.52
 [1.0.51]: https://github.com/EnderexDev/Quack/compare/v1.0.50...v1.0.51
 [1.0.50]: https://github.com/EnderexDev/Quack/compare/v1.0.49...v1.0.50
 [1.0.49]: https://github.com/EnderexDev/Quack/compare/v1.0.48...v1.0.49

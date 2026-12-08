@@ -3,6 +3,7 @@
 // signature and the source). Installed Quack Dev apps download it in the background.
 //   node app/scripts/publish-dev-update.mjs           (build and publish)
 //   node app/scripts/publish-dev-update.mjs --local   (build only, to install by hand)
+//   node app/scripts/publish-dev-update.mjs --help    (the usage; any other argument is refused)
 // The version is chosen here (dev-version.mjs): one above every Dev version published, installed
 // or built in any worktree. An explicit x.y.z is still accepted, only when above all of them.
 // The Official app is released by .github/workflows/release.yml, never from here.
@@ -15,21 +16,41 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareVersions, existingVersions, highestVersion, nextVersion } from "./dev-version.mjs";
-import { publicSourceZip } from "../../scripts/export-public.mjs";
+
+const USAGE = [
+  "usage: node app/scripts/publish-dev-update.mjs [x.y.z] [--local]",
+  "  (no argument)  build Quack Dev at the next Dev version and publish it to the dev-channel release",
+  "  --local        build only, to install by hand; nothing is published",
+  "  x.y.z          build at this version (only when above every Dev version that exists)",
+  "  --help, -h     this text",
+].join("\n");
+
+// The arguments are checked before anything else runs: 08/12/26, `--help` was taken for a normal
+// run and started a publishing build. Anything not listed in USAGE is refused
+let local = false;
+let asked;
+for (const arg of process.argv.slice(2)) {
+  if (arg === "--help" || arg === "-h") {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  if (arg === "--local") local = true;
+  else if (/^\d+\.\d+\.\d+$/.test(arg) && asked === undefined) asked = arg;
+  else {
+    console.error(`unknown argument: ${arg}\n${USAGE}`);
+    process.exit(2);
+  }
+}
+
+// Imported only once the arguments passed: nothing of the build is loaded for a refused or --help run
+const { compareVersions, existingVersions, highestVersion, nextVersion } = await import("./dev-version.mjs");
+const { publicSourceZip } = await import("../../scripts/export-public.mjs");
 
 const REPO = "EnderexDev/quack-releases";
 const TAG = "dev-channel";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appDir = path.join(here, "..");
 const repoRoot = path.join(appDir, "..");
-
-const local = process.argv.includes("--local");
-const asked = process.argv.slice(2).find((a) => !a.startsWith("--"));
-if (asked !== undefined && !/^\d+\.\d+\.\d+$/.test(asked)) {
-  console.error("usage: publish-dev-update.mjs [x.y.z] [--local]");
-  process.exit(1);
-}
 // One counter for every Dev build, local or published: one above every version that exists
 const seen = await existingVersions(repoRoot);
 const top = highestVersion([seen.published, seen.installed, ...seen.built]);

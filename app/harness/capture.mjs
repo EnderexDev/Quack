@@ -50,6 +50,26 @@ export const SHOTS = [
     then: "document.querySelector('.mrow .pill.warn').click(); new Promise((r) => { const t = setInterval(() => { const b = [...document.querySelectorAll('.actions .btn')].find((x) => x.textContent === 'Keep'); if (b) { clearInterval(t); b.click(); r(); } }, 50); })",
     settle: "document.getElementById('mergeBadge').classList.contains('hidden') && !document.querySelector('.mrow .pill.warn') && document.querySelectorAll('.mrow').length > 2" },
   { name: "analysis", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1", c1: [3, "analysis", "true"] },
+  // A production error's second line (Observability phase 2): one row of each shape, in English
+  // and Portuguese. Four lines under five rows (an older hub's error has none), each on a line of
+  // its own below the message (the row with no count too), the session id shortened with the
+  // whole one in its title, and no "undefined"
+  ...[["errors-examples", ""], ["errors-examples-pt", "&lang=pt"]].map(([name, lang]) => ({
+    name, query: `view=analysis&errors=examples${lang}`, size: WINDOW,
+    ready: "document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 5",
+    then: "document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' })",
+    check: `(() => { const p = document.querySelectorAll('.apanel')[1]; const subs = [...p.querySelectorAll('.frow .fsub')];
+      const sid = p.querySelector('.fsub .sid');
+      return subs.length === 4 && !/undefined|NaN/.test(p.textContent)
+        && subs.every((s) => s.getBoundingClientRect().top >= s.closest('.frow').querySelector('.msg').getBoundingClientRect().bottom - 1)
+        && sid?.textContent === '3f9c2a1e' && sid.title === '3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17'
+        && [...p.querySelectorAll('.frow')].filter((r) => !r.querySelector('.fsub')).length === 1; })()` })),
+  // A click on the shortened session id copies the whole one and says so
+  { name: "errors-examples-copy", query: "view=analysis&errors=examples", size: WINDOW,
+    ready: "document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 5",
+    then: "window.__copied = []; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (s) => { window.__copied.push(s); return w(s).catch(() => {}); }; document.querySelector('.fsub .sid').click()",
+    settle: "document.querySelector('.toast')",
+    check: "window.__copied.length === 1 && window.__copied[0] === '3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17' && document.querySelector('.toast').textContent.includes('Session id copied')" },
   // Quack Test's two settings, in a game's Analysis tab (its own value off) and in Settings
   { name: "quacktest-game", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1",
     then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })",

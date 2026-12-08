@@ -1476,6 +1476,12 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
     let throttleAfter = Infinity;
     /** Session number -> how many more log reads of it answer 504 */
     const timeouts = new Map<number, number>();
+    /** Session number -> how many more log reads of it get no answer at all (the connection fails) */
+    const resets = new Map<number, number>();
+    /** Crashed sessions with a log the search's query answers (25 when unset) */
+    let crashedLogged: number | undefined;
+    /** How the ended sessions' query of a search fails: a 429, or no answer at all (every try) */
+    let endedFails: "429" | "network" | undefined;
     // Versions 130 to 132 count by the window's hours, per hour: a big game, where a day of ended sessions passes 10,000
     // (133 and 134: every count past the cap in any window, the worst case of a compare's requests)
     const perHour: Record<number, Record<string, number>> = { 130: { all: 2100, Crashed: 20, Ended: 2000 }, 131: { all: 320, Crashed: 3, Ended: 300 }, 132: { all: 21000, Crashed: 50, Ended: 20000 }, 133: { all: 90000, Crashed: 40000, Ended: 50000 }, 134: { all: 90000, Crashed: 40000, Ended: 50000 } };
@@ -1485,6 +1491,41 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
     let queryTimeouts = 0;
     /** Reads of the played places (a version given with its place needs none) */
     let placesReads = 0;
+    // Versions 140 to 142: finished sessions spread over a 3-day window, one every `everyMs`, the
+    // oldest 60% at 10 fps and the newer ones at 50 (the 500 newest alone would say 50)
+    const H = 3_600_000;
+    const pool = (v: number, everyMs: number, fromMs = now - 72 * H + 2 * H) => {
+      const out: any[] = [];
+      for (let t = fromMs, i = 0; t < now - 3 * H - 600_000; t += everyMs, i++) {
+        out.push(sessionOf(1, { placeVersion: v, playSessionId: `${String(v).padStart(8, "0")}-0000-4000-8000-${String(i).padStart(12, "0")}`, startedTime: new Date(t).toISOString(), exitReason: i % 10 ? "Ended" : "Crashed" }));
+      }
+      out.forEach((s, i) => (s.minFps = i < out.length * 0.6 ? 10 : 50));
+      return out;
+    };
+    /** Sessions of version v one every `everyMs` from `fromMs` to `toMs`, every tenth crashed unless `exit` says */
+    const series = (v: number, everyMs: number, fromMs: number, toMs: number, exit?: (i: number) => string) => {
+      const out: any[] = [];
+      for (let t = fromMs, i = 0; t < toMs; t += everyMs, i++) {
+        out.push(sessionOf(1, { placeVersion: v, playSessionId: `${String(v).padStart(8, "0")}-0000-4000-8000-${String(i).padStart(12, "0")}`, startedTime: new Date(t).toISOString(), exitReason: exit ? exit(i) : i % 10 ? "Ended" : "Crashed" }));
+      }
+      return out;
+    };
+    // v143: played only in the last 5 hours before the medians' end (its own span now, not 1 slice of 6).
+    // The live round's shapes (08/12/26), with --days 7: v144 played only the last 24 hours before
+    // the medians' end, every 10 s (v291); v146 only after it, every 2 s (v292, newer than the
+    // settle time); v145 after it too, few enough for one answer to hold them all; v147 only
+    // sessions still running before it; v148 the whole window
+    const LATE144 = now - 27 * H + 7 * 60_000;
+    const pools: Record<number, any[]> = {
+      140: pool(140, 120_000), 141: pool(141, 30_000), 142: pool(142, 120_000), 143: pool(143, 120_000, now - 8 * H),
+      144: series(144, 10_000, LATE144, now - 3 * H - 600_000),
+      145: series(145, 60_000, now - 2 * H, now),
+      146: series(146, 2_000, now - 2.5 * H, now),
+      147: series(147, 300_000, now - 20 * H, now - 3 * H - 600_000, () => "Active"),
+      148: series(148, 600_000, now - 7 * 24 * H + H, now - 3 * H - 600_000),
+    };
+    /** v142's median slice holding this moment answers 504 every time (the hub's retry too) */
+    const FAIL142 = now - 40 * H;
     const web = fakeWeb(async (url, init) => {
       assert.equal(url.host, "apis.roblox.com");
       if (url.pathname === "/universes/v1/places/4242/universe") return json({ universeId: Number(stampedUniverse) });
@@ -1501,9 +1542,24 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
         const body = JSON.parse(init.body);
         queries.push(body);
         if (body.playSessionIds) return json({ playSessions: [sessionOf(0, { playSessionId: SID, exitReason: "Crashed" })], totalCount: 1 });
-        if (body.hasSessionLog) return json({ playSessions: Array.from({ length: 25 }, (_, i) => sessionOf(i)), totalCount: 25 });
+        if (body.hasSessionLog) {
+          if (body.exitReasons?.[0] === "Ended" && endedFails === "429") return new Response('{"error":"Too many requests"}', { status: 429, headers: { "retry-after": "8" } });
+          if (body.exitReasons?.[0] === "Ended" && endedFails === "network") throw new TypeError("fetch failed", { cause: new Error("other side closed") });
+          const n = body.exitReasons?.[0] === "Crashed" && crashedLogged !== undefined ? crashedLogged : 25;
+          return json({ playSessions: Array.from({ length: n }, (_, i) => sessionOf(i)), totalCount: body.platforms?.[0] === "Console" ? 10_000 : n });
+        }
         const v = body.placeVersions?.[0];
         const exit = body.exitReasons?.length === 1 ? body.exitReasons[0] : undefined;
+        if (pools[v]) {
+          // As Roblox: the sessions of the exit reasons asked that started in [startTime, endTime)
+          // (to now without an end), the 500 most recently started, counted up to 10,000
+          const from = Date.parse(body.startTime);
+          const to = body.endTime ? Date.parse(body.endTime) : Date.now();
+          if (v === 142 && body.exitReasons?.length === 2 && from <= FAIL142 && FAIL142 < to && to - from < 20 * H) return new Response("upstream request timeout", { status: 504 });
+          const exits: string[] | undefined = body.exitReasons;
+          const inWindow = pools[v].filter((s) => Date.parse(s.startedTime) >= from && Date.parse(s.startedTime) < to && (!exits || exits.includes(s.exitReason)));
+          return json({ playSessions: [...inWindow].reverse().slice(0, 500), totalCount: Math.min(10_000, inWindow.length) });
+        }
         // The compare's median sample: finished sessions only, that started before endTime
         if (body.exitReasons?.length === 2) {
           // v131's sample spans 39 minutes, v132's is a single session
@@ -1527,6 +1583,11 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
         logReads.push(url);
         if (logReads.length > throttleAfter) return new Response('{"error":"Too many requests"}', { status: 429, headers: { "retry-after": "12", "x-ratelimit-limit": "100, 300;w=60, 100;w=60" } });
         const n = Number(client[2].slice(-2));
+        const cut = resets.get(n) ?? 0;
+        if (cut > 0) {
+          resets.set(n, cut - 1);
+          throw new TypeError("fetch failed", { cause: new Error("other side closed") });
+        }
         const left = timeouts.get(n) ?? 0;
         if (left > 0) {
           timeouts.set(n, left - 1);
@@ -1550,8 +1611,18 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       }
       throw new Error(`unexpected ${init.method ?? "GET"} ${url}`);
     });
+    /** Places added to the hub's /api/state answer, as a registry holding them would give (no daemon started) */
+    let registered: { placeId: string; name: string; folder: string }[] = [];
+    /** The new-error alert's view of place 4242, as a hub registering it would answer */
+    let alertView: unknown;
     await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
-      const client = new HubClient(port);
+      const client = new (class extends HubClient {
+        override async get(pathname: string, query: Record<string, string | number | undefined> = {}): Promise<any> {
+          if (pathname === "/api/production-errors" && alertView && String(query.placeId) === "4242") return alertView;
+          const state = await super.get(pathname, query);
+          return pathname === "/api/state" && registered.length ? { ...state, places: [...(state.places ?? []), ...registered] } : state;
+        }
+      })(port);
       const run = async (...argv: string[]) => {
         const out: string[] = [];
         const at = argv.indexOf("--cwd");
@@ -1573,25 +1644,42 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       const c = JSON.parse(compare.out);
       assert.equal(c.placeId, 555);
       assert.deepEqual(c.columns.map((x: any) => [x.version, x.total, x.exactCrashRate, x.medianMinFps]), [[120, 1000, 0.03, 20], [121, 800, 0.01, 40]]);
-      assert.equal(queries.length, 8);
+      assert.equal(queries.length, 20);
       for (const q of queries) assert.deepEqual(q.placeIds, [555], "a version is asked with its place");
-      assert.deepEqual(queries.map((q) => `${q.placeVersions[0]}:${q.exitReasons?.join("+") ?? "all"}`), ["120:all", "120:Crashed", "120:Ended", "121:all", "121:Crashed", "121:Ended", "120:Crashed+Ended", "121:Crashed+Ended"]);
-      // The medians' sessions: the same window for both, started at least 3 hours ago (they had time to end)
-      const [s120, s121] = queries.slice(6);
-      assert.equal(s120.startTime, queries[0].startTime);
-      assert.equal(s120.endTime, s121.endTime);
-      assert.ok(Math.abs(Date.now() - Date.parse(s120.endTime) - 3 * 3_600_000) < 60_000, `endTime ${s120.endTime} is about 3 hours back`);
+      assert.deepEqual(queries.map((q) => `${q.placeVersions[0]}:${q.exitReasons?.join("+") ?? "all"}`), ["120:all", "120:Crashed", "120:Ended", "121:all", "121:Crashed", "121:Ended", "120:Crashed+Ended", "121:Crashed+Ended", ...Array(6).fill("120:Crashed+Ended"), ...Array(6).fill("121:Crashed+Ended")]);
+      // Each version's span: one count of its finished sessions just after the window's start says
+      // it was played from there, so its span is the whole window
+      for (const q of queries.slice(6, 8)) assert.equal(q.startTime, queries[0].startTime, "a span count starts at the window's start");
+      assert.ok(Date.parse(queries[6].endTime) - Date.parse(queries[6].startTime) < 0.05 * 7 * 24 * 3_600_000, "the first span count asks just after the window's start");
+      // The medians' sessions: the same span for both here, cut in 6 slices that follow each other,
+      // the last ending at least 3 hours ago (they had time to end)
+      const slices120 = queries.slice(8, 14);
+      const slices121 = queries.slice(14, 20);
+      assert.equal(slices120[0].startTime, queries[0].startTime);
+      for (let k = 0; k < 5; k++) assert.equal(slices120[k].endTime, slices120[k + 1].startTime, `slice ${k + 1} ends where slice ${k + 2} starts`);
+      const lengths = slices120.map((q) => Date.parse(q.endTime) - Date.parse(q.startTime));
+      assert.ok(Math.max(...lengths) - Math.min(...lengths) <= 1, `equal slices: ${lengths}`);
+      assert.deepEqual(slices121.map((q) => [q.startTime, q.endTime]), slices120.map((q) => [q.startTime, q.endTime]), "both versions in the same slices");
+      const medianEnd = slices120[5].endTime;
+      assert.ok(Math.abs(Date.now() - Date.parse(medianEnd) - 3 * 3_600_000) < 60_000, `endTime ${medianEnd} is about 3 hours back`);
+      assert.deepEqual(c.columns[0].medianSample.medianSlices, slices120.map((q) => ({ startTime: q.startTime, endTime: q.endTime })));
+      assert.equal(c.medianSlices, undefined, "the slices are per version now");
       // The crash rate's counts end where the medians end too, each version in its own window
-      for (const q of [queries[1], queries[2], queries[4], queries[5]]) assert.deepEqual([q.startTime, q.endTime], [queries[0].startTime, s120.endTime], "the rate counts end with the medians");
+      for (const q of [queries[1], queries[2], queries[4], queries[5]]) assert.deepEqual([q.startTime, q.endTime], [queries[0].startTime, medianEnd], "the rate counts end with the medians");
       assert.equal(queries[0].endTime, undefined, "the sessions row counts to now");
       assert.deepEqual(c.rateWindows, [
-        { version: 120, startTime: queries[0].startTime, endTime: s120.endTime, narrowed: false },
-        { version: 121, startTime: queries[0].startTime, endTime: s120.endTime, narrowed: false },
+        { version: 120, startTime: queries[0].startTime, endTime: medianEnd, narrowed: false },
+        { version: 121, startTime: queries[0].startTime, endTime: medianEnd, narrowed: false },
       ], "nothing capped: both keep the whole window");
-      assert.deepEqual([c.extraRequests, c.requests, c.retried], [0, 9, undefined], "the played places, then 8 session queries");
-      // When the median sample's sessions started (session 5 started 4 minutes before session 1)
-      assert.deepEqual(c.columns[0].medianSample, { sessions: 2, oldestStartedTime: sessionOf(5).startedTime, newestStartedTime: sessionOf(1).startedTime });
-      assert.deepEqual(c.medianWindow, { startTime: s120.startTime, endTime: s120.endTime, exitReasons: ["Crashed", "Ended"] });
+      assert.deepEqual([c.extraRequests, c.spanRequests, c.requests, c.retried], [0, 2, 21, undefined], "the played places, then 6 counts, a span count per version and 12 slices");
+      // When the median sample's sessions started (session 5 started 4 minutes before session 1);
+      // this fake answers the same two in every slice: the union holds each once
+      assert.deepEqual(c.columns[0].medianSample, {
+        span: { startTime: queries[0].startTime, endTime: medianEnd, how: "window", requests: 1 },
+        medianSlices: slices120.map((q) => ({ startTime: q.startTime, endTime: q.endTime })),
+        sessions: 2, slices: 6, slicesAnswered: 6, slicesWithSessions: 6, fullSlices: 0, failedSlices: [], oldestStartedTime: sessionOf(5).startedTime, newestStartedTime: sessionOf(1).startedTime,
+      });
+      assert.deepEqual(c.medianWindow, { startTime: queries[0].startTime, endTime: medianEnd, exitReasons: ["Crashed", "Ended"] });
       assert.deepEqual(c.limits, { "x-ratelimit-remaining": "41" }, "compare --json keeps the rate limit headers too");
       assert.equal(c.universeFrom, "given with --universe");
       const text = await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121");
@@ -1600,11 +1688,11 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.match(text.out, /rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, 6\.9 days\s+\d\d-\d\d \d\d:\d\d, 6\.9 days\n/);
       assert.match(text.out, /Each crash rate counts the sessions of its version that started in its rate window; both windows end \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, 3 h back/);
       assert.ok(!text.out.includes("windows differ"), "the same window: no note");
-      // Roblox answers the 500 that started last before the end: each version's sample says its own span
-      assert.match(text.out, /The medians are over each version's most recently started finished sessions \(crashed or ended\) before \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, at most 500 \(Roblox answers no more\):\n  v120: 2 sessions started \d{4}-\d{2}-\d{2} \d{2}:\d{2} to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC \(4 min\)\n  v121: 2 sessions started [^\n]+ \(4 min\)\n/);
-      assert.ok(!text.out.includes("slices of different lengths"), "the same span: no note");
-      assert.ok(!text.out.includes("that started from"), "no claim the medians cover the whole window");
-      assert.match(text.out, /\n9 requests to Roblox\.$/);
+      // Each version says how many sessions and slices its medians come from, and their span; a
+      // version with under 30 finished sessions gets a plain warning
+      assert.match(text.out, /The medians are over each version's finished sessions \(crashed or ended\) that started \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, each version's from the span it was played in there \(its first finished session to the end\), asked in 6 equal slices \(Roblox answers at most 500 per slice, the most recently started in it\):\n  v120: span \d\d-\d\d \d\d:\d\d to \d\d-\d\d \d\d:\d\d UTC \(6\.9 days, the whole window\), in slices of 27\.5 h\n  v120: 2 sessions from 6 slices, started \d{4}-\d{2}-\d{2} \d{2}:\d{2} to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC \(4 min\)\n  v120: only 2 finished sessions in all, under 30: its medians can move a lot with a few sessions\.\n  v121: span [^\n]+\n  v121: 2 sessions from 6 slices, started [^\n]+ \(4 min\)\n/);
+      assert.ok(!text.out.includes("slices of different lengths"), "no note on spans");
+      assert.match(text.out, /\n21 requests to Roblox\.$/);
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121", "--crashed")).out, /leave --crashed out/);
 
       // A big game: v130's ended sessions of the 21 hours to the windows' end pass 10,000, so v130's
@@ -1613,8 +1701,8 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       queries.length = 0;
       const big = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "130,131", "--days", "1", "--json")).out);
       assert.deepEqual(queries.slice(6, 10).map((q) => `${q.placeVersions[0]}:${q.exitReasons.join("+")}`), ["130:Ended", "130:Ended", "130:Ended", "130:Crashed"], "only v130 is asked again");
-      assert.equal(queries.length, 12, "6 counts, 3 narrowing, 1 recount, 2 samples");
-      assert.equal(big.requests, 13, "the played places (to find the place), then 12 session queries");
+      assert.equal(queries.length, 24, "6 counts, 3 narrowing, 1 recount, a span count each, 2 x 6 slices");
+      assert.equal(big.requests, 25, "the played places (to find the place), then 24 session queries");
       assert.equal(new Set(queries.slice(1, 10).filter((q) => q.exitReasons?.length === 1).map((q) => q.endTime)).size, 1, "every rate count ends at the same time");
       assert.equal(queries[9].startTime, big.rateWindows[0].startTime);
       assert.ok(Math.abs(Date.parse(big.rateWindows[0].endTime) - Date.parse(big.rateWindows[0].startTime) - 2.62 * 3_600_000) < 120_000, "v130 narrowed to about 2.6 hours");
@@ -1624,30 +1712,114 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.equal(big.medianWindow.startTime, queries[0].startTime, "the medians keep the window asked");
       const bigText = (await run("play-sessions", "--universe", UNIVERSE, "--compare", "130,131", "--days", "1")).out;
       assert.match(bigText, /rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, 2\.6 h\s+\d\d-\d\d \d\d:\d\d, 21 h\n/);
-      assert.match(bigText, /\n  v130: 2 sessions started [^\n]+ \(4 min\)\n  v131: 2 sessions started [^\n]+ \(39 min\)\n/);
-      assert.match(bigText, /\nThe two samples span 4 min and 39 min: the medians compare slices of different lengths\.\n/);
+      assert.match(bigText, /\n  v130: 2 sessions from 6 slices, started [^\n]+ \(4 min\)\n[^\n]+\n  v131: span [^\n]+\n  v131: 2 sessions from 6 slices, started [^\n]+ \(39 min\)\n/);
+      assert.ok(!bigText.includes("slices of different lengths"), "spans that differ get no note: each covers its window");
       assert.match(bigText, /The two windows differ: v130 had a count at Roblox's cap of 10,000, so its window was narrowed \(4 more requests\); v131 kept the whole window\./);
       // Still capped at the hour: no rate for that version, a note; the other keeps its window.
       // A window in hours shorter than 6: the medians and the rate windows stop half of it back
       queries.length = 0;
       const floor = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "132,131", "--hours", "2", "--json")).out);
-      assert.equal(queries.length, 8, "6 counts, no narrowing below the hour, 2 samples");
+      assert.equal(queries.length, 20, "6 counts, no narrowing below the hour, a span count each, 2 x 6 slices");
       assert.deepEqual(floor.columns.map((x: any) => x.exactCrashRate), [null, 3 / 303]);
       assert.match(floor.columns[0].crashRateNote, /still at Roblox's cap of 10,000 in the 1 h to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
       assert.ok(Math.abs(Date.now() - Date.parse(floor.medianWindow.endTime) - 3_600_000) < 60_000, "a 2-hour window: the medians stop 1 hour back");
       const floorText = (await run("play-sessions", "--universe", UNIVERSE, "--compare", "132,131", "--hours", "2")).out;
       assert.match(floorText, /sessions started since \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC:/, "a window in hours shows its time");
-      assert.match(floorText, /\n  v132: 1 session, started \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\n  v131: 2 sessions started [^\n]+ \(39 min\)\n/);
+      assert.match(floorText, /\n  v132: 1 session from 6 slices, started \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\n  v132: only 1 finished session in all, under 30[^\n]+\n  v131: span [^\n]+\n  v131: 2 sessions from 6 slices, started [^\n]+ \(39 min\)\n/);
       assert.ok(!floorText.includes("slices of different lengths"), "a single session has no span to compare");
       assert.match(floorText, /v132: no exact crash rate, a count is still at Roblox's cap of 10,000 in the 1 h to/);
-      // The worst case: every count of both versions capped over 31 days. Narrowing stops at its
-      // shared ceiling: 24 session queries as the fake counted them, well under 50 a minute
+      // Every count of both versions capped over 31 days. Narrowing stops at its shared ceiling:
+      // 36 session queries as the fake counted them, under 50 a minute (the code's worst case, with
+      // one recount per version after the last narrowing step and the span search's whole ceiling,
+      // is 49: MEDIAN_SLICES' comment)
       queries.length = 0;
       const flood = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "133,134", "--days", "31", "--json")).out);
-      assert.equal(queries.length, 6 + 16 + 2, "6 counts, the 16 narrowing requests at most, 2 samples");
-      assert.equal(flood.requests, queries.length + 1, "and the played places: 25, under 50 a minute");
+      assert.equal(queries.length, 6 + 16 + 2 + 12, "6 counts, the 16 narrowing requests at most, a span count each, 2 x 6 slices");
+      assert.equal(flood.requests, queries.length + 1, "and the played places: 37, under 50 a minute");
       assert.deepEqual(flood.columns.map((x: any) => x.exactCrashRate), [null, null]);
       for (const w of flood.rateWindows) assert.match(w.note, /narrowing stopped after 16 extra requests/);
+
+      // The medians spread over the window: v140's oldest 60% ran at 10 fps, the newer ones at 50.
+      // The 500 most recently started (one query, as before) were all at 50; the 6 slices read all
+      queries.length = 0;
+      const spread = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "140,141", "--days", "3", "--json")).out);
+      const inMedianWindow = (v: number, w: { startTime: string; endTime: string }) => pools[v].filter((s) => Date.parse(s.startedTime) >= Date.parse(w.startTime) && Date.parse(s.startedTime) < Date.parse(w.endTime));
+      assert.ok(inMedianWindow(140, spread.medianWindow).length > 1500, "v140 has far more than 500 finished sessions in the window");
+      assert.equal(spread.columns[0].medianSample.sessions, inMedianWindow(140, spread.medianWindow).length, "every session of v140, each once");
+      assert.equal(spread.columns[0].medianMinFps, 10, "the union of the slices, not the newest 500 (all at 50)");
+      assert.deepEqual(spread.columns.map((x: any) => [x.medianSample.slicesAnswered, x.medianSample.slicesWithSessions, x.medianSample.fullSlices, x.medianSample.failedSlices.length]), [[6, 6, 0, 0], [6, 6, 6, 0]]);
+      assert.equal(spread.columns[1].medianSample.sessions, 3000, "v141: every slice answered Roblox's 500");
+      assert.ok(spread.spanRequests <= 2, `${spread.spanRequests} span counts`);
+      assert.equal(spread.requests, 18 + spread.spanRequests, "6 counts, the span counts and 12 slices: the place was given");
+      assert.equal(queries.length, spread.requests);
+      const spreadText = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "140,141", "--days", "3")).out;
+      assert.match(spreadText, /\n  v140: span [^\n]+ \(2\.9 days, the whole window\), in slices of 11\.5 h\n/);
+      // One number format: 3,000 as 10,000+ is (live 08/12/26: "3000")
+      assert.match(spreadText, /\n  v140: \d,\d{3} sessions from 6 slices, started [^\n]+ \(2\.\d days\)\n  v141: span [^\n]+\n  v141: 3,000 sessions from 6 slices, started [^\n]+\n  v141: 6 slices answered 500, Roblox's most: they cover only the sessions that started last in them\.\n/);
+      assert.match(spreadText, /\n  medians over \(finished\)\s+\d,\d{3}\s+3,000\n/);
+      assert.ok(!spreadText.includes("under 30"), "enough sessions: no warning");
+      // A slice that still answers 504 after the hub's retry: said, counted, and the medians use the other five
+      const failed = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "142,140", "--days", "3", "--json")).out);
+      const third = failed.columns[0].medianSample.medianSlices[2];
+      assert.deepEqual(failed.columns[0].medianSample.failedSlices, [{ slice: 3, startTime: third.startTime, endTime: third.endTime, status: 504 }]);
+      assert.equal(failed.columns[0].medianSample.slicesAnswered, 5);
+      assert.equal(failed.columns[0].medianSample.sessions, inMedianWindow(142, failed.medianWindow).length - inMedianWindow(142, third).length, "the medians cover the other slices");
+      assert.equal(failed.columns[1].medianSample.failedSlices.length, 0);
+      assert.deepEqual([failed.requests, failed.retried], [18 + failed.spanRequests, 1], "6 counts, the span counts and 12 slices, the failed one included, and its retry");
+      const failedText = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "142,140", "--days", "3")).out;
+      assert.match(failedText, /\n  v142: [\d,]+ sessions from 5 of 6 slices, started [^\n]+\n  v142: slice 3 of 6 \(\d\d-\d\d \d\d:\d\d to \d\d-\d\d \d\d:\d\d UTC\) not read: Roblox answered HTTP 504 twice \(tried again once\); the medians cover the other 5 slices\.\n/);
+      assert.match(failedText, /\n18 requests to Roblox, and 1 more: the hub's retries/);
+      // A version played only late in the window: its slices tile its own span, so all 6 hold
+      // sessions (before: 1 of 6). Every one of its finished sessions fit in the counts' answers,
+      // so its first one's start is exact, with no count
+      const late = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "140,143", "--days", "3", "--json")).out);
+      assert.deepEqual([late.columns[1].medianSample.slicesAnswered, late.columns[1].medianSample.slicesWithSessions, late.columns[1].medianSample.sessions], [6, 6, inMedianWindow(143, late.medianWindow).length]);
+      assert.deepEqual(late.columns[1].medianSample.span, { startTime: pools[143][0].startedTime, endTime: late.medianWindow.endTime, how: "exact", requests: 0 });
+      assert.equal(late.columns[1].medianSample.medianSlices[0].startTime, pools[143][0].startedTime, "the first slice starts at its first session");
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "140,143", "--days", "3")).out, /\n  v143: span \d\d-\d\d \d\d:\d\d to \d\d-\d\d \d\d:\d\d UTC \([\d.]+ h, from its first finished session\), in slices of \d+ min\n  v143: \d+ sessions from 6 slices, started /);
+
+      // The live round's 2c (08/12/26): v291 played only in the last day of the 7, v292 only after
+      // the medians' end. v144's span is found by counts (its finished sessions far over 500 per
+      // answer) and its 6 slices cover that day; v146 is said to be newer than the settle time
+      queries.length = 0;
+      const live = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "144,146", "--days", "7", "--json")).out);
+      const s144 = live.columns[0].medianSample;
+      const endMs = Date.parse(live.medianWindow.endTime);
+      assert.ok(Date.parse(s144.span.startTime) <= LATE144, "the span starts no later than v144's first session");
+      assert.ok(LATE144 - Date.parse(s144.span.startTime) <= 0.04 * (endMs - Date.parse(s144.span.startTime)), `early by ${(LATE144 - Date.parse(s144.span.startTime)) / 60_000} min, within 4% of the span`);
+      assert.ok(["search", "exact"].includes(s144.span.how), s144.span.how);
+      assert.deepEqual([s144.slices, s144.slicesWithSessions, s144.fullSlices, s144.sessions], [6, 6, 6, 3000], "6 slices over its day, each answering 500 (before: 500 from 1 of 6, 5 minutes)");
+      assert.ok(Date.parse(s144.newestStartedTime) - Date.parse(s144.oldestStartedTime) > 20 * H, "the sample spans the day, not minutes");
+      assert.equal(s144.medianSlices[5].endTime, live.medianWindow.endTime);
+      // v146: newer than the medians' end, proven by one count of any exit to that end; no slices asked
+      const c146 = live.columns[1];
+      assert.deepEqual([c146.medianSample.span, c146.medianSample.slices, c146.exactCrashRate], [null, 0, null]);
+      assert.equal(c146.newer.firstStartedFrom, live.medianWindow.endTime, "its first session started after the end ...");
+      assert.equal(c146.newer.firstStartedTo, pools[146].at(-500).startedTime, "... and no later than the oldest of the newest 500");
+      assert.match(c146.crashRateNote, /^the version is newer than the windows' end \(\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, 3 h back\): its first session started [\d.]+ h to 3 h ago, and its numbers come once it has sessions that started more than 3 h ago$/);
+      const q146 = queries.filter((q) => q.placeVersions[0] === 146);
+      assert.deepEqual(q146.map((q) => [q.exitReasons?.join("+") ?? "all", q.endTime === undefined ? "now" : q.endTime === live.medianWindow.endTime ? "end" : "other"]), [["all", "now"], ["Crashed", "end"], ["Ended", "end"], ["all", "end"]], "its totals, its two counts and the one count that proves it newer");
+      assert.ok(live.spanRequests <= 12, `${live.spanRequests} span counts, the newer one's included`);
+      assert.equal(live.requests, 6 + live.spanRequests + 6, "6 counts, the span counts, and 6 slices for v144 only");
+      assert.ok(live.requests + 1 < 50, "with the played places, under the session routes' 50 a minute");
+      const liveText = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "144,146", "--days", "7")).out;
+      assert.match(liveText, /\n  medians over \(finished\)\s+3,000\s+0\n/);
+      assert.match(liveText, /\nv146: no exact crash rate, the version is newer than the windows' end \([^)]+\): its first session started [\d.]+ h to 3 h ago, and its numbers come once it has sessions that started more than 3 h ago\.\n/);
+      assert.ok(!liveText.includes("no session of this version has ended yet"), "the old sentence, wrong here: v292 had crashed sessions");
+      assert.match(liveText, /\n  v144: span \d\d-\d\d \d\d:\d\d to \d\d-\d\d \d\d:\d\d UTC \([\d.]+ h, (its start found by \d+ counts, at most 4% early|from its first finished session)\), in slices of [\d.]+ h\n  v144: 3,000 sessions from 6 slices, started /);
+      assert.match(liveText, /\n  v146: no finished session to measure: the version is newer than the medians' end, and its medians come once it has sessions that started more than 3 h ago\n/);
+      // Newer, and one answer held all its sessions: its first session's start is exact, no count
+      queries.length = 0;
+      const fresh = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,145", "--days", "7", "--json")).out);
+      assert.deepEqual(fresh.columns[1].newer, { firstStartedFrom: pools[145][0].startedTime, firstStartedTo: pools[145][0].startedTime });
+      assert.match(fresh.columns[1].crashRateNote, /its first session started 2 h ago, and its numbers come/);
+      assert.deepEqual([fresh.columns[0].medianSample.span.how, fresh.spanRequests], ["window", 0], "v148 played the whole window: known from the counts' answers, no count");
+      assert.equal(queries.filter((q) => q.placeVersions[0] === 145).length, 3, "v145: its totals and two counts, nothing more");
+      // Sessions before the end, none ended yet: not newer, and said so
+      const running = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,147", "--days", "7", "--json")).out);
+      assert.equal(running.columns[1].newer, undefined);
+      assert.match(running.columns[1].crashRateNote, /^none of its sessions that started before \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC has ended yet$/);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,147", "--days", "7")).out, /\n  v147: no finished session that started in the window, so no span to ask\n/);
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--days", "2", "--hours", "3")).out, /give --days or --hours, not both/);
 
       // the plain list: the latest version's crashes, a row per version, the sessions one per line
@@ -1674,14 +1846,14 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.match(unnamed, /\) in place 777 version 9 since/, "the sessions are of place 555: no name taken from them");
       const comparedNamed = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "120,121")).out;
       assert.match(comparedNamed, /^Universe 10771103861 \(given with --universe\), place Main \(555\), sessions started since/);
-      assert.match(comparedNamed, /\n8 requests to Roblox\.$/, "the 8 session queries, no played places");
+      assert.match(comparedNamed, /\n20 requests to Roblox\.$/, "the 20 session queries, no played places");
       const searchedNamed = (await run("session-logs", "--universe", UNIVERSE, "--in-place", "555", "--version", "121", "--search", "Position")).out;
       assert.match(searchedNamed, /^Universe 10771103861 \(given with --universe\), place Main \(555\) version 121, sessions with a log started since/);
       assert.equal(placesReads, 0, "none of the three read the played places");
       logReads.length = 0;
       // --crashed: every row would say 100% crashed, so the column is left out and the header says why
       assert.match(plain.out, /no crash rate: the query asks only crashed sessions\):\n  place version\s+sessions\s+finished\s+min fps/);
-      assert.match(plain.out, /\n  Main \(555\) v121\s+1\s+1\s+12\s+1003\s+10 min\n/, "each row names its place");
+      assert.match(plain.out, /\n  Main \(555\) v121\s+1\s+1\s+12\s+1,003\s+10 min\n/, "each row names its place, its memory as every number (1,003)");
       assert.ok(!plain.out.includes("100.0%"));
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--version", "121")).out, /\s+crashed\s+min fps/, "without --crashed the column is there");
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--platform", "VR")).out, /^1 session matches in universe/);
@@ -1689,16 +1861,16 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       queryTimeouts = 1;
       assert.equal(JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--version", "121", "--json")).out).retried, 1);
       queryTimeouts = 1;
-      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--version", "121")).out, /\n\(1 request passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504\.\)\n/);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--version", "121")).out, /\n\(1 request passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504 or the connection failed\.\)\n/);
       queryTimeouts = 1;
       queries.length = 0;
       const retriedCompare = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121", "--json")).out);
-      assert.deepEqual([retriedCompare.requests, retriedCompare.retried, queries.length], [9, 1, 8], "9 asked (the places and 8 queries), one of them twice");
+      assert.deepEqual([retriedCompare.requests, retriedCompare.retried, queries.length], [21, 1, 20], "21 asked (the places and 20 queries), one of them twice");
       queryTimeouts = 1;
-      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121")).out, /\n9 requests to Roblox, and 1 more: the hub's retries after an HTTP 502, 503 or 504\.$/);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121")).out, /\n21 requests to Roblox, and 1 more: the hub's retries after an HTTP 502, 503 or 504 or a failed connection\.$/);
       assert.equal(queryTimeouts, 0);
-      // The memory share is a fraction: 0.4 is 40%
-      assert.match(plain.out, /v121  Phone\/Android  Crashed  10 min  min fps 12  mem 1003 MB \(40% of 3000 MB\)/);
+      // The memory share is a fraction: 0.4 is 40%; MB in the same number format as the counts
+      assert.match(plain.out, /v121  Phone\/Android  Crashed  10 min  min fps 12  mem 1,003 MB \(40% of 3,000 MB\)/);
       const json1 = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--version", "121", "--json")).out);
       assert.deepEqual(json1.limits, { "x-ratelimit-remaining": "48" }, "the rate limit headers Roblox sent come back");
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--platform", "Console")).out, /^10,000\+ sessions match in universe 10771103861 \(given with --universe\), every place, since/, "the cap is not a count");
@@ -1708,7 +1880,8 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.equal(one.code, 0, one.out);
       assert.match(one.out, /^Universe 10771103861 \(given with --universe\), place Main \(555\), job 32b0ecda-/);
       assert.match(one.out, /\(Errors are not mapped to files: .+ is not inside a synced place's folder\.\)/);
-      assert.match(one.out, /Client log \(warnings and errors, newest first\): 1 lines/);
+      assert.match(one.out, /Client log \(warnings and errors, newest first\): 1 line\n/);
+      assert.match(one.out, /\nServer log of job [^\n]+ in the session's time: 1 line\n/);
       assert.match(one.out, /error\s+Players\.Ender\.PlayerScripts\.Tutorial:58\s+attempt to index nil with 'Position'\s+\(x3\)/);
       assert.match(one.out, /during the session/);
       assert.ok(!one.out.includes("hours before it"), "a server line from before the session is left out");
@@ -1734,11 +1907,21 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.equal(flaky.code, 0, flaky.out);
       assert.equal(logReads.length, 22, "20 sessions, and one retry each for sessions 3 and 6");
       assert.match(flaky.out, /"Position" is in the log of 6 of the 19 sessions read/, "session 3 read on its retry, session 6 not read");
-      assert.match(flaky.out, /1 more not read: Roblox answered HTTP 504 twice for each \(tried again once\)/);
-      assert.match(flaky.out, /\n\(1 request passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504\.\)/, "a retry is visible");
+      assert.match(flaky.out, /\n1 more not read: Roblox answered HTTP 504 twice \(tried again once\): the count covers the 19 read only\.\n/);
+      // The ended sessions were never asked (the 20 tried were all crashed): the sentence names only
+      // the crashed group, and why the ended one was not read (live 08/12/26 said "then ended ones")
+      assert.match(flaky.out, /\(the newest crashed sessions first: 19 of 25 crashed with a log; the ended ones were not read: the budget of 20 logs went to crashed ones\)\.\n/);
+      assert.ok(!flaky.out.includes("then ended ones"), flaky.out);
+      assert.match(flaky.out, /\n\(1 request passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504 or the connection failed\.\)/, "a retry is visible");
       timeouts.set(3, 1);
       const flakyJson = JSON.parse((await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--json")).out);
       assert.deepEqual([flakyJson.read, flakyJson.notRead, flakyJson.retried], [20, [], 1], "session 3 on its retry, counted; session 6's timeouts passed");
+      assert.deepEqual([flakyJson.matching, flakyJson.matchingAtLeast, flakyJson.groups.map((g: any) => g.exit)], [25, true, ["Crashed"]], "the ended ones never asked: 25 is a floor");
+      const crashedOnly = JSON.parse((await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--crashed", "--json")).out);
+      assert.deepEqual([crashedOnly.matching, crashedOnly.matchingAtLeast], [25, undefined], "--crashed asks one group: its count is the whole");
+      // A group's count at Roblox's 10,000 cap: the sum is a floor, and the JSON says so
+      const capped = JSON.parse((await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--platform", "Console", "--json")).out);
+      assert.deepEqual([capped.matching, capped.matchingAtLeast], [10_000, true]);
       // One session's log answered on the retry: said in its answer too
       timeouts.set(0, 1);
       const retriedOne = await run("session-logs", SID.slice(0, -2) + "00", "--universe", UNIVERSE);
@@ -1751,6 +1934,61 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.match(limited.out, /of the 5 sessions read/);
       assert.match(limited.out, /rate limit stopped the reading after 5 sessions \(Roblox asked to wait 12 s\)/);
       assert.equal(logReads.length, 6, "a 429 is not tried again");
+      // A count of one reads as one
+      logReads.length = 0;
+      throttleAfter = 1;
+      assert.match((await run("session-logs", "--universe", UNIVERSE, "--search", "Position")).out, /rate limit stopped the reading after 1 session \(Roblox asked/);
+      throttleAfter = Infinity;
+      // Without --crashed: crashed sessions first (the alert's example search, the same function)
+      queries.length = 0;
+      const single = (await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--limit", "1")).out;
+      // One session read: "the one session read", never "1 of the 1 session read" (live 08/12/26)
+      assert.match(single, /"Position" is in the log of the one session read \(the newest crashed sessions first: 1 of 25 crashed with a log; the ended ones were not read: the budget of 1 log went to crashed ones\)\./);
+      assert.deepEqual(queries.map((q) => q.exitReasons), [["Crashed"]], "the one asked was read among the crashed: no ended query");
+      // Both groups read: both named, with their counts
+      crashedLogged = 3;
+      const both = (await run("session-logs", "--universe", UNIVERSE, "--search", "Position")).out;
+      assert.match(both, /"Position" is in the log of 7 of the 20 sessions read \(crashed sessions first, then ended ones, the newest of each first: 3 of 3 crashed, 17 of 25 ended with a log\)\./);
+      // The ended sessions' query refused by the rate limit: the crashed results are kept and said
+      endedFails = "429";
+      const endedLimited = await run("session-logs", "--universe", UNIVERSE, "--search", "Position");
+      assert.equal(endedLimited.code, 0, endedLimited.out);
+      assert.match(endedLimited.out, /"Position" is in the log of 1 of the 3 sessions read \(the newest crashed sessions first: 3 of 3 crashed with a log; the ended ones could not be asked \(Roblox's rate limit, HTTP 429\)\)\./);
+      const endedLimitedJson = JSON.parse((await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--json")).out);
+      assert.deepEqual([endedLimitedJson.read, endedLimitedJson.unasked.exit, endedLimitedJson.unasked.status, endedLimitedJson.stopped], [3, "Ended", 429, "Roblox's rate limit stopped the reading after 3 sessions (Roblox asked to wait 8 s)"]);
+      // ... or with no answer at all, after the hub's one retry
+      endedFails = "network";
+      const endedCut = await run("session-logs", "--universe", UNIVERSE, "--search", "Position");
+      assert.equal(endedCut.code, 0, endedCut.out);
+      assert.match(endedCut.out, /\(the newest crashed sessions first: 3 of 3 crashed with a log; the ended ones could not be asked \(the connection to Roblox failed\)\)\./);
+      endedFails = undefined;
+      crashedLogged = undefined;
+      // A connection that fails in the middle of the search (live 08/12/26: ECONNRESET, "other side
+      // closed", twice in three runs, each losing every log read): session 6 once (read on the
+      // hub's retry), session 9 twice (not read); the search goes on and keeps what it read
+      logReads.length = 0;
+      resets.set(6, 1);
+      resets.set(9, 2);
+      const cut = await run("session-logs", "--universe", UNIVERSE, "--search", "Position");
+      assert.equal(cut.code, 0, cut.out);
+      assert.match(cut.out, /"Position" is in the log of 6 of the 19 sessions read/);
+      assert.match(cut.out, /\n1 more not read: the connection to Roblox failed twice \(tried again once\): the count covers the 19 read only\.\n/);
+      assert.match(cut.out, /\n\(1 request passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504 or the connection failed\.\)/);
+      assert.equal(logReads.length, 22, "20 sessions, and one retry each for sessions 6 and 9");
+      resets.set(9, 2);
+      const cutJson = JSON.parse((await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--json")).out);
+      assert.deepEqual(cutJson.notRead, [{ sessionId: sessionOf(9).playSessionId, network: "failed" }]);
+      assert.equal(resets.get(9), 0);
+
+      // Roblox sent no placeName: a place this hub registers is named by its registry, with no request
+      // to Roblox; one it does not register keeps its id
+      registered = [{ placeId: "777", name: "Lobby Registered", folder: path.join(dataDir, "lobby") }];
+      placesReads = 0;
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "777", "--version", "9")).out, /\) in place Lobby Registered \(777\) version 9 since/);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "777", "--compare", "8,9")).out, /^Universe 10771103861 \(given with --universe\), place Lobby Registered \(777\), sessions started since/);
+      assert.match((await run("session-logs", "--universe", UNIVERSE, "--in-place", "777", "--version", "9", "--search", "Position")).out, /^Universe 10771103861 \(given with --universe\), place Lobby Registered \(777\) version 9, sessions with a log/);
+      assert.equal(placesReads, 0, "the name came from the hub's registry, not from Roblox");
+      registered = [];
 
       // The place's folder is another experience's: the lines keep their instance path, and the
       // answer says why; the same experience's folder maps them to its files
@@ -1800,6 +2038,18 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       const errs = await run("errors", "--cwd", proj);
       assert.equal(errs.code, 0, errs.out);
       assert.match(errs.out, /7\s+client\s+sync\/StarterPlayer\/StarterPlayerScripts\/Tutorial\.client\.luau:21\s+attempt to call a nil value/);
+      assert.ok(!errs.out.includes("new, since"), "the hub's alert does not know place 4242: no line more");
+      // The alert holds it: its version and example session under it, in the text and the JSON
+      const example = { sessionId: SID, placeId: "4242", placeVersion: 121, platform: "Phone", os: "Android", exitReason: "Crashed", line: "attempt to call a nil value" };
+      alertView = { state: "ready", fresh: [{ hash: "5150", count: 7, message: "attempt to call a nil value", source: "Client", firstSeenPlaceVersion: 120, foundAt: 1, example, exampleSearch: { attempts: 1, sessionsRead: 4, lastAt: 1, done: "found" } }] };
+      const withExample = await run("errors", "--cwd", proj);
+      assert.match(withExample.out, /attempt to call a nil value\n {17}new, since v120; example session 7b1a1a3c-8f1d-4f0a-9c2b-6d5e4f3a2b1c \(Phone\/Android, v121, crashed\): quackdev session-logs 7b1a1a3c-8f1d-4f0a-9c2b-6d5e4f3a2b1c 4242 reads its log/, "with its place: from another folder it still reads the right experience");
+      assert.deepEqual(JSON.parse((await run("errors", "--cwd", proj, "--json")).out).errors[0].alert, { firstSeenPlaceVersion: 120, example, exampleSearch: { attempts: 1, sessionsRead: 4, lastAt: 1, done: "found" } });
+      alertView = { state: "ready", fresh: [{ hash: "5150", source: "Client", firstSeenPlaceVersion: 120, foundAt: 1, exampleSearch: { attempts: 24, sessionsRead: 480, lastAt: 1, done: "gaveUp" } }] };
+      assert.match((await run("errors", "--cwd", proj)).out, /\n {17}new, since v120; no session with it in its log \(480 sessions read, search given up\)/);
+      alertView = { state: "ready", fresh: [{ hash: "5150", source: "Client", foundAt: 1 }] };
+      assert.match((await run("errors", "--cwd", proj)).out, /\n {17}new\n?$/, "an older hub's entry: new, nothing more");
+      alertView = undefined;
 
       // The MCP tools are the same commands
       const input = new PassThrough();

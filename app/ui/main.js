@@ -6,6 +6,7 @@ import { applyStatic, duration, getLanguage, t, tn } from "./i18n.js";
 import { every } from "./idle.js";
 import { modelChoice, modelLabel, modelPill } from "./aiview.js";
 import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "./queueview.js";
+import { errorSubline } from "./errorview.js";
 
 const LOG_LINES_KEPT = 3000;
 const LOG_POLL_MS = 1000;
@@ -761,6 +762,21 @@ async function renderAnalysis(target) {
       h("span", { class: "msg", title: message }, message),
       extra);
   };
+  /**
+   * A production error's second line under its message (errorview.js): the version it first
+   * appeared in and its example session, or how the search for one goes. An older hub sends
+   * neither and the row stays as it was. The shortened session id copies the whole one
+   */
+  const withSubline = (node, e) => {
+    const parts = errorSubline(e, t, tn);
+    if (!parts) return node;
+    const pieces = parts.flatMap((p, i) => [i ? " · " : null,
+      p.copy
+        ? h("button", { class: "sid mono", title: p.title, onclick: () => copyText(p.copy).then(() => toast(t("errorsSessionCopied"))).catch(fail) }, p.text)
+        : h("span", { title: p.title }, p.text)]);
+    node.append(h("div", { class: "fsub" }, ...pieces));
+    return node;
+  };
   /** Rows grouped by file, in the order each file first shows up: the file's name, its folder and how many */
   const grouped = (items) => {
     const groups = new Map();
@@ -823,8 +839,8 @@ async function renderAnalysis(target) {
           ? grouped(prod.fresh.slice().reverse().map((e) => ({
             file: e.at ? e.at.replace(/:\d+$/, "") : undefined,
             // An empty or missing field falls back like a missing one: no "undefined×", no "#undefi"
-            row: row(e.at || e.hash, e.source || "?", e.message || (e.hash ? `hash ${e.hash}` : "?"), e.source === "Server" ? "bad" : "sky",
-              Number.isFinite(e.count) ? h("span", { class: "pill mono", title: `${e.count}×` }, `${e.count}×`) : null, e.at || !e.hash ? "" : `#${String(e.hash).slice(0, 6)}`),
+            row: withSubline(row(e.at || e.hash, e.source || "?", e.message || (e.hash ? `hash ${e.hash}` : "?"), e.source === "Server" ? "bad" : "sky",
+              Number.isFinite(e.count) ? h("span", { class: "pill mono", title: `${e.count}×` }, `${e.count}×`) : null, e.at || !e.hash ? "" : `#${String(e.hash).slice(0, 6)}`), e),
           })))
           // A key that cannot read the errors says so above: "no new error" would contradict it
           : prod.state === "problem" ? [] : [emptyState(t(prod.state === "off" ? "errorsOffText" : "errorsNone"))]));

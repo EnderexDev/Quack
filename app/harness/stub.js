@@ -7,6 +7,7 @@
 // &paused=1, &aiChoose=1 (the two banners over a game), &refused=1 (a Studio turned away),
 // &noGames=1, &approval=1 (a write waiting for the user), &choice=folder|setup (a connection
 // waiting for a choice), &unfocused=1 (the window shown without the focus: body.idle),
+// &errors=examples (Anime Astral Copy's production errors: one of each shape, fixtures.js),
 // &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate").
 (() => {
   const params = new URLSearchParams(location.search);
@@ -17,6 +18,7 @@
   const state = F.state;
   const now = Date.now();
   if (params.get("paused")) state.paused = true;
+  if (params.get("errors") === "examples") F.productionErrors = F.productionErrorsExamples;
   if (params.get("aiChoose")) state.ai = { state: "choose" };
   if (params.get("refused")) state.refused = [{ placeId: "77001234567890", placeName: "Obby Rush", at: now - 60_000 }];
   if (params.get("noGames")) {

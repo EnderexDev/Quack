@@ -18,7 +18,7 @@ import { BADGE_COST } from "../cloud/economy.js";
 import { lintTranslations, LOC_TABLE_MAX } from "../cloud/localization.js";
 import { ANALYTICS_KINDS, defaultAnalyticsBody } from "../cloud/analytics.js";
 import { RobloxHttpError } from "../cloud/http.js";
-import { isRetryStatus, medianWindow, QUERY_MAX, rateWindows, relevantSessions, spanText, sampleSessions, SESSION_SAMPLE_MAX, summarizeByVersion, TOTAL_CAP, versionColumn, WINDOW_DAYS_MAX, windowStart, windowStartHours, type LogLine, type PlaySession, type VersionColumn, type VersionSummary } from "../cloud/observability.js";
+import { counted, fmtCount, isRetryStatus, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, QUERY_MAX, unionSessions, rateWindows, relevantSessions, searchSessionLogs, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, spanText, SESSION_SAMPLE_MAX, summarizeByVersion, TOTAL_CAP, versionColumn, WINDOW_DAYS_MAX, windowStart, windowStartHours, type LogLine, type PlaySession, type SpanKnown, type SpanStart, type VersionColumn, type VersionSummary } from "../cloud/observability.js";
 import { projectRoot, runAnalyze } from "../analyze/command.js";
 import { projectFileOf, sourcemapFromProject } from "../analyze/project.js";
 import type { GameTree, SourcemapNode } from "../analyze/tree.js";
@@ -936,7 +936,9 @@ Open Cloud (run by the hub with its key; a create, change or delete asks you in 
                             script file and line; --server adds its game server's log in the
                             session's time
   session-logs [place] --search <text> [the play-sessions filters]   Looks for the text in the logs
-                            of up to ${SESSION_SAMPLE_MAX} matching sessions: in how many, on which device and version
+                            of up to ${SESSION_SAMPLE_MAX} matching sessions, crashed ones first, then ended ones
+                            (the same search as the new-error alert's example): in how many, on
+                            which device and version
 The live game (Open Cloud, run by the hub with its key; every change asks the user in Quack's app
 and runs only after their Accept. [place] is the last argument and names the experience
 through its place; --universe <id> names it instead. Left out: the place whose folder you run in,
@@ -2880,10 +2882,13 @@ async function cloudCall(ctx: ControlContext, op: string, args: Record<string, u
   }
   if (typeof answer?.error === "string") {
     // The status, retry-after and limit headers the hub passed on, when Roblox's answer was an HTTP error
+  // (or the network failure, when there was no answer)
     const detail = {
       ...(typeof answer.status === "number" ? { status: answer.status } : {}),
       ...(typeof answer.retryAfter === "number" ? { retryAfter: answer.retryAfter } : {}),
       ...(answer.limits && typeof answer.limits === "object" ? { limits: answer.limits as Record<string, string> } : {}),
+      // Roblox did not answer at all (the hub's fetch threw): a read-only search counts it as not read
+      ...(answer.network === "failed" || answer.network === "timeout" ? { network: answer.network as "failed" | "timeout" } : {}),
     };
     const error = Object.keys(detail).length ? new RobloxHttpError(answer.error, detail) : new RobloxError(answer.error);
     error.pending = answer.pending === true;
@@ -3258,12 +3263,17 @@ async function sourcemapCommand(ctx: ControlContext, options: Options, folder: s
  * message or the stack, mapped as the probe maps a play's errors)
  */
 async function errorsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
-  const universeId = (await universeTarget(ctx, options, query, true)).universeId;
+  const { universeId, fromPlace } = await universeTarget(ctx, options, query, true);
   const days = options.days === undefined ? 3 : wholeOption(options.days, "days")!;
   const limit = options.limit === undefined ? 20 : positiveInt(options.limit, "limit")!;
   const r = await cloudCall(ctx, "errors.list", { universeId, days, limit });
   const { folder, tree } = await productionTree(ctx, options, query, universeId);
-  const errors = (r.errors ?? []).map((e: any) => ({ ...e, at: productionErrorAt(tree, folder, e) }));
+  const alerted = await alertedErrors(ctx, fromPlace);
+  const errors = (r.errors ?? []).map((e: any) => {
+    const a = alerted.get(e.hash);
+    const alert = a ? { ...(typeof a.firstSeenPlaceVersion === "number" ? { firstSeenPlaceVersion: a.firstSeenPlaceVersion } : {}), ...(a.example ? { example: a.example } : {}), ...(a.exampleSearch ? { exampleSearch: a.exampleSearch } : {}) } : undefined;
+    return { ...e, at: productionErrorAt(tree, folder, e), ...(alert ? { alert } : {}) };
+  });
   if (options.json) {
     ctx.out(JSON.stringify({ ...r, errors }, null, 2));
     return EXIT.ok;
@@ -3272,8 +3282,44 @@ async function errorsCommand(ctx: ControlContext, options: Options, query: strin
   for (const e of errors) {
     const message = (e.message ?? "(no log kept for it in these days)").replace(/^.+?:\d+: /, "").split("\n")[0];
     ctx.out(`${String(e.count).padStart(7)}  ${(e.source ?? "?").toLowerCase().padEnd(6)}  ${e.at ?? "(no script)"}  ${message}`);
+    const a = alerted.get(e.hash);
+    if (a) ctx.out(`${" ".repeat(17)}${alertedErrorLine(a, ctx.info.command)}`);
   }
   return EXIT.ok;
+}
+
+/**
+ * The new errors the hub's alert holds for a place (not dismissed in the app), by hash: the
+ * version each first appeared in and its example session. None for a place the hub does not
+ * register, a hub older than the alert, or any failure: the list is the same without them
+ */
+async function alertedErrors(ctx: ControlContext, placeId: string | undefined): Promise<Map<string, any>> {
+  if (!placeId) return new Map();
+  try {
+    const view = await ctx.client.get("/api/production-errors", { placeId });
+    return new Map((Array.isArray(view?.fresh) ? view.fresh : []).filter((e: any) => typeof e?.hash === "string").map((e: any) => [e.hash, e]));
+  } catch {
+    return new Map();
+  }
+}
+
+/** The line under a new error the alert holds: since which version, and its example session or where the search for one stands */
+export function alertedErrorLine(e: any, command: string): string {
+  const since = typeof e?.firstSeenPlaceVersion === "number" ? `new, since v${e.firstSeenPlaceVersion}` : "new";
+  const x = e?.example;
+  if (x && typeof x.sessionId === "string" && x.sessionId) {
+    const device = [x.platform, x.os].filter((v) => typeof v === "string" && v && v !== "Unknown").join("/") || "device ?";
+    const ended = typeof x.exitReason === "string" && x.exitReason ? x.exitReason.toLowerCase() : "end ?";
+    // With its place: session-logs run from another folder would look in another experience
+    const place = typeof x.placeId === "string" && /^\d+$/.test(x.placeId) ? ` ${x.placeId}` : "";
+    return `${since}; example session ${x.sessionId} (${device}, v${typeof x.placeVersion === "number" ? x.placeVersion : "?"}, ${ended}): ${command} session-logs ${x.sessionId}${place} reads its log`;
+  }
+  const s = e?.exampleSearch;
+  const read = typeof s?.sessionsRead === "number" ? s.sessionsRead : 0;
+  if (!s || s.done === "server") return since;
+  if (s.done === "gaveUp") return `${since}; no session with it in its log (${counted(read, "session")} read, search given up)`;
+  if (s.done === "noText") return `${since}; nothing in its message to look for in the session logs`;
+  return `${since}; looking for an example session (${read} read so far)`;
 }
 
 /**
@@ -3410,11 +3456,22 @@ async function versionsOfPlace(ctx: ControlContext, options: Options, fromPlace:
 const placeNameOf = (placeId: number, known: string | undefined, sessions: PlaySession[]) =>
   known ?? (sessions.find((s) => Number(s.placeId) === placeId && s.placeName)?.placeName || undefined);
 
-const fmtTotal = (n: number) => (n >= TOTAL_CAP ? `${TOTAL_CAP.toLocaleString("en-US")}+` : n.toLocaleString("en-US"));
+/**
+ * The name this hub registers the place under, when Roblox sent none (live 08/12/26: sessions came
+ * with no placeName): a read of the hub's state, no request to Roblox. A place it does not register keeps its id
+ */
+async function registeredPlaceName(ctx: ControlContext, placeId: number): Promise<string | undefined> {
+  const state = await ctx.client.get("/api/state").catch(() => undefined);
+  const places: Place[] = Array.isArray(state?.places) ? state.places : [];
+  return places.find((p) => String(p.placeId) === String(placeId))?.name || undefined;
+}
+
+const fmtTotal = (n: number) => (n >= TOTAL_CAP ? `${fmtCount(TOTAL_CAP)}+` : fmtCount(n));
 const fmtPct = (r: number | null) => (r === null ? "-" : `${(r * 100).toFixed(1)}%`);
 /** A window's start: the day, or the day and time (UTC) when the window is in hours or was narrowed */
 const fmtSince = (iso: unknown, withTime: boolean) => (withTime ? `${String(iso).slice(0, 16).replace("T", " ")} UTC` : String(iso).slice(0, 10));
-const fmtNum = (n: number | null | undefined, digits = 0) => (n === null || n === undefined ? "-" : n.toFixed(digits));
+/** A measured number (fps, MB) in the same format as the counts: 2,233, never 2233 */
+const fmtNum = (n: number | null | undefined, digits = 0) => (n === null || n === undefined ? "-" : n.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
 function fmtDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "-";
   const s = Math.round(ms / 1000);
@@ -3428,7 +3485,7 @@ function sessionLine(s: PlaySession): string {
   const device = [s.platform, s.os].filter(Boolean).join("/") || "?";
   const memory = typeof s.clientUsedMemoryMegabytes === "number"
     // clientUsedMemoryPercentage is a fraction, 0 to 1 (measured live 08/12/26: 1726 MB of 8125 MB is 0.2124)
-    ? `mem ${s.clientUsedMemoryMegabytes} MB${typeof s.clientUsedMemoryPercentage === "number" ? ` (${Math.round(s.clientUsedMemoryPercentage * 100)}% of ${s.clientDeviceRamMegabytes ?? "?"} MB)` : ""}`
+    ? `mem ${fmtNum(s.clientUsedMemoryMegabytes)} MB${typeof s.clientUsedMemoryPercentage === "number" ? ` (${Math.round(s.clientUsedMemoryPercentage * 100)}% of ${typeof s.clientDeviceRamMegabytes === "number" ? fmtNum(s.clientDeviceRamMegabytes) : "?"} MB)` : ""}`
     : "mem -";
   const extra = [
     s.customEventNames?.length ? `events ${s.customEventNames.slice(0, 5).join(",")}` : "",
@@ -3477,34 +3534,118 @@ async function sessionsCommand(ctx: ControlContext, options: Options, query: str
     const fromMs = Date.parse(String(filters.startTime));
     const medians = { ...medianWindow(fromMs, now), exitReasons: ["Crashed", "Ended"] };
     const endMs = Date.parse(medians.endTime);
-    const count = async (version: number, exit: "Crashed" | "Ended", startMs: number) =>
-      (await ask({ ...base(version), startTime: new Date(startMs).toISOString(), endTime: medians.endTime, exitReasons: [exit] })).totalCount as number;
-    // Every session of each version in the window (to now), and its crashed and ended counts in the rate window
+    const countAnswer = async (version: number, exit: "Crashed" | "Ended", startMs: number) =>
+      ask({ ...base(version), startTime: new Date(startMs).toISOString(), endTime: medians.endTime, exitReasons: [exit] });
+    const count = async (version: number, exit: "Crashed" | "Ended", startMs: number) => (await countAnswer(version, exit, startMs)).totalCount as number;
+    const startOf = (x: PlaySession) => Date.parse(x.startedTime);
+    // Every session of each version in the window (to now), and its crashed and ended counts in the
+    // rate window. What those answers sent is kept: the span search starts from it, for free
     const totals: number[] = [];
+    const totalSessions: PlaySession[][] = [];
     const first: { crashed: number; ended: number }[] = [];
+    const known: (SpanKnown | null)[] = [];
+    const sent = (r: any): PlaySession[] => (Array.isArray(r?.playSessions) ? r.playSessions : []);
     for (const version of versions) {
-      totals.push((await ask(base(version))).totalCount);
-      first.push({ crashed: await count(version, "Crashed", fromMs), ended: await count(version, "Ended", fromMs) });
+      const all = await ask(base(version));
+      totals.push(all.totalCount);
+      totalSessions.push(sent(all));
+      const crashed = await countAnswer(version, "Crashed", fromMs);
+      const ended = await countAnswer(version, "Ended", fromMs);
+      first.push({ crashed: crashed.totalCount, ended: ended.totalCount });
+      // No finished session in the medians' window: no span, no slices to ask
+      known.push(crashed.totalCount + ended.totalCount > 0
+        ? { sessions: [...sent(crashed), ...sent(ended)], complete: crashed.totalCount <= sent(crashed).length && ended.totalCount <= sent(ended).length }
+        : null);
     }
     // A count at Roblox's 10,000 cap: that version's window narrows until its crashed and ended are exact
     const rate = await rateWindows(fromMs, endMs, first, (v, exit, startMs) => count(versions[v], exit, startMs));
-    const columns: (VersionColumn & { medianSample: { sessions: number; oldestStartedTime: string | null; newestStartedTime: string | null } })[] = [];
+    // A version with no finished session in the window: newer than the window's end (no session
+    // started before it), or with sessions there that all still run. The totals' answer tells when
+    // it held every session; else one count of any exit to the end, from the span search's budget
+    let spanBudget = SPAN_MAX_REQUESTS;
+    const newer: ({ firstStartedFrom: string; firstStartedTo: string } | null)[] = [];
+    const startedBefore: (boolean | null)[] = [];
     for (const [i, version] of versions.entries()) {
-      const sample: PlaySession[] = (await ask({ ...base(version), ...medians })).playSessions ?? [];
+      newer.push(null);
+      startedBefore.push(null);
+      if (known[i] || !totals[i]) continue;
+      const answered = totalSessions[i].filter((x) => Number.isFinite(startOf(x)));
+      const all = totals[i] <= answered.length;
+      let before: boolean;
+      if (all) before = answered.some((x) => startOf(x) < endMs);
+      else {
+        spanBudget--;
+        before = (await ask({ ...base(version), startTime: new Date(fromMs).toISOString(), endTime: medians.endTime })).totalCount > 0;
+      }
+      startedBefore[i] = before;
+      if (before) continue;
+      // Its first session started from the window's end to the oldest the totals sent (exact when they sent all)
+      const oldest = answered.length ? Math.min(...answered.map(startOf)) : now;
+      newer[i] = { firstStartedFrom: new Date(all ? oldest : endMs).toISOString(), firstStartedTo: new Date(oldest).toISOString() };
+    }
+    // Each version's span: from its first finished session in the window to the window's end
+    const spans = await spanStarts(fromMs, endMs, known, async (v, untilMs) => {
+      const r = await ask({ ...base(versions[v]), startTime: new Date(fromMs).toISOString(), endTime: new Date(untilMs).toISOString(), exitReasons: medians.exitReasons });
+      return { count: Number(r.totalCount ?? 0), sessions: sent(r) };
+    }, spanBudget);
+    const spanRequests = SPAN_MAX_REQUESTS - spanBudget + spans.requests;
+    type FailedSlice = { slice: number; startTime: string; endTime: string; status: number };
+    type Span = { startTime: string; endTime: string; how: SpanStart["how"]; requests: number; uncertainMs?: number };
+    type MedianSample = { span: Span | null; medianSlices: { startTime: string; endTime: string }[]; sessions: number; slices: number; slicesAnswered: number; slicesWithSessions: number; fullSlices: number; failedSlices: FailedSlice[]; oldestStartedTime: string | null; newestStartedTime: string | null };
+    const columns: (VersionColumn & { medianSample: MedianSample; newer?: { firstStartedFrom: string; firstStartedTo: string } })[] = [];
+    const ago = (at: string) => spanText(now - Date.parse(at));
+    for (const [i, version] of versions.entries()) {
+      const lists: PlaySession[][] = [];
+      const failedSlices: FailedSlice[] = [];
+      let fullSlices = 0;
+      // The version's span in MEDIAN_SLICES equal slices by start time: one query answers only the
+      // 500 that started last before its end, so each slice is asked and the medians use the union
+      const start = spans.starts[i];
+      const slices = start ? medianSlices(start.startMs, endMs) : [];
+      const span: Span | null = start ? { startTime: new Date(start.startMs).toISOString(), endTime: medians.endTime, how: start.how, requests: start.requests, ...(start.uncertainMs !== undefined ? { uncertainMs: start.uncertainMs } : {}) } : null;
+      for (const [n, slice] of slices.entries()) {
+        try {
+          const got: PlaySession[] = (await ask({ ...base(version), ...slice, exitReasons: medians.exitReasons })).playSessions ?? [];
+          if (got.length >= QUERY_MAX) fullSlices++;
+          lists.push(got);
+        } catch (error) {
+          // A slice still answering 502, 503 or 504 after the hub's retry: two requests Roblox
+          // counted, said in the answer; the medians cover the other slices
+          const status = error instanceof RobloxHttpError ? error.status : undefined;
+          if (!isRetryStatus(status)) throw error;
+          requests++;
+          retried++;
+          failedSlices.push({ slice: n + 1, ...slice, status: status! });
+        }
+      }
+      const sample = unionSessions(lists);
       placeName = placeNameOf(placeId, placeName, sample);
       // When the sample's sessions started: a live check that endTime filters on the start time
       const starts = sample.map((s) => s.startedTime).filter((t) => Number.isFinite(Date.parse(t))).sort((x, y) => Date.parse(x) - Date.parse(y));
       const w = rate.windows[i];
+      const settle = spanText(now - endMs);
+      const n = newer[i];
+      // Why a version has no exact rate when nothing of it ended in its window: none started, it is
+      // newer than the window's end (the settle time), or all its sessions there still run
+      const noneEnded = !totals[i]
+        ? `no session of this version started since ${since(filters.startTime)}`
+        : n
+          ? `the version is newer than the windows' end (${since(medians.endTime, true)}, ${settle} back): its first session started ${n.firstStartedFrom === n.firstStartedTo ? `${ago(n.firstStartedTo)} ago` : `${ago(n.firstStartedTo)} to ${ago(n.firstStartedFrom)} ago`}, and its numbers come once it has sessions that started more than ${settle} ago`
+          : startedBefore[i]
+            ? `none of its sessions that started before ${since(medians.endTime, true)} has ended yet`
+            : undefined;
       columns.push({
-        ...versionColumn({ version, total: totals[i], crashed: w.crashed, ended: w.ended, sample }, w.note),
-        medianSample: { sessions: sample.length, oldestStartedTime: starts[0] ?? null, newestStartedTime: starts.at(-1) ?? null },
+        ...versionColumn({ version, total: totals[i], crashed: w.crashed, ended: w.ended, sample }, w.note, noneEnded),
+        ...(n ? { newer: n } : {}),
+        medianSample: { span, medianSlices: slices, sessions: sample.length, slices: slices.length, slicesAnswered: lists.length, slicesWithSessions: lists.filter((l) => l.length).length, fullSlices, failedSlices, oldestStartedTime: starts[0] ?? null, newestStartedTime: starts.at(-1) ?? null },
       });
     }
+    placeName ??= await registeredPlaceName(ctx, placeId);
     const windows = rate.windows.map((w, i) => ({ version: versions[i], startTime: new Date(w.startMs).toISOString(), endTime: medians.endTime, narrowed: w.narrowed, ...(w.note ? { note: w.note } : {}) }));
     if (options.json) {
       ctx.out(JSON.stringify({
         universeId, universeFrom: target.via, placeId, placeName, since: filters.startTime, filters,
-        rateWindows: windows, extraRequests: rate.extraRequests, requests, ...(retried ? { retried } : {}),
+        rateWindows: windows, extraRequests: rate.extraRequests, spanRequests, requests, ...(retried ? { retried } : {}),
         medianWindow: medians, columns, ...(limits ? { limits } : {}),
       }, null, 2));
       return EXIT.ok;
@@ -3521,33 +3662,45 @@ async function sessionsCommand(ctx: ControlContext, options: Options, query: str
     row("median min fps", fmtNum(a.medianMinFps), fmtNum(b.medianMinFps));
     row("median memory MB", fmtNum(a.medianMemoryMb), fmtNum(b.medianMemoryMb));
     row("median duration", fmtDuration(a.medianDurationMs), fmtDuration(b.medianDurationMs));
-    row("medians over (finished)", String(a.finished), String(b.finished));
+    row("medians over (finished)", fmtCount(a.finished), fmtCount(b.finished));
     ctx.out(`Each crash rate counts the sessions of its version that started in its rate window; both windows end ${since(medians.endTime, true)}, ${spanText(now - endMs)} back, so those sessions had time to end.`);
     const narrowed = windows.filter((w) => w.narrowed).map((w) => `v${w.version}`);
     const kept = windows.filter((w) => !w.narrowed).map((w) => `v${w.version}`);
     if (narrowed.length) {
       const differ = windows[0].startTime !== windows[1].startTime;
-      ctx.out(`${differ ? "The two windows differ: " : ""}${narrowed.join(" and ")} had a count at Roblox's cap of ${TOTAL_CAP.toLocaleString("en-US")}, so ${narrowed.length > 1 ? "their windows were" : "its window was"} narrowed (${rate.extraRequests} more requests)${kept.length ? `; ${kept.join(" and ")} kept the whole window` : ""}.`);
+      ctx.out(`${differ ? "The two windows differ: " : ""}${narrowed.join(" and ")} had a count at Roblox's cap of ${TOTAL_CAP.toLocaleString("en-US")}, so ${narrowed.length > 1 ? "their windows were" : "its window was"} narrowed (${counted(rate.extraRequests, "more request")})${kept.length ? `; ${kept.join(" and ")} kept the whole window` : ""}.`);
     }
     for (const c of columns) if (c.crashRateNote) ctx.out(`v${c.version}: no exact crash rate, ${c.crashRateNote}.`);
-    // Roblox answers the sessions that started last before endTime, not a spread over the window:
-    // each sample says the span it really covers (live 08/12/26: 5 minutes for one version, 54 for the other)
-    ctx.out(`The medians are over each version's most recently started finished sessions (crashed or ended) before ${since(medians.endTime, true)}, at most ${QUERY_MAX} (Roblox answers no more):`);
-    const spans: number[] = [];
+    // Each slice answers at most 500, the most recently started in it: each version says the span
+    // its slices tile, how many sessions and slices its medians come from, and the span its
+    // sessions' starts really cover
+    ctx.out(`The medians are over each version's finished sessions (crashed or ended) that started ${since(medians.startTime, true)} to ${since(medians.endTime, true)}, each version's from the span it was played in there (its first finished session to the end), asked in ${MEDIAN_SLICES} equal slices (Roblox answers at most ${QUERY_MAX} per slice, the most recently started in it):`);
+    const sliceText = (f: { startTime: string; endTime: string }) => `${f.startTime.slice(5, 16).replace("T", " ")} to ${fmtSince(f.endTime, true).slice(5)}`;
+    const settleText = spanText(now - endMs);
     for (const c of columns) {
-      const { sessions: n, oldestStartedTime: oldest, newestStartedTime: newest } = c.medianSample;
-      if (!n || oldest === null || newest === null) ctx.out(`  v${c.version}: no finished session`);
-      else if (n === 1) ctx.out(`  v${c.version}: 1 session, started ${fmtSince(oldest, true)}`);
-      else {
-        const ms = Date.parse(newest) - Date.parse(oldest);
-        spans.push(ms);
-        ctx.out(`  v${c.version}: ${n} sessions started ${String(oldest).slice(0, 16).replace("T", " ")} to ${fmtSince(newest, true)} (${sampleSpan(ms)})`);
+      const { span, sessions: n, slicesWithSessions: held, slices: all, fullSlices, failedSlices, oldestStartedTime: oldest, newestStartedTime: newest } = c.medianSample;
+      if (!span) {
+        ctx.out(c.newer
+          ? `  v${c.version}: no finished session to measure: the version is newer than the medians' end, and its medians come once it has sessions that started more than ${settleText} ago`
+          : `  v${c.version}: no finished session that started in the window, so no span to ask`);
+        continue;
       }
+      const spanMs = endMs - Date.parse(span.startTime);
+      const how = span.how === "window" ? "the whole window"
+        : span.how === "exact" ? "from its first finished session"
+          : span.how === "search" ? `its start found by ${counted(span.requests, "count")}, at most ${Math.round(SPAN_TOLERANCE * 100)}% early`
+            : `its start found to within ${sampleSpan(span.uncertainMs ?? 0)} by ${counted(span.requests, "count")}, the search's most: it may start that much early`;
+      ctx.out(`  v${c.version}: span ${sliceText(span)} (${spanText(spanMs)}, ${how}), in slices of ${sampleSpan(spanMs / all)}`);
+      // The slices that held a session: a version whose span holds gaps comes from fewer
+      const from = `from ${held === all ? "" : `${held} of `}${counted(all, "slice")}`;
+      if (!n || oldest === null || newest === null) ctx.out(`  v${c.version}: no finished session (${from})`);
+      else if (n === 1) ctx.out(`  v${c.version}: 1 session ${from}, started ${fmtSince(oldest, true)}`);
+      else ctx.out(`  v${c.version}: ${counted(n, "session")} ${from}, started ${String(oldest).slice(0, 16).replace("T", " ")} to ${fmtSince(newest, true)} (${sampleSpan(Date.parse(newest) - Date.parse(oldest))})`);
+      for (const f of failedSlices) ctx.out(`  v${c.version}: slice ${f.slice} of ${all} (${sliceText(f)}) not read: Roblox answered HTTP ${f.status} twice (tried again once); the medians cover the other ${counted(all - failedSlices.length, "slice")}.`);
+      if (fullSlices) ctx.out(`  v${c.version}: ${fullSlices === 1 ? "1 slice" : `${fullSlices} slices`} answered ${QUERY_MAX}, Roblox's most: ${fullSlices === 1 ? "it covers" : "they cover"} only the sessions that started last in ${fullSlices === 1 ? "it" : "them"}.`);
+      if (n > 0 && n < MEDIAN_MIN_SESSIONS) ctx.out(`  v${c.version}: only ${counted(n, "finished session")} in all, under ${MEDIAN_MIN_SESSIONS}: its medians can move a lot with a few sessions.`);
     }
-    if (spans.length === 2 && Math.max(...spans) > 3 * Math.min(...spans)) {
-      ctx.out(`The two samples span ${sampleSpan(spans[0])} and ${sampleSpan(spans[1])}: the medians compare slices of different lengths.`);
-    }
-    ctx.out(`${requests} requests to Roblox${retried ? `, and ${retried} more: the hub's retries after an HTTP 502, 503 or 504` : ""}.`);
+    ctx.out(`${counted(requests, "request")} to Roblox${retried ? `, and ${fmtCount(retried)} more: the hub's retries after an HTTP 502, 503 or 504 or a failed connection` : ""}.`);
     return EXIT.ok;
   }
   let retried = 0;
@@ -3563,7 +3716,7 @@ async function sessionsCommand(ctx: ControlContext, options: Options, query: str
   const sessions: PlaySession[] = r.playSessions ?? [];
   let placeNote = ", every place,";
   if (where) {
-    const placeName = placeNameOf(where.placeId, where.placeName, sessions);
+    const placeName = placeNameOf(where.placeId, where.placeName, sessions) ?? await registeredPlaceName(ctx, where.placeId);
     placeNote = ` in place ${placeName ? `${placeName} (${where.placeId})` : where.placeId} version ${where.versions[0]}`;
   }
   const byVersion = summarizeByVersion(sessions);
@@ -3588,7 +3741,7 @@ async function sessionsCommand(ctx: ControlContext, options: Options, query: str
   ctx.out(`By place and version (${sessions.length === 1 ? "over that one session" : `over those ${sessions.length}`}; ${exits ? `medians over the finished ones; no crash rate: the query asks only ${exits.join(" and ").toLowerCase()} sessions` : "crash rate and medians over the finished ones"}):`);
   ctx.out(`  ${"place version".padEnd(width)}${"sessions".padStart(9)}${"finished".padStart(10)}${crashCell("crashed")}${"min fps".padStart(9)}${"memory MB".padStart(11)}${"duration".padStart(10)}`);
   for (const v of byVersion) {
-    ctx.out(`  ${label(v).padEnd(width)}${String(v.sessions).padStart(9)}${String(v.finished).padStart(10)}${crashCell(fmtPct(v.crashRate))}${fmtNum(v.medianMinFps).padStart(9)}${fmtNum(v.medianMemoryMb).padStart(11)}${fmtDuration(v.medianDurationMs).padStart(10)}`);
+    ctx.out(`  ${label(v).padEnd(width)}${fmtCount(v.sessions).padStart(9)}${fmtCount(v.finished).padStart(10)}${crashCell(fmtPct(v.crashRate))}${fmtNum(v.medianMinFps).padStart(9)}${fmtNum(v.medianMemoryMb).padStart(11)}${fmtDuration(v.medianDurationMs).padStart(10)}`);
   }
   ctx.out(`The ${top.length === 1 ? "one" : top.length} worth reading first (crashed, then those with a log, then lowest fps; ${ctx.info.command} session-logs <id> reads one):`);
   for (const s of top) ctx.out(`  ${sessionLine(s)}`);
@@ -3598,7 +3751,7 @@ async function sessionsCommand(ctx: ControlContext, options: Options, query: str
 const SEVERITY_NAMES = ["output", "info", "warning", "error"];
 
 /** The line that says a read passed only on the hub's retry (Roblox's upstream timing out) */
-const retriedLine = (n: number) => `(${n} ${n === 1 ? "request" : "requests"} passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504.)`;
+const retriedLine = (n: number) => `(${counted(n, "request")} passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504 or the connection failed.)`;
 
 /** A log line with the script file and line it points at */
 function logLineText(l: LogLine & { at?: string }): string {
@@ -3648,46 +3801,60 @@ async function sessionLogsCommand(ctx: ControlContext, options: Options, args: s
       filters.placeIds = [where.placeId];
       filters.placeVersions = where.versions;
     }
-    const r = await cloudCall(ctx, "sessions.query", { universeId, query: filters });
-    retried += r.retried ?? 0;
+    // The same search, in the same order, as the new-error alert's example session: crashed
+    // sessions first, then ended ones (--crashed keeps Roblox's order of the crashed ones)
+    const found = await searchSessionLogs((op, args) => cloudCall(ctx, op, args), { universeId, text: search, query: filters, budget: size, ...(severities ? { severities } : {}) });
+    retried += found.retried;
     let placeText = "every place";
     if (where) {
-      const placeName = placeNameOf(where.placeId, where.placeName, r.playSessions ?? []);
+      const placeName = placeNameOf(where.placeId, where.placeName, found.read) ?? await registeredPlaceName(ctx, where.placeId);
       placeText = `place ${placeName ? `${placeName} (${where.placeId})` : where.placeId} version ${where.versions[0]}`;
     }
-    const sample = sampleSessions(r.playSessions ?? [], size);
-    const hits: { session: PlaySession; line: LogLine & { at?: string } }[] = [];
-    let read = 0;
-    let stopped: string | undefined;
-    // A session whose log still answers 502, 503 or 504 after the hub's one retry: not read, and the sample goes on
-    const notRead: { sessionId: string; status: number }[] = [];
-    for (const s of sample) {
-      try {
-        const log = await cloudCall(ctx, "sessions.clientLogs", { universeId, placeId: s.placeId, jobId: s.jobId, sessionId: s.playSessionId, search, limit: 1, ...(severities ? { severities } : {}) });
-        read++;
-        retried += log.retried ?? 0;
-        if (log.lines.length) hits.push({ session: s, line: map(log.lines as LogLine[])[0] });
-      } catch (error) {
-        const status = error instanceof RobloxHttpError ? error.status : undefined;
-        if (isRetryStatus(status)) {
-          notRead.push({ sessionId: s.playSessionId, status: status! });
-          continue;
-        }
-        if (status !== 429 && !/HTTP 429/.test((error as Error).message)) throw error;
-        const after = error instanceof RobloxHttpError && error.retryAfter !== undefined ? ` (Roblox asked to wait ${error.retryAfter} s)` : "";
-        stopped = `Roblox's rate limit stopped the reading after ${read} sessions${after}`;
-        break;
-      }
-    }
+    const hits = found.hits.map((h) => ({ session: h.session, line: map([h.line])[0] }));
+    const read = found.read.length;
+    const { notRead } = found;
+    const tried = read + notRead.length;
+    const stopped = found.stopped ? `Roblox's rate limit stopped the reading after ${counted(read, "session")}${found.stopped.retryAfter !== undefined ? ` (Roblox asked to wait ${found.stopped.retryAfter} s)` : ""}` : undefined;
+    const matching = found.groups.reduce((sum, g) => sum + g.matching, 0);
+    // A floor, not a count: a group's count at Roblox's 10,000 cap, or the ended sessions never
+    // asked (the crashed ones filled the budget, or a 429 stopped the search first)
+    const atCap = found.groups.some((g) => g.matching >= TOTAL_CAP) || (found.groups[0]?.exit === "Crashed" && found.groups.length < 2);
     if (options.json) {
-      ctx.out(JSON.stringify({ universeId, universeFrom: target.via, search, matching: r.totalCount, sampled: sample.length, read, notRead, found: hits.length, ...(stopped ? { stopped } : {}), ...(retried ? { retried } : {}), mapping, hits: hits.map((h) => ({ session: h.session, line: h.line })) }, null, 2));
+      ctx.out(JSON.stringify({ universeId, universeFrom: target.via, search, matching, ...(atCap ? { matchingAtLeast: true } : {}), groups: found.groups, ...(found.unasked ? { unasked: found.unasked } : {}), sampled: tried, read, notRead, found: hits.length, ...(stopped ? { stopped } : {}), ...(retried ? { retried } : {}), mapping, hits: hits.map((h) => ({ session: h.session, line: h.line })) }, null, 2));
       return EXIT.ok;
     }
     ctx.out(`Universe ${universeId} (${target.via}), ${placeText}, sessions with a log started since ${fmtSince(filters.startTime, options.hours !== undefined)}.`);
     mappingLine();
-    ctx.out(`"${search}" is in the log of ${hits.length} of the ${read} sessions read (the ${sample.length} most recently started of ${fmtTotal(r.totalCount)} matching with a log).`);
-    if (notRead.length) ctx.out(`${notRead.length} more not read: Roblox answered HTTP ${[...new Set(notRead.map((n) => n.status))].join(" or ")} twice for each (tried again once): the count covers the ${read} read only.`);
-    if (stopped) ctx.out(`${stopped}: the count covers those only.`);
+    // The groups really asked, and why the ended ones were not when only the crashed ones were
+    const groupText = (g: (typeof found.groups)[number]) => `${fmtCount(g.read)} of ${fmtTotal(g.matching)} ${g.exit === "Crashed" ? "crashed" : "ended"}`;
+    const endedSkipped = found.unasked
+      ? `the ended ones could not be asked (${found.unasked.status === 429 ? "Roblox's rate limit, HTTP 429" : found.unasked.status !== undefined ? `Roblox answered HTTP ${found.unasked.status}` : found.unasked.network === "timeout" ? "Roblox gave no answer in time" : "the connection to Roblox failed"})`
+      : found.stopped
+        ? "the ended ones were not read: Roblox's rate limit stopped the search first"
+        : `the ended ones were not read: the budget of ${counted(size, "log")} went to crashed ones`;
+    const order = found.groups.length === 1 && found.groups[0].exit === null
+      ? `${tried === 1 ? "the one" : `the ${fmtCount(tried)}`} most recently started of ${fmtTotal(found.groups[0].matching)} matching with a log`
+      : found.groups.length === 1
+        ? `the newest crashed sessions first: ${groupText(found.groups[0])} with a log; ${endedSkipped}`
+        : `crashed sessions first, then ended ones, the newest of each first: ${found.groups.map(groupText).join(", ")} with a log`;
+    const inLog = read === 0
+      ? `"${search}": no session's log was read`
+      : read === 1
+        ? `"${search}" is ${hits.length ? "" : "not "}in the log of the one session read`
+        : `"${search}" is in the log of ${fmtCount(hits.length)} of the ${counted(read, "session")} read`;
+    ctx.out(`${inLog} (${order}).`);
+    if (notRead.length) {
+      // Why each was not read: an HTTP status twice, or no answer at all
+      const statuses = [...new Set(notRead.filter((n) => n.status !== undefined).map((n) => n.status))];
+      const why = [
+        ...(statuses.length ? [`Roblox answered HTTP ${statuses.join(" or ")} twice (tried again once)`] : []),
+        ...(notRead.some((n) => n.network === "failed") ? ["the connection to Roblox failed twice (tried again once)"] : []),
+        ...(notRead.some((n) => n.network === "timeout") ? ["Roblox gave no answer in time"] : []),
+      ];
+      ctx.out(`${fmtCount(notRead.length)} more not read: ${why.join("; or ")}: the count covers the ${fmtCount(read)} read only.`);
+    }
+    // A 429 on the ended sessions' query is said in the order above
+    if (stopped && !found.unasked) ctx.out(`${stopped}: the count covers those only.`);
     if (retried) ctx.out(retriedLine(retried));
     for (const h of hits) ctx.out(`  ${sessionLine(h.session)}\n      ${logLineText(h.line)}`);
     return EXIT.ok;
@@ -3726,11 +3893,11 @@ async function sessionLogsCommand(ctx: ControlContext, options: Options, args: s
   ctx.out(`Session ${sessionLine(session)}`);
   if (retried) ctx.out(retriedLine(retried));
   const which = severities === "all" ? "every line" : Array.isArray(severities) ? severities.join(" and ") : "warnings and errors";
-  ctx.out(`Client log (${which}${search ? `, with "${search}"` : ""}, newest first): ${clientLines.length} lines${client.nextPageToken ? " (more not read)" : ""}`);
+  ctx.out(`Client log (${which}${search ? `, with "${search}"` : ""}, newest first): ${counted(clientLines.length, "line")}${client.nextPageToken ? " (more not read)" : ""}`);
   if (!clientLines.length && session.hasSessionLog === false) ctx.out("  Roblox kept no log for this session.");
   for (const l of clientLines) ctx.out(`  ${logLineText(l)}`);
   if (server) {
-    ctx.out(`Server log of job ${session.jobId} in the session's time: ${server.lines.length} lines`);
+    ctx.out(`Server log of job ${session.jobId} in the session's time: ${counted(server.lines.length, "line")}`);
     if (server.note) ctx.out(`  (${server.note})`);
     for (const l of server.lines) ctx.out(`  ${logLineText(l)}`);
   }

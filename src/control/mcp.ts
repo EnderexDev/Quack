@@ -4,7 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { BUNDLED_VERSION } from "../bundled.js";
 import { newErrorsText, recordSummary, runControl, type ControlContext } from "./commands.js";
 import { instructions } from "./rule.js";
-import { SESSION_SAMPLE_MAX } from "../cloud/observability.js";
+import { MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, QUERY_MAX, SESSION_SAMPLE_MAX } from "../cloud/observability.js";
 import { BALANCE_SUBJECT } from "../util/luauNumbers.js";
 
 /**
@@ -218,7 +218,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "production_errors",
-    description: "The live game's errors, most frequent first (Roblox's Error Reporting, read-only, run by Quack's hub with its key, which needs universe.analytics:read): each one's count over the last days, client or server, its message and stack, and the script file and line it points at in the place's synced folder. Start a production bug hunt here.",
+    description: "The live game's errors, most frequent first (Roblox's Error Reporting, read-only, run by Quack's hub with its key, which needs universe.analytics:read): each one's count over the last days, client or server, its message and stack, and the script file and line it points at in the place's synced folder. An error Quack's new-error alert holds for the place (not dismissed in the app) gets a line more: the version it first appeared in and, for a client error, an example play session whose log holds it (device, version, how it ended, its id for production_session_logs), or how many sessions were read looking for one. Start a production bug hunt here.",
     inputSchema: {
       type: "object",
       properties: {
@@ -232,7 +232,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "production_sessions",
-    description: "The live game's play sessions (Roblox Observability, read-only, run by Quack's hub with its key): how many match the filters, a summary per place version (sessions, % crashed, median min fps, memory and duration) and the sessions worth reading first (crashed, then those with a log, then lowest fps), one line each with device, version and id. With compare: two versions of one place side by side (crash rate from Roblox's exact counts, each version in its own window ending where the medians end, a version with a count at the 10,000 cap narrowing its own window down to an hour; fps, memory and duration medians over finished sessions; the requests it made): the proof a fix worked in production. Each version's medians come from its 500 most recently started finished sessions before that end (Roblox answers no more), so the answer gives the span each sample really covers and says when one is over 3 times the other. Up to 31 days back. With no place and no universe: the place of the folder the AI runs in, even one this hub does not register (its sourcemap.json). The first line names the universe asked and where it came from. An answer Roblox gave only on a retry (HTTP 502, 503 or 504) says so.",
+    description: `The live game's play sessions (Roblox Observability, read-only, run by Quack's hub with its key): how many match the filters, a summary per place version (sessions, % crashed, median min fps, memory and duration) and the sessions worth reading first (crashed, then those with a log, then lowest fps), one line each with device, version and id. With compare: two versions of one place side by side (crash rate from Roblox's exact counts, each version in its own window ending where the medians end, a version with a count at the 10,000 cap narrowing its own window down to an hour; fps, memory and duration medians over finished sessions; the requests it made): the proof a fix worked in production. Each version's medians come from its finished sessions over the span it was really played in inside the window (from its first finished session there to the end, found from counts), asked in ${MEDIAN_SLICES} equal slices by start time (Roblox answers at most ${QUERY_MAX} per slice), and the answer says per version that span, how many sessions and slices they come from, the span their starts cover, a slice that failed and a version with under ${MEDIAN_MIN_SESSIONS} finished sessions; a version newer than the windows' end (3 hours back) says so, with when its first session started. Up to 31 days back. With no place and no universe: the place of the folder the AI runs in, even one this hub does not register (its sourcemap.json). The first line names the universe asked and where it came from. An answer Roblox gave only on a retry (HTTP 502, 503 or 504, or a failed connection) says so.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -246,7 +246,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "production_session_logs",
-    description: `One live play session's client log (warnings and errors by default), each line with the script file and line it points at in the place's synced folder; server: true adds its game server's log in the session's time. Find the session id with production_sessions. With search and no sessionId: looks for the text in the logs of up to ${SESSION_SAMPLE_MAX} sessions matching the filters (one request each) and says in how many it appeared, with device and version. An answer Roblox gave only on a retry (HTTP 502, 503 or 504) says so.`,
+    description: `One live play session's client log (warnings and errors by default), each line with the script file and line it points at in the place's synced folder; server: true adds its game server's log in the session's time. Find the session id with production_sessions. With search and no sessionId: looks for the text in the logs of up to ${SESSION_SAMPLE_MAX} sessions matching the filters (one request each), crashed sessions first and then normally ended ones, the newest of each first (crashed: true reads only crashed ones), and says in how many it appeared, with device and version; a log that still fails after one retry (HTTP 502, 503 or 504, or no answer) is counted as not read and the search goes on. An answer Roblox gave only on a retry (HTTP 502, 503 or 504, or a failed connection) says so.`,
     inputSchema: {
       type: "object",
       properties: {

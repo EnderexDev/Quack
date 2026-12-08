@@ -1,5 +1,5 @@
 import { RobloxError, type RobloxEnv } from "../control/roblox.js";
-import { cloudRequest, rateLimitHeaders, RobloxHttpError } from "./http.js";
+import { cloudRequest, networkFailure, rateLimitHeaders, RobloxHttpError } from "./http.js";
 import type { CloudOp } from "./ops.js";
 
 /**
@@ -30,7 +30,7 @@ export const isRetryStatus = (status: number | undefined) => status !== undefine
 export const RETRY_WAIT_MS = 1000;
 const RETRY_WAIT_MAX_MS = 10_000;
 
-/** Sessions whose log one sampled search reads at most: one request each, and the log routes allow 100 a minute */
+/** Sessions whose log one text search reads at most: one request each, and the log routes allow 100 a minute */
 export const SESSION_SAMPLE_MAX = 20;
 
 /** The longest window the session query accepts, and how far back it reaches */
@@ -312,8 +312,10 @@ function logArgs(args: Record<string, any>) {
 
 /**
  * One read, with the rate limit headers Roblox sent. A 502, 503 or 504 (Roblox's upstream timing
- * out) is tried once more after a short wait; a second one, and every other refusal, is the error.
- * `retried` says whether the answer came from that retry
+ * out), or a connection that failed with no answer at all (live 08/12/26: ECONNRESET and "other
+ * side closed", twice in three searches), is tried once more after a short wait; a second one, and
+ * every other refusal, is the error. A request that timed out is not tried again: it already waited
+ * its whole time. Only these read-only routes retry. `retried` says whether the answer came from that retry
  */
 async function read(env: RobloxEnv, url: string, what: string, body?: unknown): Promise<{ json: any; limits?: Record<string, string>; retried: number }> {
   const request = () => cloudRequest(env, {
@@ -328,7 +330,7 @@ async function read(env: RobloxEnv, url: string, what: string, body?: unknown): 
   try {
     answer = await request();
   } catch (error) {
-    if (!(error instanceof RobloxHttpError) || !isRetryStatus(error.status)) throw error;
+    if (!(error instanceof RobloxHttpError) || !(isRetryStatus(error.status) || error.network === "failed")) throw error;
     await env.sleep(Math.min(RETRY_WAIT_MAX_MS, Math.max(RETRY_WAIT_MS, (error.retryAfter ?? 0) * 1000)));
     answer = await request();
     retried = 1;
@@ -505,7 +507,7 @@ export function summarizeByVersion(sessions: PlaySession[]): VersionSummary[] {
     .map((g) => summarize(g.version, g.list));
 }
 
-/** What one side of a comparison measured: three exact counts and the most recent sessions */
+/** What one side of a comparison measured: three exact counts and the finished sessions its medians use */
 export interface VersionCounts {
   version: number;
   total: number;
@@ -527,11 +529,12 @@ export interface VersionColumn extends VersionSummary {
 }
 
 /**
- * One version's column: the crash rate from Roblox's exact counts (the 500 sessions it answers
- * are the newest, so on a live version they lean to running and short sessions), the medians
- * from the finished sessions among those answered. `capNote` says why a count is still at the cap
+ * One version's column: the crash rate from Roblox's exact counts (the 500 sessions one query
+ * answers are the newest, so on a live version they lean to running and short sessions), the
+ * medians from the finished sessions in `sample` (the compare's union of its median slices).
+ * `capNote` says why a count is still at the cap
  */
-export function versionColumn(c: VersionCounts, capNote?: string): VersionColumn {
+export function versionColumn(c: VersionCounts, capNote?: string, noneEndedNote = "no session of this version has ended yet"): VersionColumn {
   const base = summarize(c.version, c.sample);
   const saturated = c.crashed >= TOTAL_CAP || c.ended >= TOTAL_CAP;
   const done = c.crashed + c.ended;
@@ -542,7 +545,7 @@ export function versionColumn(c: VersionCounts, capNote?: string): VersionColumn
     exactCrashed: c.crashed,
     exactEnded: c.ended,
     exactCrashRate: saturated || !done ? null : c.crashed / done,
-    ...(saturated ? { crashRateNote: capNote ?? `a count reached Roblox's cap of ${TOTAL_CAP.toLocaleString("en-US")}: narrow the window (days or hours)` } : !done ? { crashRateNote: "no session of this version has ended yet" } : {}),
+    ...(saturated ? { crashRateNote: capNote ?? `a count reached Roblox's cap of ${TOTAL_CAP.toLocaleString("en-US")}: narrow the window (days or hours)` } : !done ? { crashRateNote: noneEndedNote } : {}),
   };
 }
 
@@ -642,7 +645,7 @@ export async function rateWindows(
       crashed: s.cells[0].n,
       ended: s.cells[1].n,
       ...(s.stop === "floor" ? { note: `a count is still at Roblox's cap of ${cap} in the ${spanText(endMs - s.start)} to ${fmtUtc(endMs)}, and compare narrows no further than an hour` } : {}),
-      ...(s.stop === "requests" ? { note: `a count is still at Roblox's cap of ${cap} in the ${spanText(endMs - s.start)} to ${fmtUtc(endMs)}, where narrowing stopped after ${extra} extra requests: give a shorter window (hours)` } : {}),
+      ...(s.stop === "requests" ? { note: `a count is still at Roblox's cap of ${cap} in the ${spanText(endMs - s.start)} to ${fmtUtc(endMs)}, where narrowing stopped after ${counted(extra, "extra request")}: give a shorter window (hours)` } : {}),
     })),
     extraRequests: extra,
   };
@@ -691,7 +694,300 @@ export function medianWindow(fromMs: number, nowMs: number): { startTime: string
   return { startTime: iso(fromMs), endTime: iso(nowMs - settle) };
 }
 
+/**
+ * The equal slices of each version's span it is asked in (spanStarts: the span that version was
+ * really played in, inside the medians' window). One query answers only the 500 sessions that
+ * started last before its end (live 08/12/26: 5 minutes of v291 against 54 of v289), so the span is
+ * asked slice by slice and the medians come from the union.
+ * Requests of a compare, worst case: 1 (the played places) + 6 counts + 18 for the rate windows
+ * (NARROW_MAX_REQUESTS and one recount per version) + SPAN_MAX_REQUESTS (12) for the spans' starts
+ * + 2 x MEDIAN_SLICES (12) = 49, under the session routes' 50 a minute with one to spare. A normal
+ * compare (nothing capped, both versions played the whole window) makes 21. The hub's retries come on top
+ */
+export const MEDIAN_SLICES = 6;
+
+/**
+ * Counts the span search may ask, both versions together: each finds where a version's first
+ * finished session in the window started, and a version with none asks one count to tell a version
+ * newer than the medians' end from one whose sessions are all still running
+ */
+export const SPAN_MAX_REQUESTS = 12;
+/** A span's start may be this share of the span early, never late: no session of the span is left out */
+export const SPAN_TOLERANCE = 0.04;
+
+/** What one count of the span search answered: Roblox's count and the sessions it sent (the newest 500 before its end) */
+export interface SpanProbe {
+  count: number;
+  sessions: PlaySession[];
+}
+
+/** Where one version's span starts, and how that was found */
+export interface SpanStart {
+  startMs: number;
+  /**
+   * "window": played from the window's start (its first finished session within SPAN_TOLERANCE of
+   * it); "exact": the start of its first finished session, from an answer that held them all;
+   * "search": found by counts, at most SPAN_TOLERANCE of the span early; "budget": the search ran
+   * out of SPAN_MAX_REQUESTS, so the start is early by up to `uncertainMs`
+   */
+  how: "window" | "exact" | "search" | "budget";
+  /** Counts this version's search asked */
+  requests: number;
+  uncertainMs?: number;
+}
+
+/** One version's side of the span search: the finished sessions already answered, and whether they are all of them */
+export interface SpanKnown {
+  /** The finished sessions the compare's first counts answered (those of the window are used) */
+  sessions: PlaySession[];
+  /** Those answers held every finished session of the window (each count at most what it sent) */
+  complete: boolean;
+}
+
+/**
+ * Each version's span inside the medians' window [fromMs, endMs): from the start of its first
+ * finished session there to endMs, so a version played only in the last day of a 7-day window gets
+ * its MEDIAN_SLICES slices over that day (live 08/12/26: v291 got 500 sessions from 1 of 6 slices,
+ * 5 minutes, before this). First what the compare already has, for free: when its counts' answers
+ * held every finished session, the first one's start is exact. Then counts of the finished sessions
+ * that started from fromMs to a time T (0: the version starts after T), the first just after
+ * fromMs, so a version played the whole window costs one; then halving, the versions in turns,
+ * until the start is known to SPAN_TOLERANCE of the span or the budget is spent. A count whose
+ * answer holds all it counted gives the exact start too. The span starts at the last time proven
+ * empty, so it is early at worst and never leaves a session out. `probe(v, T)` asks version v's
+ * finished sessions started from fromMs to T. A side with `null` (no finished session in the
+ * window) is not searched
+ */
+export async function spanStarts(
+  fromMs: number,
+  endMs: number,
+  known: (SpanKnown | null)[],
+  probe: (version: number, untilMs: number) => Promise<SpanProbe>,
+  budget = SPAN_MAX_REQUESTS,
+): Promise<{ starts: (SpanStart | null)[]; requests: number }> {
+  /** The starts of the sessions that started from fromMs to `until` */
+  const startsIn = (list: PlaySession[], until: number) => list.map((x) => Date.parse(x.startedTime)).filter((t) => Number.isFinite(t) && t >= fromMs && t < until);
+  const sides = known.map((k, v) => {
+    if (!k) return null;
+    const starts = startsIn(k.sessions, endMs);
+    const first = starts.length ? Math.min(...starts) : undefined;
+    // lo: no finished session started from fromMs to lo; hi: one started before hi
+    return { v, lo: fromMs, hi: first ?? endMs, exact: k.complete && first !== undefined, requests: 0 };
+  });
+  const settled = (s: NonNullable<(typeof sides)[number]>) => s.exact || s.hi - s.lo <= SPAN_TOLERANCE * (endMs - s.lo);
+  let requests = 0;
+  for (;;) {
+    const round = sides.filter((s): s is NonNullable<typeof s> => !!s && !settled(s));
+    if (!round.length || requests >= budget) break;
+    for (const s of round) {
+      if (requests >= budget) break;
+      // The first count asks just after the window's start: a version played all of it stops there
+      const at = Math.round(s.requests === 0 ? s.lo + SPAN_TOLERANCE * (endMs - s.lo) : (s.lo + s.hi) / 2);
+      const until = Math.min(Math.max(at, s.lo + 1), s.hi);
+      const r = await probe(s.v, until);
+      requests++;
+      s.requests++;
+      if (!(r.count > 0)) {
+        s.lo = until;
+        continue;
+      }
+      const starts = startsIn(r.sessions, until);
+      // Never below lo: no session started before it (a count said 0 there)
+      s.hi = Math.max(s.lo, starts.length ? Math.min(until, ...starts) : until);
+      // Every session it counted was sent: the earliest of them is the first
+      if (starts.length && r.count <= starts.length) {
+        s.lo = s.hi;
+        s.exact = true;
+      }
+    }
+  }
+  return {
+    starts: sides.map((s) => {
+      if (!s) return null;
+      if (s.exact) return { startMs: s.hi, how: s.hi === fromMs ? "window" : "exact", requests: s.requests };
+      const how = !settled(s) ? "budget" : s.lo === fromMs ? "window" : "search";
+      return { startMs: s.lo, how, requests: s.requests, ...(how === "budget" ? { uncertainMs: s.hi - s.lo } : {}) };
+    }),
+    requests,
+  };
+}
+
+/** Under this many finished sessions in all, a version's medians get a plain warning */
+export const MEDIAN_MIN_SESSIONS = 30;
+
+/**
+ * A window cut in `n` equal slices by start time, whole milliseconds, each slice ending where the
+ * next starts and the last one at the window's end
+ */
+export function medianSlices(startMs: number, endMs: number, n = MEDIAN_SLICES): { startTime: string; endTime: string }[] {
+  const count = Math.max(1, Math.trunc(n) || 1);
+  const at = (i: number) => (i === count ? endMs : startMs + Math.round(((endMs - startMs) * i) / count));
+  return Array.from({ length: count }, (_, i) => ({ startTime: iso(at(i)), endTime: iso(at(i + 1)) }));
+}
+
+/** The sessions of several slices as one list, each session once (a slice's edge may hold it twice) */
+export function unionSessions(lists: PlaySession[][]): PlaySession[] {
+  const seen = new Set<string>();
+  const out: PlaySession[] = [];
+  for (const s of lists.flat()) {
+    const id = s.playSessionId;
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    out.push(s);
+  }
+  return out;
+}
+
+/** A count as every play-sessions and session-logs line prints it: 3,000, never 3000 */
+export const fmtCount = (n: number) => n.toLocaleString("en-US");
+
+/** A count and its noun: "1 session", "2 sessions", "3,000 sessions" */
+export const counted = (n: number, one: string, many = `${one}s`) => `${fmtCount(n)} ${n === 1 ? one : many}`;
+
 /** The sessions a sampled search reads: those with a log, a job and a place the log route takes, at most SESSION_SAMPLE_MAX */
 export function sampleSessions(sessions: PlaySession[], max = SESSION_SAMPLE_MAX): PlaySession[] {
   return sessions.filter((s) => s.hasSessionLog !== false && s.jobId && s.placeId && s.placeId !== "-1").slice(0, Math.max(0, Math.min(Math.trunc(max) || 0, SESSION_SAMPLE_MAX)));
+}
+
+// ---------------------------------------------------------------------------------------
+// The text search over session logs: one implementation for session-logs --search and the
+// new-error alert's example session (his call, 08/12/26)
+
+/** Runs one named read op: the CLI's cloudCall through the hub, or the hub's own op */
+export type ObservabilityCall = (op: "sessions.query" | "sessions.clientLogs", args: Record<string, unknown>) => Promise<any>;
+
+/** One group of sessions a search reads: crashed, ended, or the user's own filters (`null`) */
+export interface LogSearchGroup {
+  exit: "Crashed" | "Ended" | null;
+  /** Sessions Roblox counted for the group's query (10,000 means at least that) */
+  matching: number;
+  /** Logs read in the group (a log that failed after its retry is not one) */
+  read: number;
+}
+
+export interface LogSearchResult {
+  /** Each session whose log holds the text, with its newest matching line */
+  hits: { session: PlaySession; line: LogLine }[];
+  /** The sessions whose log was read, in the order read */
+  read: PlaySession[];
+  /**
+   * Sessions whose log was not read: Roblox still answered 502, 503 or 504 after the retry
+   * (`status`), or gave no answer at all (`network`: the connection failed twice, or timed out)
+   */
+  notRead: { sessionId: string; status?: number; network?: "failed" | "timeout" }[];
+  /** Roblox's rate limit stopped the search: what was read is kept */
+  stopped?: { retryAfter?: number };
+  /** The groups in the order read; a group whose query never ran is not here */
+  groups: LogSearchGroup[];
+  /**
+   * A group after the first whose query failed (the ended sessions): what the earlier groups read
+   * is kept, and this says why the group was not asked. `status` 429 also sets `stopped`
+   */
+  unasked?: { exit: LogSearchGroup["exit"]; status?: number; network?: "failed" | "timeout"; message: string };
+  /** Requests made: session queries and log reads (the hub's retries are in `retried`) */
+  requests: number;
+  retried: number;
+}
+
+/**
+ * Looks for `text` in the client logs of sessions with a log matching `query` (the session
+ * filters: a window, a place and version, a device...). Without an exit reason in the query it
+ * reads crashed sessions first, then normally ended ones (one query each, the newest first, the
+ * second only when the budget is not spent), because a game's errors sit in the logs of crashed
+ * sessions far more often (live 08/12/26: "client stalled" in 9 of 20 crashed, 1 of 20 ended).
+ * An exit reason given keeps the one query in Roblox's order, as before.
+ *
+ * `budget` (at most SESSION_SAMPLE_MAX) bounds the logs tried, failed ones included, so the
+ * requests are at most 2 + budget (the hub's retries on a 502, 503 or 504 or a failed connection on
+ * top). Ids in `skip` are not read again. A log that fails after its retry (an HTTP 502, 503 or
+ * 504, or no answer at all) is left unread and the search goes on; a 429 stops it with what was
+ * read; any other error is thrown. The ended sessions' query failing keeps what the crashed ones
+ * gave (`unasked`); the first query failing is the error. `stopAtFirst` stops at the first hit.
+ */
+export async function searchSessionLogs(call: ObservabilityCall, o: {
+  universeId: string | number;
+  text: string;
+  query: Record<string, unknown>;
+  budget?: number;
+  skip?: Iterable<string>;
+  stopAtFirst?: boolean;
+  severities?: unknown;
+}): Promise<LogSearchResult> {
+  const budget = Math.max(0, Math.min(Math.trunc(o.budget ?? SESSION_SAMPLE_MAX) || 0, SESSION_SAMPLE_MAX));
+  const skip = new Set(o.skip ?? []);
+  const given = Array.isArray(o.query.exitReasons) && o.query.exitReasons.length > 0;
+  const exits: (LogSearchGroup["exit"])[] = given ? [null] : ["Crashed", "Ended"];
+  const out: LogSearchResult = { hits: [], read: [], notRead: [], groups: [], requests: 0, retried: 0 };
+  let tried = 0;
+  const is429 = (error: unknown, status: number | undefined) => status === 429 || /HTTP 429/.test((error as Error)?.message ?? "");
+  for (const exit of exits) {
+    if (tried >= budget || out.stopped || (o.stopAtFirst && out.hits.length)) break;
+    let r;
+    out.requests++;
+    try {
+      r = await call("sessions.query", { universeId: o.universeId, query: { ...o.query, hasSessionLog: true, ...(exit ? { exitReasons: [exit] } : {}) } });
+    } catch (error) {
+      // The first group's query failing leaves nothing to keep: the error is the answer
+      if (!out.groups.length || !(error instanceof Error)) throw error;
+      const status = error instanceof RobloxHttpError ? error.status : undefined;
+      const network = networkFailure(error);
+      out.unasked = { exit, ...(status !== undefined ? { status } : {}), ...(network ? { network } : {}), message: error.message };
+      if (is429(error, status)) out.stopped = error instanceof RobloxHttpError && error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {};
+      break;
+    }
+    out.retried += r?.retried ?? 0;
+    const group: LogSearchGroup = { exit, matching: Number(r?.totalCount ?? 0), read: 0 };
+    out.groups.push(group);
+    const sample = sampleSessions((r?.playSessions ?? []).filter((s: PlaySession) => s?.playSessionId && !skip.has(s.playSessionId)), budget - tried);
+    for (const s of sample) {
+      if (o.stopAtFirst && out.hits.length) break;
+      skip.add(s.playSessionId);
+      tried++;
+      out.requests++;
+      try {
+        const log = await call("sessions.clientLogs", { universeId: o.universeId, placeId: s.placeId, jobId: s.jobId, sessionId: s.playSessionId, search: o.text, limit: 1, ...(o.severities !== undefined ? { severities: o.severities } : {}) });
+        out.retried += log?.retried ?? 0;
+        out.read.push(s);
+        group.read++;
+        const lines: LogLine[] = Array.isArray(log?.lines) ? log.lines : [];
+        if (lines.length) out.hits.push({ session: s, line: lines[0] });
+      } catch (error) {
+        const status = error instanceof RobloxHttpError ? error.status : undefined;
+        if (isRetryStatus(status)) {
+          out.notRead.push({ sessionId: s.playSessionId, status: status! });
+          continue;
+        }
+        // No answer at all, after the one retry (a timeout is not tried again): not read, the search goes on
+        const network = networkFailure(error);
+        if (network) {
+          out.notRead.push({ sessionId: s.playSessionId, network });
+          continue;
+        }
+        if (!is429(error, status)) throw error;
+        out.stopped = error instanceof RobloxHttpError && error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {};
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** The longest stretch of an error's message the search uses at most */
+export const SEARCH_TEXT_MAX = 100;
+/** Under this, a stretch matches too much to stand for one error */
+export const SEARCH_TEXT_MIN = 8;
+
+/**
+ * The text an Analytics error message is looked for by in the session logs: its longest stretch
+ * between placeholders (`<Player>`, anything in angle brackets: the log has the player's name
+ * there) and line breaks, trimmed, at most SEARCH_TEXT_MAX characters. The raw text: logFilter
+ * quotes it for the CEL filter. Undefined when no stretch reaches SEARCH_TEXT_MIN
+ */
+export function searchTextOf(message: string | undefined | null): string | undefined {
+  if (typeof message !== "string") return undefined;
+  // eslint-disable-next-line no-control-regex
+  const pieces = message.split(/<[^<>]*>|[\u0000-\u001f\u007f]/).map((p) => p.trim());
+  const longest = pieces.reduce((a, b) => (b.length > a.length ? b : a), "");
+  const text = longest.slice(0, SEARCH_TEXT_MAX).trim();
+  return text.length >= SEARCH_TEXT_MIN ? text : undefined;
 }

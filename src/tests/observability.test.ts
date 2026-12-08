@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
-import { logFilter, median, medianWindow, NARROW_FLOOR_MS, NARROW_MAX_REQUESTS, OBSERVABILITY_OPS, OBSERVABILITY_SCOPE, rateWindows, relevantSessions, RETRY_WAIT_MS, sampleSessions, SESSION_SAMPLE_MAX, SETTLE_MS, summarizeByVersion, TOTAL_CAP, versionColumn, windowStart, windowStartHours, type PlaySession } from "../cloud/observability.js";
-import { httpDetail, RobloxHttpError } from "../cloud/http.js";
+import { counted, fmtCount, logFilter, median, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, unionSessions, NARROW_FLOOR_MS, NARROW_MAX_REQUESTS, OBSERVABILITY_OPS, OBSERVABILITY_SCOPE, rateWindows, relevantSessions, RETRY_WAIT_MS, sampleSessions, SESSION_SAMPLE_MAX, SETTLE_MS, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, summarizeByVersion, TOTAL_CAP, versionColumn, windowStart, windowStartHours, type PlaySession } from "../cloud/observability.js";
+import { httpDetail, networkFailure, RobloxHttpError } from "../cloud/http.js";
 import { keyInfoOps } from "../cloud/keyinfo.js";
 import { cloudOpNames, isWrite } from "../cloud/ops.js";
 
@@ -179,6 +179,30 @@ test("observability: a sampled search reads at most 20 sessions, only those with
   assert.equal(sampleSessions(mixed).length, 1);
 });
 
+test("observability: a connection that fails with no answer is read again once, through the same retry as a 504; a timeout is not; a second failure is the error, marked as no answer", async () => {
+  // Live 08/12/26: "read ECONNRESET" and "other side closed" in the middle of a search
+  let n = 0;
+  const reset = fakeEnv(() => {
+    if (n++ === 0) throw new TypeError("fetch failed", { cause: new Error("read ECONNRESET") });
+    return json({ playSessions: [], totalCount: 3 });
+  });
+  const r: any = await run("sessions.query", reset.ctx, { universeId: "42" });
+  assert.deepEqual([reset.calls.length, r.totalCount, r.retried], [2, 3, 1], "tried once more, the answer says so");
+  const always = fakeEnv(() => {
+    throw new TypeError("fetch failed", { cause: new Error("other side closed") });
+  });
+  const failed = await run("sessions.clientLogs", always.ctx, { universeId: "42", placeId: "555", jobId: "j-1", sessionId: GUID }).then(() => undefined, (e) => e);
+  assert.equal(always.calls.length, 2, "one retry, no more");
+  assert.ok(failed instanceof RobloxHttpError && failed.network === "failed" && failed.status === undefined);
+  assert.match(failed.message, /Roblox did not answer \(other side closed\)/);
+  assert.deepEqual(httpDetail(failed), { network: "failed" }, "what the hub passes on to the CLI");
+  const slow = fakeEnv(() => {
+    throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+  });
+  const timedOut = await run("sessions.query", slow.ctx, { universeId: "42" }).then(() => undefined, (e) => e);
+  assert.deepEqual([slow.calls.length, timedOut.network], [1, "timeout"], "a timeout already waited its whole time: not tried again");
+});
+
 test("observability: a 502, 503 or 504 is read again once; a second one, or a 429, is the error, carrying its status, retry-after and rate limit headers", async () => {
   // Real shapes from the live run (08/12/26): the session routes' limit headers, an upstream timeout
   const limitHeaders = { "x-ratelimit-limit": "50, 1000;w=60, 50;w=60", "x-ratelimit-remaining": "48" };
@@ -282,6 +306,17 @@ test("observability: compare gives each version its own rate window, all ending 
   assert.equal(m.extraRequests, NARROW_MAX_REQUESTS);
   assert.equal(many.asked.length, NARROW_MAX_REQUESTS, "a fixed ceiling of extra requests, both versions together");
   for (const x of m.windows) assert.match(x.note!, /narrowing stopped after 16 extra requests: give a shorter window \(hours\)/);
+  // The most a compare's rate windows spend: both ended counts uncap on the last step the ceiling
+  // allows (16), then each version's crashed count is asked once more in its final window: 18.
+  // With 1 + 6 counts, the span search's SPAN_MAX_REQUESTS and 2 x MEDIAN_SLICES slices, 49
+  // requests: under the session routes' 50 a minute (MEDIAN_SLICES' comment)
+  const late = [{ crashed: 1, ended: 2000 }, { crashed: 1, ended: 2000 }];
+  const last = counter(late);
+  const worst = await rateWindows(END - 31 * 24 * H, END, first(late, 744), last.count);
+  assert.equal(worst.extraRequests, NARROW_MAX_REQUESTS + 2);
+  assert.ok(worst.windows.every((x) => x.note === undefined && x.ended < TOTAL_CAP), "both exact in the end");
+  assert.equal(1 + 6 + worst.extraRequests + SPAN_MAX_REQUESTS + 2 * MEDIAN_SLICES, 49);
+  assert.ok(1 + 6 + worst.extraRequests + SPAN_MAX_REQUESTS + 2 * MEDIAN_SLICES < 50);
 });
 
 test("observability: a window in hours, and the compare's medians over sessions that had time to end", () => {
@@ -294,6 +329,95 @@ test("observability: a window in hours, and the compare's medians over sessions 
   assert.equal(SETTLE_MS, 3 * H);
   // A 2-hour window: its end stops half of it back, never before its start
   assert.deepEqual(medianWindow(NOW - 2 * H, NOW), { startTime: new Date(NOW - 2 * H).toISOString(), endTime: new Date(NOW - H).toISOString() });
+});
+
+test("observability: the medians' window in equal slices that follow each other, their union holds each session once, and a count of one reads as one", () => {
+  const H = 3600_000;
+  assert.equal(MEDIAN_SLICES, 6);
+  // A window whose length does not divide by 6: whole milliseconds, no gap, the last slice ends at the end
+  const start = NOW - 7 * DAY + 60_001;
+  const end = NOW - SETTLE_MS;
+  const slices = medianSlices(start, end);
+  assert.equal(slices.length, 6);
+  assert.equal(slices[0].startTime, new Date(start).toISOString());
+  assert.equal(slices[5].endTime, new Date(end).toISOString());
+  for (let i = 0; i < 5; i++) assert.equal(slices[i].endTime, slices[i + 1].startTime);
+  const lengths = slices.map((s) => Date.parse(s.endTime) - Date.parse(s.startTime));
+  assert.ok(Math.max(...lengths) - Math.min(...lengths) <= 1, String(lengths));
+  assert.deepEqual(medianSlices(NOW - 2 * H, NOW, 2).map((s) => s.endTime), [new Date(NOW - H).toISOString(), new Date(NOW).toISOString()]);
+  const a = session({ playSessionId: GUID });
+  const b = session({ playSessionId: GUID.replace(/c$/, "d") });
+  assert.deepEqual(unionSessions([[a], [a, b], []]), [a, b], "a session on a slice's edge counts once");
+  assert.equal(MEDIAN_MIN_SESSIONS, 30);
+  assert.deepEqual([counted(1, "session"), counted(2, "session"), counted(0, "line"), counted(1, "extra request")], ["1 session", "2 sessions", "0 lines", "1 extra request"]);
+  // One number format in every play-sessions and session-logs line (live 08/12/26: "3000" beside "10,000+")
+  assert.deepEqual([fmtCount(3000), fmtCount(999), counted(3000, "session")], ["3,000", "999", "3,000 sessions"]);
+});
+
+// Live 08/12/26: v291 got 500 sessions from 1 of 6 slices (5 minutes) with the default 7 days,
+// because the slices tiled the whole window and v291 was played only in its last day. Each
+// version's slices now tile the span it was played in, found from counts
+test("observability: span search finds where each version's finished sessions start in the window, early by a few percent at worst, never late, within its request ceiling", async () => {
+  const H = 3600_000;
+  const END = NOW - SETTLE_MS;
+  const FROM = END - 7 * 24 * H + 3 * H;
+  /** A version's finished sessions: one every `everyMs` from `firstMs` to the end */
+  const played = (firstMs: number, everyMs: number) => {
+    const out: PlaySession[] = [];
+    for (let t = firstMs, i = 0; t < END; t += everyMs, i++) out.push(session({ playSessionId: `${String(i).padStart(8, "0")}-0000-4000-8000-000000000000`, startedTime: new Date(t).toISOString(), exitReason: "Ended" }));
+    return out;
+  };
+  /** As Roblox: the count of [FROM, until) and the 500 most recently started of them */
+  const prober = (lists: PlaySession[][]) => {
+    const asked: [number, number][] = [];
+    const probe = async (v: number, until: number) => {
+      asked.push([v, until]);
+      const inside = lists[v].filter((x) => Date.parse(x.startedTime) >= FROM && Date.parse(x.startedTime) < until);
+      return { count: Math.min(TOTAL_CAP, inside.length), sessions: inside.slice(-500).reverse() };
+    };
+    return { asked, probe };
+  };
+  const newest = (list: PlaySession[]) => ({ sessions: list.slice(-500), complete: list.length <= 500 });
+
+  // The live shape: v291 played the last 24 hours, every 10 s (8,640 finished, far over 500 per answer);
+  // the other version the whole window. The whole-window one costs one count
+  const lateFirst = END - 24 * H + 7 * 60_000;
+  const live = [played(FROM + 20 * 60_000, 10_000), played(lateFirst, 10_000)];
+  const a = prober(live);
+  const r = await spanStarts(FROM, END, [newest(live[0]), newest(live[1])], a.probe);
+  assert.ok(r.requests <= SPAN_MAX_REQUESTS, `${r.requests} counts`);
+  assert.deepEqual([r.starts[0]!.startMs, r.starts[0]!.how, r.starts[0]!.requests], [FROM, "window", 1], "played the whole window: one count, the window's start");
+  const late = r.starts[1]!;
+  assert.ok(late.how === "search" || late.how === "exact", late.how);
+  assert.ok(late.startMs <= lateFirst, "never late: no session of the span is left out");
+  assert.ok(lateFirst - late.startMs <= SPAN_TOLERANCE * (END - late.startMs), `early by ${(lateFirst - late.startMs) / 60_000} min, within ${SPAN_TOLERANCE * 100}% of the span`);
+  assert.equal(r.requests, a.asked.length);
+  // Its MEDIAN_SLICES slices all hold sessions (before: 1 of 6)
+  const slices = medianSlices(late.startMs, END);
+  assert.ok(slices.every((sl) => live[1].some((x) => Date.parse(x.startedTime) >= Date.parse(sl.startTime) && Date.parse(x.startedTime) < Date.parse(sl.endTime))), "every slice of the span holds sessions");
+
+  // What the compare already has: an answer that held every finished session gives the exact start, no count
+  const few = played(END - 30 * H, 15 * 60_000);
+  const free = await spanStarts(FROM, END, [{ sessions: few, complete: true }], async () => assert.fail("no count needed"));
+  assert.deepEqual([free.starts[0], free.requests], [{ startMs: Date.parse(few[0].startedTime), how: "exact", requests: 0 }, 0]);
+  // No finished session in the window: not searched
+  assert.deepEqual((await spanStarts(FROM, END, [null], async () => assert.fail("not searched"))).starts, [null]);
+
+  // An answer that never helps (a count above 0 with no session sent, the start at the very end):
+  // the ceiling holds, both versions in turns, and the start is early, said with its uncertainty
+  const asked: number[] = [];
+  const stubborn = await spanStarts(FROM, END, [{ sessions: [], complete: false }, { sessions: [], complete: false }], async (v, until) => {
+    asked.push(v);
+    return { count: until > END - 60_000 ? 1 : 0, sessions: [] };
+  });
+  assert.equal(stubborn.requests, SPAN_MAX_REQUESTS, "never past its ceiling");
+  assert.deepEqual(asked, Array.from({ length: SPAN_MAX_REQUESTS }, (_, i) => i % 2), "the versions in turns");
+  for (const x of stubborn.starts) {
+    assert.equal(x!.how, "budget");
+    assert.ok(x!.startMs < END - 60_000 && x!.uncertainMs! > 0, "early, never late");
+  }
+  // A smaller budget (a count spent on a version with no finished session) is honoured too
+  assert.equal((await spanStarts(FROM, END, [{ sessions: [], complete: false }], async () => ({ count: 1, sessions: [] }), 0)).requests, 0);
 });
 
 test("cloud check: a key without universe:read leaves out production_sessions and production_session_logs", async () => {
@@ -309,4 +433,126 @@ test("cloud check: a key without universe:read leaves out production_sessions an
     if (missing) assert.deepEqual(sessions.missing, ["universe:read"]);
   }
   assert.equal(OBSERVABILITY_SCOPE, "universe:read");
+});
+
+// Observability phase 2 (his call, 08/12/26): one text search for session-logs and the alert's example
+
+/** A fake call: crashed and ended sessions, the ids whose log holds the text, the ids whose log fails */
+function searchFake(o: { crashed: number; ended: number; hits?: number[]; failing?: Record<number, number>; noAnswer?: Record<number, "failed" | "timeout">; endedQuery?: Error }) {
+  const sid = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const of = (i: number, exitReason: string): PlaySession => session({ playSessionId: sid(i), jobId: `job-${i}`, exitReason });
+  const crashed = Array.from({ length: o.crashed }, (_, i) => of(i + 1, "Crashed"));
+  const ended = Array.from({ length: o.ended }, (_, i) => of(i + 101, "Ended"));
+  const calls: { op: string; args: any }[] = [];
+  const call = async (op: string, args: any) => {
+    calls.push({ op, args });
+    if (op === "sessions.query") {
+      if (args.query.exitReasons?.[0] === "Ended" && o.endedQuery) throw o.endedQuery;
+      const list = args.query.exitReasons?.[0] === "Ended" ? ended : crashed;
+      return { playSessions: list, totalCount: list.length };
+    }
+    const n = Number(args.sessionId.slice(-12));
+    if (o.failing?.[n]) throw new RobloxHttpError(`HTTP ${o.failing[n]}`, { status: o.failing[n] });
+    // As the hub's op throws it after its one retry: Roblox gave no answer at all
+    if (o.noAnswer?.[n]) throw new RobloxHttpError(`the client log of session ${sid(n)}: Roblox did not answer (${o.noAnswer[n] === "timeout" ? "no answer in time" : "read ECONNRESET"})`, { network: o.noAnswer[n] });
+    return { lines: o.hits?.includes(n) ? [{ messageTimestampMs: "x", severity: 3, message: `line of ${n}` }] : [] };
+  };
+  return { call, calls, sid, reads: () => calls.filter((c) => c.op === "sessions.clientLogs").map((c) => Number(c.args.sessionId.slice(-12))) };
+}
+
+test("log search: crashed sessions are read before ended ones, the ended query only when the budget is not spent, and an exit reason given keeps one query", async () => {
+  const { searchSessionLogs } = await import("../cloud/observability.js");
+  const f = searchFake({ crashed: 5, ended: 30, hits: [3, 104] });
+  const all = await searchSessionLogs(f.call, { universeId: "42", text: "boom boom", query: { startTime: "t" } });
+  assert.deepEqual(f.calls.filter((c) => c.op === "sessions.query").map((c) => c.args.query), [
+    { startTime: "t", hasSessionLog: true, exitReasons: ["Crashed"] },
+    { startTime: "t", hasSessionLog: true, exitReasons: ["Ended"] },
+  ]);
+  assert.deepEqual(f.reads(), [1, 2, 3, 4, 5, ...Array.from({ length: 15 }, (_, i) => 101 + i)], "the 5 crashed, then 15 ended: 20 in all");
+  assert.deepEqual(all.hits.map((h) => h.session.playSessionId), [f.sid(3), f.sid(104)], "without stopAtFirst the whole budget is read");
+  assert.deepEqual(all.groups, [{ exit: "Crashed", matching: 5, read: 5 }, { exit: "Ended", matching: 30, read: 15 }]);
+  assert.equal(all.requests, 22);
+  assert.equal(f.calls.find((c) => c.op === "sessions.clientLogs")!.args.search, "boom boom");
+  assert.equal(f.calls.find((c) => c.op === "sessions.clientLogs")!.args.limit, 1);
+
+  const full = searchFake({ crashed: 30, ended: 30 });
+  const r = await searchSessionLogs(full.call, { universeId: "42", text: "boom boom", query: {} });
+  assert.equal(full.calls.filter((c) => c.op === "sessions.query").length, 1, "the crashed ones fill the budget: no ended query");
+  assert.deepEqual(r.groups.map((g) => g.exit), ["Crashed"]);
+
+  const given = searchFake({ crashed: 30, ended: 30 });
+  const g = await searchSessionLogs(given.call, { universeId: "42", text: "boom boom", query: { exitReasons: ["Crashed"] }, budget: 4 });
+  assert.deepEqual(given.calls.filter((c) => c.op === "sessions.query").map((c) => c.args.query), [{ exitReasons: ["Crashed"], hasSessionLog: true }]);
+  assert.deepEqual([g.groups, given.reads()], [[{ exit: null, matching: 30, read: 4 }], [1, 2, 3, 4]]);
+});
+
+test("log search: stopAtFirst stops at the first hit; ids already read are skipped; a log that fails after its retry is not read and the search goes on; a 429 stops it; other errors throw", async () => {
+  const { searchSessionLogs } = await import("../cloud/observability.js");
+  const f = searchFake({ crashed: 10, ended: 10, hits: [4, 7] });
+  const first = await searchSessionLogs(f.call, { universeId: "42", text: "boom boom", query: {}, stopAtFirst: true, skip: [f.sid(1), f.sid(2)] });
+  assert.deepEqual(f.reads(), [3, 4], "1 and 2 skipped, stopped at 4");
+  assert.deepEqual([first.hits.length, first.read.map((s) => s.playSessionId), first.requests], [1, [f.sid(3), f.sid(4)], 3]);
+  assert.equal(f.calls.filter((c) => c.op === "sessions.query").length, 1, "found among the crashed: no ended query");
+
+  const flaky = searchFake({ crashed: 3, ended: 2, hits: [102], failing: { 2: 504 } });
+  const r = await searchSessionLogs(flaky.call, { universeId: "42", text: "boom boom", query: {}, stopAtFirst: true });
+  assert.deepEqual(flaky.reads(), [1, 2, 3, 101, 102]);
+  assert.deepEqual(r.notRead, [{ sessionId: flaky.sid(2), status: 504 }]);
+  assert.deepEqual(r.read.map((s) => s.playSessionId), [flaky.sid(1), flaky.sid(3), flaky.sid(101), flaky.sid(102)], "the failed one is not read");
+  assert.equal(r.hits[0].session.playSessionId, flaky.sid(102));
+
+  const limited = searchFake({ crashed: 5, ended: 5, failing: { 3: 429 } });
+  const l = await searchSessionLogs(limited.call, { universeId: "42", text: "boom boom", query: {} });
+  assert.deepEqual([limited.reads(), l.read.length, !!l.stopped], [[1, 2, 3], 2, true]);
+  assert.equal(limited.calls.filter((c) => c.op === "sessions.query").length, 1, "stopped: no ended query");
+
+  const refused = searchFake({ crashed: 5, ended: 5, failing: { 2: 403 } });
+  await assert.rejects(searchSessionLogs(refused.call, { universeId: "42", text: "boom boom", query: {} }), /HTTP 403/);
+  assert.equal((await searchSessionLogs(searchFake({ crashed: 5, ended: 5 }).call, { universeId: "42", text: "boom boom", query: {}, budget: 99 })).read.length, 10, "a budget above 20 is 20, and 10 is all there is");
+});
+
+// Live 08/12/26: ECONNRESET and "other side closed" in the middle of a search threw away every log
+// already read, twice in three runs; and a 429 or a network error on the ended sessions' query
+// failed the whole search
+test("log search: a log with no answer at all after its retry is not read and the search goes on; the ended query failing keeps the crashed results", async () => {
+  const { searchSessionLogs } = await import("../cloud/observability.js");
+  const net = searchFake({ crashed: 4, ended: 3, hits: [3, 102], noAnswer: { 2: "failed", 4: "timeout" } });
+  const r = await searchSessionLogs(net.call, { universeId: "42", text: "boom boom", query: {} });
+  assert.deepEqual(net.reads(), [1, 2, 3, 4, 101, 102, 103], "the search went on past both");
+  assert.deepEqual(r.notRead, [{ sessionId: net.sid(2), network: "failed" }, { sessionId: net.sid(4), network: "timeout" }]);
+  assert.deepEqual([r.read.length, r.hits.map((h) => h.session.playSessionId), r.stopped, r.unasked], [5, [net.sid(3), net.sid(102)], undefined, undefined]);
+  // An older hub sends only the message: read the same
+  const old = new Error("the client log of session x: Roblox did not answer (other side closed)");
+  assert.deepEqual([networkFailure(old), networkFailure(new Error("x: Roblox did not answer (no answer in time)")), networkFailure(new RobloxHttpError("HTTP 504", { status: 504 })), networkFailure(new Error("boom"))], ["failed", "timeout", undefined, undefined]);
+
+  // The ended sessions' query answers 429: what the crashed ones gave is kept, the search stops
+  const limited = searchFake({ crashed: 3, ended: 5, hits: [2], endedQuery: new RobloxHttpError("Roblox's rate limit (HTTP 429): try again in 9 s", { status: 429, retryAfter: 9 }) });
+  const l = await searchSessionLogs(limited.call, { universeId: "42", text: "boom boom", query: {} });
+  assert.deepEqual([limited.reads(), l.hits.length, l.groups.map((g) => g.exit), l.stopped], [[1, 2, 3], 1, ["Crashed"], { retryAfter: 9 }]);
+  assert.deepEqual([l.unasked?.exit, l.unasked?.status, l.requests], ["Ended", 429, 5]);
+  // ... or no answer at all: kept too, and not a stop (no rate limit)
+  const cut = searchFake({ crashed: 2, ended: 5, endedQuery: new RobloxHttpError("the play sessions of universe 42: Roblox did not answer (fetch failed)", { network: "failed" }) });
+  const c = await searchSessionLogs(cut.call, { universeId: "42", text: "boom boom", query: {} });
+  assert.deepEqual([c.read.length, c.stopped, c.unasked?.network, c.unasked?.exit], [2, undefined, "failed", "Ended"]);
+  // The first query failing leaves nothing: the error is the answer
+  const firstFails = searchFake({ crashed: 2, ended: 2 });
+  const failing = async (op: string, args: any) => {
+    if (op === "sessions.query") throw new RobloxHttpError("HTTP 429", { status: 429 });
+    return firstFails.call(op, args);
+  };
+  await assert.rejects(searchSessionLogs(failing, { universeId: "42", text: "boom boom", query: {} }), /HTTP 429/);
+});
+
+test("log search: the text of an Analytics message is its longest stretch between placeholders, at most 100 characters, quoted for the CEL filter", async () => {
+  const { searchTextOf, SEARCH_TEXT_MAX } = await import("../cloud/observability.js");
+  assert.equal(searchTextOf("[RemoteGuard] dropei GachaRoll de <Player>: 26/s acima do limite 25/s"), "[RemoteGuard] dropei GachaRoll de");
+  assert.equal(searchTextOf("not enough memory"), "not enough memory");
+  assert.equal(searchTextOf("The Parent property of RollItem_007 is locked, current parent: NULL, new parent Scroll"), "The Parent property of RollItem_007 is locked, current parent: NULL, new parent Scroll");
+  assert.equal(searchTextOf(`${"x".repeat(150)} <Player>`)!.length, SEARCH_TEXT_MAX);
+  assert.equal(searchTextOf("Script timeout\nStack Begin\nScript 'ServerScriptService.Loop', Line 3"), "Script 'ServerScriptService.Loop', Line 3", "a line break splits too: the log route refuses control characters");
+  assert.equal(searchTextOf("<Player> left <Number>"), undefined, "under 8 characters: nothing to search for");
+  assert.equal(searchTextOf(""), undefined);
+  assert.equal(searchTextOf(undefined), undefined);
+  // The raw text, quoted once by the filter
+  assert.equal(logFilter([2, 3], searchTextOf('attempt to index nil with "Price" \\ here')), 'severity in [2, 3] && search == "attempt to index nil with \\"Price\\" \\\\ here"');
 });

@@ -212,7 +212,9 @@ test("production errors: the first check only learns, a new hash later is told o
   hashes = ["1", "2", "3", "old"];
   view = await watch.check("555");
   assert.deepEqual(view.fresh.map((e) => [e.hash, e.at, e.source]), [["3", "sync/ServerScriptService/Shop.server.luau:7", "Server"]]);
-  assert.equal(asked.filter((a) => a.includes("log-details")).length, 1, "details only for the hashes not seen");
+  assert.equal(asked.filter((a) => a.includes("log-details")).length, 2, "details only for the hashes not seen, and once more with the place id for the new one's version");
+  assert.equal(asked.filter((a) => a.includes("play-sessions") || a.includes("client-sessions")).length, 0, "a server error: no example searched");
+  assert.equal(view.fresh[0].exampleSearch?.done, "server");
   assert.equal(watch.summary("555").newErrors, 1);
   assert.match(watch.summary("555").latestError!.message!, /attempt to index nil \(3\)/);
 
@@ -253,6 +255,236 @@ test("production errors: the first check only learns, a new hash later is told o
   const count = asked.length;
   assert.deepEqual((await keyless.check("555")).fresh, []);
   assert.equal(asked.length, count);
+});
+
+// Observability phase 2 (his call, 08/12/26): the example session of a new client error
+function exampleFake() {
+  const sid = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const sessionOf = (i: number, exitReason: string) => ({
+    playSessionId: sid(i), universeId: "42", placeId: "555", placeName: "Main", placeVersion: 291, jobId: `32b0ecda-1f2e-4c3d-9a8b-${String(i).padStart(12, "0")}`,
+    platform: "Phone", os: "Android", exitReason, startedTime: "2026-12-08T10:00:00Z", durationMilliseconds: 600_000, hasSessionLog: true,
+  });
+  const s = {
+    now: Date.parse("2026-12-08T12:00:00Z"),
+    hashes: ["9000"] as string[],
+    messages: {
+      "1001": { logSource: "Client", message: "[RemoteGuard] dropei GachaRoll de <Player>: 26/s acima do limite 25/s" },
+      "2001": { logSource: "Server", message: "ServerScriptService.Shop:7: attempt to index nil" },
+    } as Record<string, { logSource: string; message: string }>,
+    crashed: Array.from({ length: 30 }, (_, i) => sessionOf(i + 1, "Crashed")),
+    ended: Array.from({ length: 30 }, (_, i) => sessionOf(i + 101, "Ended")),
+    /** Session ids whose log holds the searched text */
+    hits: new Set<string>(),
+    /** Session ids whose log answers 504 every time */
+    failing: new Set<string>(),
+    refuseSessions: false,
+    /** How far the clock moves on each request, as a real Open Cloud request takes time */
+    stepMs: 0,
+    gate: undefined as Promise<void> | undefined,
+    queries: [] as any[],
+    logReads: [] as URL[],
+    details: [] as URL[],
+    sid,
+  };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const fetch = (async (input: string, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    s.now += s.stepMs;
+    if (url.pathname.includes("/universes/v1/places/")) return json({ universeId: 42 });
+    if (url.pathname.includes("/analytics-query-api/")) return json({ done: true, response: { values: s.hashes.map((h) => ({ breakdowns: [{ dimension: "MessageHash", value: h }], dataPoints: [{ value: 5 }] })) } });
+    if (url.pathname.endsWith("/log-details")) {
+      s.details.push(url);
+      const byPlace = url.searchParams.get("placeId") === "555";
+      return json({ values: url.searchParams.getAll("messageHashIds").map((id) => ({ id, firstSeenUtc: new Date(s.now).toISOString(), ...(s.messages[id] ?? { logSource: "Client", message: `attempt to index nil with 'Price' ${id}` }), ...(byPlace ? { firstSeenPlaceVersion: 291 } : {}) })) });
+    }
+    if (url.pathname.endsWith("/play-sessions/query")) {
+      if (s.gate) await s.gate;
+      if (s.refuseSessions) return json({ message: "Forbidden" }, 403);
+      const body = JSON.parse(String(init.body));
+      s.queries.push(body);
+      const list = body.exitReasons?.[0] === "Crashed" ? s.crashed : s.ended;
+      return json({ playSessions: list, totalCount: list.length });
+    }
+    const log = /\/client-sessions\/([^/]+)\/logs$/.exec(url.pathname);
+    if (log) {
+      s.logReads.push(url);
+      if (s.failing.has(log[1])) return new Response("upstream request timeout", { status: 504 });
+      const hit = s.hits.has(log[1]) && /search == "/.test(url.searchParams.get("Filter") ?? "");
+      return json({ clientLogs: hit ? [{ messageTimestampMs: "2026-12-08T10:05:00Z", severity: 3, message: "[RemoteGuard] dropei GachaRoll de Ender: 26/s acima do limite 25/s" }] : [] });
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof globalThis.fetch;
+  return { s, fetch };
+}
+
+test("production errors: a new client error is saved with its version first, then searched in crashed sessions before ended ones, again next hour on other sessions, until the first hit", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
+  const { s, fetch: fake } = exampleFake();
+  const lines: string[] = [];
+  const { ErrorsWatch, EXAMPLE_WINDOW_HOURS } = await import("../auto/errorsWatch.js");
+  const file = path.join(tmp, "production-errors-dev.json");
+  const watch = new ErrorsWatch({ file, places: () => ({ "555": { folder: tmp, name: "Game" } as any }), enabled: () => true, log: (l) => lines.push(l), env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
+  await watch.check("555");
+  await watch.examplesSettled("555");
+  assert.equal(s.queries.length, 0, "the baseline searches nothing");
+
+  // A client error and a server error, an hour later; the session query held until the alert is checked
+  s.now += 3600_000;
+  s.hashes = ["9000", "1001", "2001"];
+  s.failing.add(s.sid(3));
+  let release!: () => void;
+  s.gate = new Promise<void>((r) => (release = r));
+  const view = await watch.check("555");
+  const c1 = view.fresh.find((e) => e.hash === "1001")!;
+  assert.equal(c1.firstSeenPlaceVersion, 291, "the version from the details asked with the place id");
+  assert.deepEqual(c1.exampleSearch, { attempts: 0, sessionsRead: 0, lastAt: s.now }, "the alert is out before the search: looking, nothing read yet");
+  assert.equal(c1.example, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"].fresh.length, 2, "and saved on disk");
+  assert.deepEqual(view.fresh.find((e) => e.hash === "2001")!.exampleSearch, { attempts: 0, sessionsRead: 0, lastAt: s.now, done: "server" });
+  assert.equal(watch.summary("555").latestError?.version, 291, "/api/state's latest error carries its version");
+  assert.equal(s.details.filter((u) => u.searchParams.get("placeId") === "555").length, 1);
+  assert.equal(s.queries.length, 0);
+  release();
+  s.gate = undefined;
+  await watch.examplesSettled("555");
+
+  // First search: the version's crashed sessions of the last 24 hours; 20 tried, one of them failing twice
+  assert.equal(s.queries.length, 1, "the crashed sessions filled the 20: no query of the ended ones");
+  assert.deepEqual(s.queries[0], { startTime: new Date(s.now - EXAMPLE_WINDOW_HOURS * 3600_000).toISOString(), placeIds: [555], placeVersions: [291], hasSessionLog: true, exitReasons: ["Crashed"] });
+  assert.equal(s.logReads.length, 21, "20 logs tried, one retried after its 504");
+  assert.equal(s.logReads[0].searchParams.get("Filter"), 'severity in [2, 3] && search == "[RemoteGuard] dropei GachaRoll de"');
+  let after = watch.view("555");
+  let e = after.fresh.find((x) => x.hash === "1001")!;
+  assert.equal(after.state, "ready");
+  assert.deepEqual([e.exampleSearch?.attempts, e.exampleSearch?.sessionsRead, e.exampleSearch?.done, e.example], [1, 19, undefined, undefined]);
+  const firstRead = new Set(s.logReads.map((u) => /client-sessions\/([^/]+)\//.exec(u.pathname)![1]).filter((id) => id !== s.sid(3)));
+  assert.equal(firstRead.size, 19);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"].exampleReads["1001"].length, 19, "the ids read kept on disk");
+
+  // Not before the hour: a manual check searches nothing more
+  s.logReads.length = 0;
+  await watch.check("555");
+  await watch.examplesSettled("555");
+  assert.equal(s.logReads.length, 0, "at most one search an hour per error");
+
+  // An hour later: the 19 read are skipped; the failing one, the 10 crashed left, then the ended ones until the first hit
+  s.now += 3600_000;
+  s.hits.add(s.sid(104));
+  s.hits.add(s.sid(106));
+  s.queries.length = 0;
+  await watch.check("555");
+  await watch.examplesSettled("555");
+  const secondRead = s.logReads.map((u) => /client-sessions\/([^/]+)\//.exec(u.pathname)![1]);
+  assert.ok(!secondRead.some((id) => firstRead.has(id)), "no session read twice");
+  assert.deepEqual(s.queries.map((q) => q.exitReasons[0]), ["Crashed", "Ended"], "crashed first, then ended");
+  assert.equal(secondRead.at(-1), s.sid(104), "stopped at the first hit");
+  e = watch.view("555").fresh.find((x) => x.hash === "1001")!;
+  assert.deepEqual(e.example, { sessionId: s.sid(104), placeId: "555", placeVersion: 291, platform: "Phone", os: "Android", exitReason: "Ended", startedTime: "2026-12-08T10:00:00Z", durationMs: 600_000, line: "[RemoteGuard] dropei GachaRoll de Ender: 26/s acima do limite 25/s" });
+  assert.deepEqual([e.exampleSearch?.attempts, e.exampleSearch?.sessionsRead, e.exampleSearch?.done], [2, 19 + 14, "found"]);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"].exampleReads, undefined, "found: its read ids dropped");
+  // Found: never searched again
+  s.now += 3600_000;
+  s.logReads.length = 0;
+  await watch.check("555");
+  await watch.examplesSettled("555");
+  assert.equal(s.logReads.length, 0);
+  assert.ok(lines.some((l) => /example session 00000000-0000-4000-8000-000000000104/.test(l)));
+});
+
+test("production errors: at most three errors searched per check, newest first; a failing search is logged once, leaves the errors as they were and never marks the place", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
+  const { s, fetch: fake } = exampleFake();
+  const lines: string[] = [];
+  const { ErrorsWatch, EXAMPLE_ERRORS_PER_CHECK } = await import("../auto/errorsWatch.js");
+  const watch = new ErrorsWatch({ file: path.join(tmp, "errors.json"), places: () => ({ "555": { folder: tmp, name: "Game" } as any }), enabled: () => true, log: (l) => lines.push(l), env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
+  await watch.check("555");
+  s.now += 3600_000;
+  s.hashes = ["9000", "1002", "1003", "1004", "1005"];
+  await watch.check("555");
+  await watch.examplesSettled("555");
+  assert.equal(EXAMPLE_ERRORS_PER_CHECK, 3);
+  assert.equal(s.queries.length, 3, "one crashed query for each of three errors");
+  const searched = (hash: string) => watch.view("555").fresh.find((x) => x.hash === hash)!.exampleSearch!.attempts;
+  assert.deepEqual(["1002", "1003", "1004", "1005"].map(searched), [0, 1, 1, 1], "the newest three");
+  assert.ok(s.logReads.length <= 3 * 20);
+  assert.match(s.logReads.at(-1)!.searchParams.get("Filter")!, /search == "attempt to index nil with 'Price' 1003"/);
+
+  // Roblox refuses the session query: logged once, nothing counted, the place not marked
+  s.refuseSessions = true;
+  for (let i = 0; i < 2; i++) {
+    s.now += 3600_000;
+    await watch.check("555");
+    await watch.examplesSettled("555");
+  }
+  const view = watch.view("555");
+  assert.equal(view.state, "ready");
+  assert.equal(view.problem, undefined);
+  assert.equal(watch.summary("555").errorsProblem, undefined);
+  assert.equal(lines.filter((l) => l.includes("no example session searched")).length, 1, "the same failure logged once");
+  assert.deepEqual(["1002", "1003", "1004", "1005"].map(searched), [0, 1, 1, 1], "a failed search counts nothing");
+  // Roblox answers again: the same three, newest first
+  s.refuseSessions = false;
+  s.now += 3600_000;
+  s.queries.length = 0;
+  await watch.check("555");
+  await watch.examplesSettled("555");
+  // Each of the three: the 10 crashed sessions not read yet, then the ended ones for the other 10
+  assert.deepEqual(s.queries.map((q) => q.exitReasons[0]), ["Crashed", "Ended", "Crashed", "Ended", "Crashed", "Ended"]);
+  assert.ok(s.logReads.length <= 2 * 3 * 20, "60 logs at most per check, on top of the first round's");
+  // Newest first, as decided: the oldest of four waits until a newer one is found or given up
+  assert.deepEqual(["1002", "1003", "1004", "1005"].map(searched), [0, 2, 2, 2]);
+});
+
+test("production errors: a round that takes minutes (2 s a request) still leaves every error it searched due at the next hourly check", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
+  const { s, fetch: fake } = exampleFake();
+  s.crashed = Array.from({ length: 500 }, (_, i) => ({ ...s.crashed[0], playSessionId: s.sid(i + 1), jobId: `32b0ecda-1f2e-4c3d-9a8b-${String(i + 1).padStart(12, "0")}` }));
+  const { ErrorsWatch } = await import("../auto/errorsWatch.js");
+  const watch = new ErrorsWatch({ file: path.join(tmp, "errors.json"), places: () => ({ "555": { folder: tmp, name: "Game" } as any }), enabled: () => true, log: () => {}, env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
+  await watch.check("555");
+  s.now += 3600_000;
+  s.hashes = ["9000", "1002", "1003", "1004"];
+  s.stepMs = 2000;
+  const attempts = () => ["1002", "1003", "1004"].map((h) => watch.view("555").fresh.find((x) => x.hash === h)!.exampleSearch!.attempts);
+  for (let hour = 1; hour <= 4; hour++) {
+    await watch.check("555");
+    await watch.examplesSettled("555");
+    assert.deepEqual(attempts(), [hour, hour, hour], `hour ${hour}: each error searched once every hour`);
+    // The hub's next check: the first tick an hour after this one's checkedAt
+    s.now = watch.view("555").checkedAt! + 3600_000;
+  }
+});
+
+test("production errors: a file an older hub wrote loads as it was; its client error is searched with no version, and the 24th search gives up", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
+  const { s, fetch: fake } = exampleFake();
+  const { ErrorsWatch, EXAMPLE_ATTEMPTS_MAX } = await import("../auto/errorsWatch.js");
+  const file = path.join(tmp, "errors.json");
+  const old = { places: { "555": { universeId: "42", seen: ["9000", "3001", "3002"], baselineAt: s.now - 5 * 3600_000, checkedAt: s.now - 3600_000, fresh: [
+    { hash: "3001", count: 3, message: "Players.X.PlayerScripts.Hud:9: attempt to index nil with 'Frame'", source: "Client", firstSeen: "2026-12-08T08:00:00Z", foundAt: s.now - 4 * 3600_000 },
+    { hash: "3002", count: 2, message: "not enough memory", source: "Client", firstSeen: "2026-12-07T08:00:00Z", firstSeenPlaceVersion: 289, foundAt: s.now - 30 * 3600_000, exampleSearch: { attempts: EXAMPLE_ATTEMPTS_MAX - 1, sessionsRead: 400, lastAt: s.now - 2 * 3600_000 } },
+  ] } } };
+  fs.writeFileSync(file, JSON.stringify(old, null, 2));
+  const watch = new ErrorsWatch({ file, places: () => ({ "555": { folder: tmp, name: "Game" } as any }), enabled: () => true, log: () => {}, env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
+  assert.deepEqual(watch.view("555").fresh, old.places["555"].fresh, "loaded unchanged");
+  assert.equal(watch.summary("555").latestError?.version, 289);
+  s.hashes = ["9000", "3001", "3002"];
+  await watch.check("555");
+  await watch.examplesSettled("555");
+  assert.equal(s.queries.length, 2, "two errors searched, nothing new found");
+  // The older hub's error knows no version: no place or version filter
+  const noVersion = s.queries.find((q) => !q.placeVersions)!;
+  assert.ok(noVersion && !noVersion.placeIds);
+  assert.deepEqual(s.queries.find((q) => q.placeVersions)!.placeVersions, [289]);
+  const fresh = watch.view("555").fresh;
+  assert.deepEqual(fresh.find((x) => x.hash === "3001")!.exampleSearch, { attempts: 1, sessionsRead: 20, lastAt: s.now });
+  assert.deepEqual(fresh.find((x) => x.hash === "3002")!.exampleSearch, { attempts: EXAMPLE_ATTEMPTS_MAX, sessionsRead: 420, lastAt: s.now, done: "gaveUp" });
+  // The saved file keeps every field the older hub wrote
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")).places["555"];
+  assert.deepEqual([saved.universeId, saved.seen, saved.baselineAt, saved.fresh.length], ["42", ["9000", "3001", "3002"], old.places["555"].baselineAt, 2]);
+  // Dismissed: no search, and the read ids go too
+  watch.dismiss("555");
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"].exampleReads, undefined);
 });
 
 test("pre-commit: the hook goes in and out with the setting, keeps the project's own hook, stops a commit only on findings", { timeout: 60000 }, async () => {

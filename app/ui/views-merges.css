@@ -115,3 +115,9 @@
 .frow button.file { cursor: pointer; }
 .frow button.file:hover { color: var(--text); text-decoration: underline; }
 .frow .msg { color: var(--text-soft); font-size: 0.8125rem; line-height: 1.45; overflow-wrap: anywhere; }
+/* A production error's second, quieter line under its message (and its count): the version it
+   first appeared in and its example session. Columns 3 to the end are taken on the first line,
+   so it always opens a line of its own, with or without a count */
+.frow .fsub { grid-column: 3 / -1; margin-top: 0.125rem; color: var(--muted); font-size: 0.75rem; line-height: 1.45; overflow-wrap: anywhere; }
+.frow .fsub .sid { font: inherit; font-family: var(--mono); background: none; border: 0; padding: 0; color: var(--text-soft); cursor: pointer; }
+.frow .fsub .sid:hover { color: var(--text); text-decoration: underline; }

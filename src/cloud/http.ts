@@ -11,11 +11,17 @@ export interface CloudAnswer {
   json?: any;
 }
 
-/** What Roblox said with a refusal: its HTTP status, retry-after in seconds, and its rate limit headers */
+/**
+ * What Roblox said with a refusal: its HTTP status, retry-after in seconds, and its rate limit
+ * headers. `network` instead of a status: the request got no answer at all, "failed" (the
+ * connection reset or closed, live 08/12/26: ECONNRESET, "other side closed", "fetch failed") or
+ * "timeout" (no answer in the request's time)
+ */
 export interface HttpDetail {
   status?: number;
   retryAfter?: number;
   limits?: Record<string, string>;
+  network?: "failed" | "timeout";
 }
 
 /**
@@ -27,12 +33,26 @@ export class RobloxHttpError extends RobloxError {
   status?: number;
   retryAfter?: number;
   limits?: Record<string, string>;
+  network?: "failed" | "timeout";
   constructor(message: string, detail: HttpDetail = {}) {
     super(message);
     if (detail.status !== undefined) this.status = detail.status;
     if (detail.retryAfter !== undefined) this.retryAfter = detail.retryAfter;
     if (detail.limits !== undefined) this.limits = detail.limits;
+    if (detail.network !== undefined) this.network = detail.network;
   }
+}
+
+/**
+ * The request got no answer at all (see HttpDetail.network), timeout or not. A hub older than the
+ * `network` field sent only the message: its "Roblox did not answer (...)" is read the same
+ */
+export function networkFailure(error: unknown): "failed" | "timeout" | undefined {
+  if (error instanceof RobloxHttpError && error.network) return error.network;
+  if (error instanceof Error && !(error instanceof RobloxHttpError && error.status !== undefined) && /: Roblox did not answer \(/.test(error.message)) {
+    return /\(no answer in time\)/.test(error.message) ? "timeout" : "failed";
+  }
+  return undefined;
 }
 
 /** The fields of a RobloxHttpError worth sending on (nothing for any other error) */
@@ -42,6 +62,7 @@ export function httpDetail(error: unknown): HttpDetail {
     ...(error.status !== undefined ? { status: error.status } : {}),
     ...(error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {}),
     ...(error.limits !== undefined ? { limits: error.limits } : {}),
+    ...(error.network !== undefined ? { network: error.network } : {}),
   };
 }
 
@@ -75,7 +96,9 @@ export async function cloudRequest(
     });
   } catch (error) {
     const e = error as Error;
-    throw new RobloxError(`${request.what}: Roblox did not answer (${scrub(e.name === "TimeoutError" ? "no answer in time" : ((e.cause as Error)?.message ?? e.message))})`);
+    const timeout = e.name === "TimeoutError";
+    // An error with no status: `network` lets a read-only caller tell it from a refusal (one retry)
+    throw new RobloxHttpError(`${request.what}: Roblox did not answer (${scrub(timeout ? "no answer in time" : ((e.cause as Error)?.message ?? e.message))})`, { network: timeout ? "timeout" : "failed" });
   }
   // A body that fails to arrive (a timeout after the headers) is an error, never an empty answer
   let raw: string;

@@ -2585,8 +2585,11 @@ fn poll_loop(app: AppHandle) {
                         let latest = &place["latestError"];
                         let message: String = latest["message"].as_str().unwrap_or_default().chars().take(140).collect();
                         let at = latest["at"].as_str().map(|a| format!(" ({a})")).unwrap_or_default();
+                        // The version the error first appeared in, when the hub knows it (an older
+                        // hub sends none, and the body stays as it was)
+                        let version = latest["version"].as_u64().map(|v| format!(", v{v}")).unwrap_or_default();
                         let title = if language == "pt" { format!("{name}: erro novo em produção") } else { format!("{name}: new production error") };
-                        notify_user(&app, &title, &format!("{message}{at}"));
+                        notify_user(&app, &title, &format!("{message}{at}{version}"));
                     }
                 }
                 errors_now.insert(id.clone(), count);

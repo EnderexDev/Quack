@@ -3,6 +3,7 @@ import path from "node:path";
 import { productionErrorAt } from "../analyze/probe.js";
 import { loadTree, type GameTree } from "../analyze/tree.js";
 import { errorCounts, errorDetails, type ProductionError } from "../cloud/analytics.js";
+import { OBSERVABILITY_OPS, searchSessionLogs, searchTextOf, SESSION_SAMPLE_MAX, windowStartHours, type ObservabilityCall, type PlaySession } from "../cloud/observability.js";
 import type { CloudContext } from "../cloud/ops.js";
 import type { RegisteredPlace } from "../hub/registry.js";
 
@@ -21,12 +22,52 @@ import type { RegisteredPlace } from "../hub/registry.js";
  *
  * The counts include warn(): a new hash may be a game's own warning. The alert carries the
  * message and the side (client or server) so the user tells them apart.
+ *
+ * Observability phase 2 (his call, 08/12/26): a new error also carries the place version it first
+ * appeared in (one more log-details request, with the registered place id, only on a check that
+ * found new errors), and a client error gets an example play session: once the alert is saved, the
+ * hub looks for the error's text in the client logs of that version's sessions of the last 24
+ * hours, crashed ones first (searchSessionLogs, the same search as session-logs --search), and
+ * stops at the first hit. With none, each hourly check tries again while the error is not
+ * dismissed, reading other sessions, up to EXAMPLE_ATTEMPTS_MAX searches. A server error gets its
+ * version and no example. The example may never exist: the session logs keep less than Analytics
+ * counts. Cost of the search, worst case per place per check: EXAMPLE_ERRORS_PER_CHECK errors x
+ * (2 session queries + SESSION_SAMPLE_MAX log reads) = 6 + 60, against 50 and 100 a minute (the
+ * hub's one retry on a 502, 503 or 504 on top). It never touches `problem`, which is about the
+ * Analytics scope: a failed search is logged and tried again next check.
  */
+/** A play session whose client log holds a new error's text (no player identity: Roblox sends none) */
+export interface ErrorExample {
+  sessionId: string;
+  placeId: string;
+  placeVersion: number | null;
+  platform?: string;
+  os?: string;
+  exitReason?: string;
+  startedTime?: string;
+  durationMs?: number;
+  /** The matching log line, at most 200 characters */
+  line?: string;
+}
+
+/** Where the search for a new error's example session stands */
+export interface ExampleSearch {
+  /** Searches made (a search that failed outright is not one) */
+  attempts: number;
+  /** Session logs read over all of them */
+  sessionsRead: number;
+  lastAt: number;
+  /** found: `example` is set; gaveUp: EXAMPLE_ATTEMPTS_MAX searches found nothing; server: a server error, not searched; noText: nothing in the message to search for */
+  done?: "found" | "gaveUp" | "server" | "noText";
+}
+
 export interface NewProductionError extends ProductionError {
   /** The file and line it points at, from the place's folder (`sync/X.luau:12`), or the instance path */
   at?: string;
   /** When this hub first saw it */
   foundAt: number;
+  example?: ErrorExample;
+  exampleSearch?: ExampleSearch;
 }
 
 interface PlaceWatch {
@@ -37,7 +78,18 @@ interface PlaceWatch {
   checkedAt?: number;
   fresh: NewProductionError[];
   problem?: { text: string; at: number };
+  /** Per error hash still searched: the sessions whose log was read, so the next search reads others */
+  exampleReads?: Record<string, string[]>;
 }
+
+/** Errors searched for an example per place per check, the newest first */
+export const EXAMPLE_ERRORS_PER_CHECK = 3;
+/** Searches of one error before it is given up */
+export const EXAMPLE_ATTEMPTS_MAX = 24;
+/** How far back the sessions searched started */
+export const EXAMPLE_WINDOW_HOURS = 24;
+/** Session ids kept per error: every one its searches can read, so none is read twice */
+const EXAMPLE_READS_MAX = EXAMPLE_ATTEMPTS_MAX * SESSION_SAMPLE_MAX;
 
 export interface ErrorsView {
   state: "off" | "waiting" | "ready" | "problem";
@@ -60,12 +112,40 @@ export interface ErrorsWatchOptions {
 }
 
 const DAY = 24 * 3600 * 1000;
+
+/** A new error's search state when it is found: a server error and a message with nothing to search are done at once */
+function firstSearchState(e: ProductionError, now: number): ExampleSearch {
+  const base = { attempts: 0, sessionsRead: 0, lastAt: now };
+  if (typeof e.source === "string" && e.source.toLowerCase() === "server") return { ...base, done: "server" };
+  if (!searchTextOf(e.message)) return { ...base, done: "noText" };
+  return base;
+}
+
+/** The example the app and the AI show: the session's device, version and end, never who played */
+function exampleOf(s: PlaySession, line: string | null | undefined): ErrorExample {
+  const text = (k: keyof PlaySession) => (typeof s[k] === "string" && s[k] ? { [k]: s[k] as string } : {});
+  return {
+    sessionId: s.playSessionId,
+    placeId: String(s.placeId),
+    placeVersion: typeof s.placeVersion === "number" ? s.placeVersion : null,
+    ...text("platform"),
+    ...text("os"),
+    ...text("exitReason"),
+    ...text("startedTime"),
+    ...(typeof s.durationMilliseconds === "number" ? { durationMs: s.durationMilliseconds } : {}),
+    ...(typeof line === "string" && line ? { line: line.slice(0, 200) } : {}),
+  };
+}
 /** Hashes kept as seen per place (the Analytics answer has at most 100 a check) */
 const MAX_SEEN = 5000;
 const MAX_FRESH = 50;
 
 export class ErrorsWatch {
   private readonly busy = new Set<string>();
+  /** Example searches running, per place: apart from `busy`, so a check never waits on one */
+  private readonly searches = new Map<string, Promise<void>>();
+  /** The last failure of a place's example search that was logged: the same one is not logged again */
+  private readonly searchFailure = new Map<string, string>();
   private timer?: NodeJS.Timeout;
   private data: { places: Record<string, PlaceWatch> };
 
@@ -131,14 +211,15 @@ export class ErrorsWatch {
   }
 
   /** For /api/state: each place's new errors not yet dismissed, the latest one, and a problem to say */
-  summary(placeId: string): { newErrors?: number; latestError?: { message?: string; at?: string; source?: string }; errorsProblem?: string } {
+  summary(placeId: string): { newErrors?: number; latestError?: { message?: string; at?: string; source?: string; version?: number }; errorsProblem?: string } {
     if (!this.options.enabled(placeId)) return {};
     const w = this.data.places[placeId];
     if (!w) return {};
     const latest = w.fresh.at(-1);
+    const version = typeof latest?.firstSeenPlaceVersion === "number" ? { version: latest.firstSeenPlaceVersion } : {};
     return {
       ...(w.fresh.length ? { newErrors: w.fresh.length } : {}),
-      ...(latest ? { latestError: { message: latest.message?.slice(0, 200), at: latest.at, source: latest.source } } : {}),
+      ...(latest ? { latestError: { message: latest.message?.slice(0, 200), at: latest.at, source: latest.source, ...version } } : {}),
       ...(w.problem ? { errorsProblem: w.problem.text } : {}),
     };
   }
@@ -148,7 +229,13 @@ export class ErrorsWatch {
     const w = this.data.places[placeId];
     if (!w || !w.fresh.length) return;
     w.fresh = [];
+    delete w.exampleReads;
     this.save();
+  }
+
+  /** The example search of a place started by its last check, for tests and callers that wait on it */
+  examplesSettled(placeId: string): Promise<void> {
+    return this.searches.get(placeId) ?? Promise.resolve();
   }
 
   async check(placeId: string): Promise<ErrorsView> {
@@ -157,6 +244,7 @@ export class ErrorsWatch {
     const place = this.options.places()[placeId];
     const w: PlaceWatch = (this.data.places[placeId] ??= { seen: [], fresh: [] });
     const env = this.options.env;
+    let searchAfter = false;
     try {
       // no key saved: nothing to read and nothing to say, and no request at all
       if (!env.apiKey || !(await env.apiKey())) {
@@ -175,13 +263,15 @@ export class ErrorsWatch {
         const unknown = errors.filter((e) => !seen.has(e.hash));
         if (unknown.length) {
           await errorDetails(env, w.universeId, unknown, startTime);
+          // out of the 100 most frequent at the baseline, back in now: an old error, not a new one
+          const isNew = (e: ProductionError) => !(e.firstSeen && Date.parse(e.firstSeen) < w.baselineAt! - DAY);
+          await this.versionsOf(placeId, w.universeId, unknown.filter(isNew), startTime);
           for (const e of unknown) {
             w.seen.push(e.hash);
-            // out of the 100 most frequent at the baseline, back in now: an old error, not a new one
-            if (e.firstSeen && Date.parse(e.firstSeen) < w.baselineAt! - DAY) continue;
+            if (!isNew(e)) continue;
             const at = place ? this.fileOf(place.folder, e) : undefined;
-            w.fresh.push({ ...e, ...(at ? { at } : {}), foundAt: now });
-            this.options.log(`${place?.name ?? placeId}: new production error ${e.hash}${at ? ` at ${at}` : ""}: ${(e.message ?? "").slice(0, 120)}`);
+            w.fresh.push({ ...e, ...(at ? { at } : {}), foundAt: now, exampleSearch: firstSearchState(e, now) });
+            this.options.log(`${place?.name ?? placeId}: new production error ${e.hash}${typeof e.firstSeenPlaceVersion === "number" ? ` (since v${e.firstSeenPlaceVersion})` : ""}${at ? ` at ${at}` : ""}: ${(e.message ?? "").slice(0, 120)}`);
           }
           if (w.seen.length > MAX_SEEN) w.seen = w.seen.slice(-MAX_SEEN);
           if (w.fresh.length > MAX_FRESH) w.fresh = w.fresh.slice(-MAX_FRESH);
@@ -189,6 +279,7 @@ export class ErrorsWatch {
       }
       w.checkedAt = now;
       delete w.problem;
+      searchAfter = true;
     } catch (error) {
       const message = (error as Error).message;
       w.checkedAt = env.now();
@@ -202,9 +293,113 @@ export class ErrorsWatch {
       }
     } finally {
       this.busy.delete(placeId);
+      // The alert first: saved, and visible in view() and /api/state, before any example search
       this.save();
     }
+    if (searchAfter && !this.searches.has(placeId)) {
+      const run = this.searchExamples(placeId).finally(() => this.searches.delete(placeId));
+      this.searches.set(placeId, run);
+    }
     return this.view(placeId);
+  }
+
+  /**
+   * The place version each new error first appeared in: Error Reporting gives firstSeenPlaceVersion
+   * only for a place (a version number is per place), so the new ones are asked once more with
+   * the registered place id. Only the version is taken from that answer; a failure leaves them
+   * without one and the alert goes out as before
+   */
+  private async versionsOf(placeId: string, universeId: string, errors: ProductionError[], startTime: string): Promise<void> {
+    if (!errors.length || !/^\d+$/.test(placeId)) return;
+    const copies: ProductionError[] = errors.map((e) => ({ hash: e.hash, count: e.count }));
+    try {
+      await errorDetails(this.options.env, universeId, copies, startTime, placeId);
+    } catch (error) {
+      this.options.log(`${this.options.places()[placeId]?.name ?? placeId}: the version of the new production errors was not read (${(error as Error).message})`);
+      return;
+    }
+    for (const e of errors) {
+      const v = copies.find((c) => c.hash === e.hash)?.firstSeenPlaceVersion;
+      if (typeof v === "number") e.firstSeenPlaceVersion = v;
+    }
+  }
+
+  /**
+   * One round of example searches for a place: the newest EXAMPLE_ERRORS_PER_CHECK errors not
+   * dismissed that have no example and are not done, each searched at most once an hour. The
+   * state is saved after each error; a failure is logged (once while it repeats) and leaves the
+   * error as it was, for the next check
+   */
+  private async searchExamples(placeId: string): Promise<void> {
+    const w = this.data.places[placeId];
+    const universeId = w?.universeId;
+    if (!w || !universeId) return;
+    const env = this.options.env;
+    const name = this.options.places()[placeId]?.name ?? placeId;
+    const every = this.options.everyMs ?? 3600_000;
+    // An error saved by an older hub has no search state yet: its side and text decide it now
+    for (const e of w.fresh) e.exampleSearch ??= firstSearchState(e, e.foundAt ?? env.now());
+    // Read ids of errors no longer in `fresh` (dismissed, or by an older hub): dropped
+    if (w.exampleReads) {
+      const kept = new Set(w.fresh.filter((e) => !e.exampleSearch?.done).map((e) => e.hash));
+      for (const hash of Object.keys(w.exampleReads)) if (!kept.has(hash)) delete w.exampleReads[hash];
+    }
+    const now = env.now();
+    const pending = w.fresh
+      .map((e, i) => ({ e, i }))
+      .filter(({ e }) => !e.example && !e.exampleSearch?.done && (!e.exampleSearch?.attempts || now - e.exampleSearch.lastAt >= every - 60_000))
+      .sort((a, b) => (b.e.foundAt ?? 0) - (a.e.foundAt ?? 0) || b.i - a.i)
+      .slice(0, EXAMPLE_ERRORS_PER_CHECK)
+      .map(({ e }) => e);
+    const ctx = { env, approve: async () => false, log: this.options.log };
+    // Only the named read ops, run here with the hub's key: nothing that writes
+    const call: ObservabilityCall = (op, args) => {
+      const run = OBSERVABILITY_OPS[op];
+      if (!run || run.write) throw new Error(`${op} is not a read`);
+      return run.run(ctx, args) as Promise<any>;
+    };
+    for (const e of pending) {
+      const text = searchTextOf(e.message)!;
+      const version = typeof e.firstSeenPlaceVersion === "number" && /^\d+$/.test(placeId) ? e.firstSeenPlaceVersion : undefined;
+      const query: Record<string, unknown> = {
+        startTime: windowStartHours(now, EXAMPLE_WINDOW_HOURS),
+        ...(version !== undefined ? { placeIds: [Number(placeId)], placeVersions: [version] } : {}),
+      };
+      let result;
+      try {
+        result = await searchSessionLogs(call, { universeId, text, query, stopAtFirst: true, skip: w.exampleReads?.[e.hash] ?? [] });
+      } catch (error) {
+        const message = (error as Error).message;
+        if (this.searchFailure.get(placeId) !== message) this.options.log(`${name}: no example session searched for production error ${e.hash} (${message}); next try at the next check`);
+        this.searchFailure.set(placeId, message);
+        return;
+      }
+      this.searchFailure.delete(placeId);
+      // Dismissed while the search ran: nothing to write on
+      if (!this.data.places[placeId]?.fresh.includes(e)) continue;
+      // lastAt is the round's start, not this search's end: a round of 66 requests takes minutes,
+      // and the next hourly check's round must find every error of this one due again
+      const state: ExampleSearch = { ...e.exampleSearch!, sessionsRead: (e.exampleSearch?.sessionsRead ?? 0) + result.read.length, lastAt: now };
+      // A search Roblox's rate limit stopped midway is not counted as one
+      if (!result.stopped) state.attempts = (e.exampleSearch?.attempts ?? 0) + 1;
+      const hit = result.hits[0];
+      if (hit) {
+        e.example = exampleOf(hit.session, hit.line.message);
+        state.done = "found";
+        this.options.log(`${name}: production error ${e.hash}: example session ${hit.session.playSessionId} (${state.sessionsRead} read)`);
+      } else if (state.attempts >= EXAMPLE_ATTEMPTS_MAX) state.done = "gaveUp";
+      e.exampleSearch = state;
+      if (state.done) {
+        if (w.exampleReads) delete w.exampleReads[e.hash];
+      } else {
+        const reads = [...(w.exampleReads?.[e.hash] ?? []), ...result.read.map((s) => s.playSessionId)];
+        (w.exampleReads ??= {})[e.hash] = reads.slice(-EXAMPLE_READS_MAX);
+      }
+      if (w.exampleReads && !Object.keys(w.exampleReads).length) delete w.exampleReads;
+      this.save();
+      if (result.stopped) return;
+    }
+    this.save();
   }
 
   private async universeOf(placeId: string): Promise<string> {
