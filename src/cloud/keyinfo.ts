@@ -16,6 +16,8 @@ export const TOOL_SCOPES: { tool: string; needs: string[] }[] = [
   { tool: "datastore delete", needs: ["universe-datastores.objects:delete"] },
   { tool: "experience_config", needs: ["universe:write"] },
   { tool: "luau_run (Luau in the cloud)", needs: ["universe.place.luau-execution-session:write"] },
+  // Measured live 08/12/26: universe:read alone reads the play sessions and their logs
+  { tool: "production_sessions / production_session_logs", needs: ["universe:read"] },
 ];
 
 export const keyInfoOps: Record<string, CloudOp> = {

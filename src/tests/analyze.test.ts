@@ -9,7 +9,7 @@ import { analyzeProject, exportedKeys, type ParseCache } from "../analyze/analyz
 import { projectRoot, runAnalyze, type LivePlay } from "../analyze/command.js";
 import { parseLuau } from "../analyze/luau/parser.js";
 import { ANALYTICS_OPS } from "../cloud/analytics.js";
-import { buttonsCode, errorPlace, installCode, nodeForPath, probeErrorLine, probeErrors, readCode, removeCode, requireCode, signature, type CollectedError } from "../analyze/probe.js";
+import { buttonsCode, errorPlace, installCode, nodeForPath, probeErrorLine, probeErrors, productionErrorAt, readCode, removeCode, requireCode, signature, type CollectedError } from "../analyze/probe.js";
 import { fileKey, loadTree, treeFromSourcemap } from "../analyze/tree.js";
 import { sourcemapFromProject, treeFromProject } from "../analyze/project.js";
 import { ROBLOX_MEMBERS } from "../analyze/robloxMembers.js";
@@ -730,6 +730,51 @@ test("probe: its Luau parses, run-time paths map to the place's files, and repea
     { side: "server", errors: [err("ReplicatedStorage.Shop:9: LocalPlayer is nil", "require ReplicatedStorage.Shop"), err("ReplicatedStorage.Shop.Inner:2: later", "after requires")] },
   ], new Set([signature("client", err("ReplicatedStorage.Shop:3: every frame 7", ""))]), new Set(["server|ReplicatedStorage.Shop"]));
   assert.deepEqual(errors.map((e) => probeErrorLine(e, root)), [`sync/StarterGui/Hud/Main.client.luau:12  client  attempt to index nil with 'Visible'  (click PlayerGui.Hud.Buy, x2)`]);
+});
+
+test("production errors map to the synced folder's file: Roblox's structured stack first, the message and stack text when it does not resolve, the instance path last", () => {
+  const root = project({ "ReplicatedStorage/Shop.luau": "return {}\n" }, node("Game", "DataModel", [
+    node("ReplicatedStorage", "ReplicatedStorage", [node("Shop", "ModuleScript", [], ["sync/ReplicatedStorage/Shop.luau"])]),
+    node("StarterGui", "StarterGui", [node("Hud", "ScreenGui", [node("Main", "LocalScript", [], ["sync/StarterGui/Hud/Main.client.luau"])])]),
+  ]));
+  const tree = loadTree(root, path.join(root, "sync"), path.join(root, "sourcemap.json"));
+  // The structured frame wins over the text, which names another script
+  assert.equal(productionErrorAt(tree, root, {
+    message: "ReplicatedStorage.Shop:3: attempt to index nil",
+    stacktrace: "ReplicatedStorage.Shop, line 3",
+    frames: [{ scriptPath: null, line: 1, function: "dynamic" } as any, { scriptPath: "Players.Ender.PlayerGui.Hud.Main", line: 58, function: "open" }],
+  }), "sync/StarterGui/Hud/Main.client.luau:58");
+  assert.equal(productionErrorAt(tree, root, { frames: [{ scriptPath: "game.ReplicatedStorage.Shop", line: 9 }] }), "sync/ReplicatedStorage/Shop.luau:9", "a game. prefix is the same path");
+  // A frame the folder does not hold: the text's script, when it resolves
+  assert.equal(productionErrorAt(tree, root, { message: "ReplicatedStorage.Shop:3: boom", frames: [{ scriptPath: "Players.Ender.PlayerScripts.Gone", line: 5 }] }), "sync/ReplicatedStorage/Shop.luau:3");
+  // Nothing resolves: the frame's instance path, then the text's
+  assert.equal(productionErrorAt(tree, root, { message: "Workspace.Map.Door:7: x", frames: [{ scriptPath: "Players.Ender.PlayerScripts.Gone", line: 5 }] }), "Players.Ender.PlayerScripts.Gone:5");
+  assert.equal(productionErrorAt(tree, root, { message: "Workspace.Map.Door:7: x", frames: [] }), "Workspace.Map.Door:7");
+  // No frames at all: what errors reported before (the text)
+  assert.equal(productionErrorAt(tree, root, { message: "boom", stacktrace: "Script 'ReplicatedStorage.Shop', Line 109" }), "sync/ReplicatedStorage/Shop.luau:109");
+  assert.equal(productionErrorAt(undefined, undefined, { message: "ReplicatedStorage.Shop:3: x" }), "ReplicatedStorage.Shop:3", "no folder: the instance path");
+  assert.equal(productionErrorAt(tree, root, { message: "a warning with no place" }), undefined);
+});
+
+test("production errors: a Roblox CorePackages frame above the game's own code is passed over, in the structured stack and in the stack's text; none in the tree keeps the first frame", () => {
+  const root = project({ "ReplicatedStorage/Utils/VisibilityContextUtil.luau": "return {}\n" }, node("Game", "DataModel", [
+    node("ReplicatedStorage", "ReplicatedStorage", [node("Utils", "Folder", [node("VisibilityContextUtil", "ModuleScript", [], ["sync/ReplicatedStorage/Utils/VisibilityContextUtil.luau"])])]),
+  ]));
+  const tree = loadTree(root, path.join(root, "sync"), path.join(root, "sourcemap.json"));
+  // The shape the live run read (08/12/26): scriptPath with no game., function "" when anonymous
+  const core = { line: 177, function: "getPackageStatistics", scriptPath: "CorePackages.Workspace.Packages._Workspace.CoreScriptsProfiler.CoreScriptsProfiler.ProfilerDataParser", scriptUniqueId: "00000000-0000-0000-0000-000000000000", isDynamic: null };
+  const game = { line: 138, function: "", scriptPath: "ReplicatedStorage.Utils.VisibilityContextUtil", scriptUniqueId: "00000000-0000-0000-0000-000000000000", isDynamic: null };
+  assert.equal(productionErrorAt(tree, root, { message: "attempt to index nil", frames: [core, game] }), "sync/ReplicatedStorage/Utils/VisibilityContextUtil.luau:138");
+  // The text stack (structuredStackTrace null): the second frame is the game's
+  const text = "CorePackages.Workspace.Packages._Workspace.CoreScriptsProfiler.CoreScriptsProfiler.ProfilerDataParser, line 177 - function getPackageStatistics\nScript 'ReplicatedStorage.Utils.VisibilityContextUtil', Line 138 - function CloseMemo";
+  assert.equal(productionErrorAt(tree, root, { message: "attempt to index nil", stacktrace: text, frames: null }), "sync/ReplicatedStorage/Utils/VisibilityContextUtil.luau:138");
+  // The errors command's shape (message and stack, no frames): the same
+  assert.equal(productionErrorAt(tree, root, { message: "attempt to index nil", stacktrace: text }), "sync/ReplicatedStorage/Utils/VisibilityContextUtil.luau:138");
+  // Nothing maps: the first frame as an instance path, as before
+  assert.equal(productionErrorAt(tree, root, { message: "x", frames: [core] }), `${core.scriptPath}:177`);
+  assert.equal(productionErrorAt(tree, root, { message: "x", stacktrace: text.split("\n")[0] }), `${core.scriptPath}:177`);
+  // The probe's errorPlace still names the first place
+  assert.deepEqual(errorPlace({ m: "x", t: text, s: "", g: "" }), { path: core.scriptPath, line: 177 });
 });
 
 test("errors: the live game's top error hashes come with their counts, messages and stacks, in batches; a hash with no log keeps its count", async () => {

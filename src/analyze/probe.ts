@@ -225,14 +225,49 @@ export function nodeForPath(tree: GameTree, full: string): TreeNode | null {
   return node;
 }
 
-/** `Path.To.Script:12: message`, or the first `Path, line 12` of a stack */
-export function errorPlace(e: CollectedError): { path: string; line: number } | null {
+/**
+ * Every place an error names, in order: the `Path.To.Script:12: ` of its message, then each
+ * `Path, line 12` of its stack, top frame first
+ */
+export function errorPlaces(e: CollectedError): { path: string; line: number }[] {
+  const out: { path: string; line: number }[] = [];
   const m = /^(.+?):(\d+): /.exec(e.m);
-  if (m) return { path: m[1], line: Number(m[2]) };
+  if (m) out.push({ path: m[1], line: Number(m[2]) });
   // the play's stack (`Path, line 12 - function f`), or the live game's (`Script 'Path', Line 109`)
   // one frame per line: a native frame with no comma before it never joins the path
-  const s = /^[ \t]*(?:Script '([^'\n]+)'|([^\s,'][^,\n]*?)), [Ll]ine (\d+)/m.exec(e.t);
-  return s ? { path: s[1] ?? s[2], line: Number(s[3]) } : null;
+  for (const s of e.t.matchAll(/^[ \t]*(?:Script '([^'\n]+)'|([^\s,'][^,\n]*?)), [Ll]ine (\d+)/gm)) out.push({ path: s[1] ?? s[2], line: Number(s[3]) });
+  return out;
+}
+
+/** `Path.To.Script:12: message`, or the first `Path, line 12` of a stack */
+export function errorPlace(e: CollectedError): { path: string; line: number } | null {
+  return errorPlaces(e)[0] ?? null;
+}
+
+/**
+ * The file and line a live game's error points at, in the place's synced folder: the first of its
+ * places that is a script of the folder's tree, trying Roblox's structured stack frame by frame,
+ * then the path in the message, then each frame of the stack's text (a Roblox CorePackages frame
+ * above the game's own code is passed over). When none is, the first of them as an instance path
+ */
+export function productionErrorAt(
+  tree: GameTree | undefined,
+  folder: string | undefined,
+  e: { message?: string | null; stacktrace?: string | null; frames?: { scriptPath?: string | null; line?: number | null }[] | null },
+): string | undefined {
+  const fileOf = (at: string, line: number) => {
+    const node = tree ? nodeForPath(tree, at) : null;
+    return node?.file && folder ? `${path.relative(folder, node.file).replace(/\\/g, "/")}:${line}` : undefined;
+  };
+  const frames = (e.frames ?? [])
+    .filter((f) => typeof f?.scriptPath === "string" && f.scriptPath.trim() && Number.isInteger(f.line) && (f.line as number) > 0)
+    .map((f) => ({ path: f.scriptPath!.trim().replace(/^game\./, ""), line: f.line! }));
+  const places = [...frames, ...errorPlaces({ m: e.message ?? "", t: e.stacktrace ?? "", s: "", g: "" })];
+  for (const p of places) {
+    const file = fileOf(p.path, p.line);
+    if (file) return file;
+  }
+  return places.length ? `${places[0].path}:${places[0].line}` : undefined;
 }
 
 /** An error's identity across repeats: where it came from and its message with numbers taken out */

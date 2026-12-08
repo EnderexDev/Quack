@@ -11,6 +11,55 @@ export interface CloudAnswer {
   json?: any;
 }
 
+/** What Roblox said with a refusal: its HTTP status, retry-after in seconds, and its rate limit headers */
+export interface HttpDetail {
+  status?: number;
+  retryAfter?: number;
+  limits?: Record<string, string>;
+}
+
+/**
+ * Roblox's answer was an HTTP error. It carries the status, the retry-after and the rate limit
+ * headers, so a caller can tell a timeout worth one retry from a refusal, and the hub can pass them
+ * on to the CLI (`httpDetail`)
+ */
+export class RobloxHttpError extends RobloxError {
+  status?: number;
+  retryAfter?: number;
+  limits?: Record<string, string>;
+  constructor(message: string, detail: HttpDetail = {}) {
+    super(message);
+    if (detail.status !== undefined) this.status = detail.status;
+    if (detail.retryAfter !== undefined) this.retryAfter = detail.retryAfter;
+    if (detail.limits !== undefined) this.limits = detail.limits;
+  }
+}
+
+/** The fields of a RobloxHttpError worth sending on (nothing for any other error) */
+export function httpDetail(error: unknown): HttpDetail {
+  if (!(error instanceof RobloxHttpError)) return {};
+  return {
+    ...(error.status !== undefined ? { status: error.status } : {}),
+    ...(error.retryAfter !== undefined ? { retryAfter: error.retryAfter } : {}),
+    ...(error.limits !== undefined ? { limits: error.limits } : {}),
+  };
+}
+
+/** The seconds a retry-after header asks to wait, when it names some */
+export function retryAfterSeconds(headers: Headers): number | undefined {
+  const after = Number(headers.get("retry-after"));
+  return Number.isFinite(after) && after > 0 ? after : undefined;
+}
+
+/** The rate limit headers Roblox sent (any x-ratelimit-* and retry-after), for measuring the limit */
+export function rateLimitHeaders(headers: Headers): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  headers.forEach((value, name) => {
+    if (/ratelimit|retry-after/i.test(name)) out[name.toLowerCase()] = value;
+  });
+  return Object.keys(out).length ? out : undefined;
+}
+
 export async function cloudRequest(
   env: RobloxEnv,
   request: { method?: string; url: string; what: string; permission: string; body?: string; headers?: Record<string, string>; allow404?: boolean; timeoutMs?: number },
@@ -36,13 +85,19 @@ export async function cloudRequest(
     throw new RobloxError(`${request.what}: Roblox's answer did not arrive whole (${scrub((error as Error).message)})`);
   }
   const text = scrub(raw);
+  // Every refusal carries its status and the limit headers: read before the message is built
+  const detail: HttpDetail = { status: response.status };
+  const after = retryAfterSeconds(response.headers);
+  if (after !== undefined) detail.retryAfter = after;
+  const limits = rateLimitHeaders(response.headers);
+  if (limits) detail.limits = limits;
   if (response.status === 401 || response.status === 403) {
-    throw new RobloxError(`${request.what}: Roblox refused the key (HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ""}). It needs ${request.permission}, for this experience: the user adds it to the key in the Creator Hub (Open Cloud, API Keys)`);
+    throw new RobloxHttpError(`${request.what}: Roblox refused the key (HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ""}). It needs ${request.permission}, for this experience: the user adds it to the key in the Creator Hub (Open Cloud, API Keys)`, detail);
   }
   if (response.status === 404 && request.allow404) return { status: 404, headers: response.headers, text };
-  if (response.status === 404) throw new RobloxError(`${request.what}: not found (404)`);
-  if (response.status === 429) throw new RobloxError(`${request.what}: Roblox's rate limit (HTTP 429): wait a little and try again`);
-  if (!response.ok) throw new RobloxError(`${request.what}: HTTP ${response.status} ${text.slice(0, 300)}`);
+  if (response.status === 404) throw new RobloxHttpError(`${request.what}: not found (404)`, detail);
+  if (response.status === 429) throw new RobloxHttpError(`${request.what}: Roblox's rate limit (HTTP 429): ${after !== undefined ? `try again in ${after} s` : "wait a little and try again"}`, detail);
+  if (!response.ok) throw new RobloxHttpError(`${request.what}: HTTP ${response.status} ${text.slice(0, 300)}`, detail);
   let json: any;
   try {
     json = text ? JSON.parse(text) : undefined;

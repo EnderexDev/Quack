@@ -9,6 +9,7 @@ import { LOCALIZATION_OPS } from "./localization.js";
 import { ANALYTICS_OPS } from "./analytics.js";
 import { MEMORY_STORE_OPS } from "./memorystore.js";
 import { MESSAGING_OPS } from "./messaging.js";
+import { OBSERVABILITY_OPS } from "./observability.js";
 import { ORDERED_OPS } from "./ordered.js";
 import { RESTRICTION_OPS } from "./restrictions.js";
 import { SERVER_OPS } from "./servers.js";
@@ -76,6 +77,7 @@ const OPS: Record<string, CloudOp> = {
   ...MEMORY_STORE_OPS,
   ...ORDERED_OPS,
   ...RESTRICTION_OPS,
+  ...OBSERVABILITY_OPS,
 };
 
 /** Adds operations (each phase registers its own); a name is never replaced */

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { errorPlace, nodeForPath } from "../analyze/probe.js";
-import { loadTree } from "../analyze/tree.js";
+import { productionErrorAt } from "../analyze/probe.js";
+import { loadTree, type GameTree } from "../analyze/tree.js";
 import { errorCounts, errorDetails, type ProductionError } from "../cloud/analytics.js";
 import type { CloudContext } from "../cloud/ops.js";
 import type { RegisteredPlace } from "../hub/registry.js";
@@ -217,15 +217,15 @@ export class ErrorsWatch {
 
   /** The file and line an error points at, in the place's folder */
   private fileOf(folder: string, e: ProductionError): string | undefined {
-    const at = errorPlace({ m: e.message ?? "", t: e.stacktrace ?? "", s: "", g: "" });
-    if (!at) return undefined;
+    const error = { message: e.message, stacktrace: e.stacktrace };
+    // no path in the message or the stack: no tree to load
+    if (!productionErrorAt(undefined, undefined, error)) return undefined;
+    let tree: GameTree | undefined;
     try {
-      const tree = loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json"));
-      const node = nodeForPath(tree, at.path);
-      if (node?.file) return `${path.relative(folder, node.file).replace(/\\/g, "/")}:${at.line}`;
+      tree = loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json"));
     } catch {
       // the instance path is all there is
     }
-    return `${at.path}:${at.line}`;
+    return productionErrorAt(tree, folder, error);
   }
 }

@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { PassThrough } from "node:stream";
-import { afterPlay, runControl, type ControlContext } from "../control/commands.js";
+import { afterPlay, helpText, runControl, type ControlContext } from "../control/commands.js";
 import { serveMcp } from "../control/mcp.js";
 import { instructions, rule } from "../control/rule.js";
 import { checkTool, guardAnswer } from "../control/guard.js";
@@ -544,7 +544,7 @@ function mcpSession(port: number, cwd = os.tmpdir()) {
 }
 
 /** The eight Studio calls an AI makes most (a month of chrrxs use, 08/11/26), by the same names, then a click by path, a wait and a recording */
-const STUDIO_TOOLS = ["eval_server_runtime", "eval_client_runtime", "production_errors", "probe", "execute_luau", "solo_playtest", "capture_screenshot", "get_runtime_logs", "simulate_keyboard_input", "set_device_simulator", "click_gui", "wait_for", "record", "inspect_gui", "verify_sync", "analyze", "test", "studio_changes", "perf_sample", "set_logpoint", "export_rbxm", "import_rbxm", "find_instances", "inspect_instance", "set_properties", "simulate_conditions", "script_tabs", "capture_devices", "test_profile", "simulate_mouse_input", "get_roblox_docs", "search_assets", "get_asset_details", "get_asset_thumbnail", "preview_asset", "insert_asset", "upload_asset", "get_memory_breakdown", "capture_script_profiler", "get_scene_analysis", "capture_micro_profiler", "get_request_status", "get_place_info", "list_place_versions", "download_place", "open_place", "selection", "generate_model", "badges", "developer_products", "game_passes", "localization", "analytics_query", "move_player", "get_universe", "update_universe", "restart_servers", "publish_message", "memory_store_sorted_map", "memory_store_queue", "flush_memory_store", "ordered_data_store", "user_restriction", "datastore", "experience_config", "cloud_permissions", "luau_run"];
+const STUDIO_TOOLS = ["eval_server_runtime", "eval_client_runtime", "production_errors", "production_sessions", "production_session_logs", "probe", "execute_luau", "solo_playtest", "capture_screenshot", "get_runtime_logs", "simulate_keyboard_input", "set_device_simulator", "click_gui", "wait_for", "record", "inspect_gui", "verify_sync", "analyze", "test", "studio_changes", "perf_sample", "set_logpoint", "export_rbxm", "import_rbxm", "find_instances", "inspect_instance", "set_properties", "simulate_conditions", "script_tabs", "capture_devices", "test_profile", "simulate_mouse_input", "get_roblox_docs", "search_assets", "get_asset_details", "get_asset_thumbnail", "preview_asset", "insert_asset", "upload_asset", "get_memory_breakdown", "capture_script_profiler", "get_scene_analysis", "capture_micro_profiler", "get_request_status", "get_place_info", "list_place_versions", "download_place", "open_place", "selection", "generate_model", "badges", "developer_products", "game_passes", "localization", "analytics_query", "move_player", "get_universe", "update_universe", "restart_servers", "publish_message", "memory_store_sorted_map", "memory_store_queue", "flush_memory_store", "ordered_data_store", "user_restriction", "datastore", "experience_config", "cloud_permissions", "luau_run"];
 
 test("mcp: initialize carries the instructions, and the tools are the reading ones, wait, play and the Studio tools", { timeout: 15000 }, async () => {
   const mcp = mcpSession(await freePort());
@@ -586,9 +586,11 @@ test("rule: one text for the CLI, the app and the MCP, between markers carrying 
   assert.match(official.text, new RegExp(`^<!-- quack-rule ${official.version} -->\\n[\\s\\S]+\\n<!-- /quack-rule -->$`));
   assert.match(official.text, /`quack --help`/);
   assert.ok(!/quackdev/.test(official.text), "Official names only its own command");
-  for (const tool of ["status", "wait", "verify_sync", "conflicts", "solo_playtest", "eval_server_runtime", "execute_luau", "click_gui", "wait_for", "set_logpoint", "perf_sample", "play", "test_profile", "get_roblox_docs", "search_assets", "preview_asset", "insert_asset", "upload_asset", "capture_script_profiler", "get_memory_breakdown", "get_scene_analysis"]) {
+  for (const tool of ["status", "wait", "verify_sync", "conflicts", "solo_playtest", "eval_server_runtime", "execute_luau", "click_gui", "wait_for", "set_logpoint", "perf_sample", "play", "test_profile", "get_roblox_docs", "search_assets", "preview_asset", "insert_asset", "upload_asset", "capture_script_profiler", "get_memory_breakdown", "get_scene_analysis", "production_sessions", "production_session_logs"]) {
     assert.ok(dev.text.includes(`\`${tool}\``), `the rule names ${tool}`);
   }
+  for (const command of ["play-sessions [place]", "session-logs <session id>"]) assert.ok(helpText(flavorInfo("dev")).includes(command), `--help lists ${command}`);
+  assert.ok(dev.text.includes("`quackdev play-sessions`") && dev.text.includes("`quackdev session-logs <id>`"), "the rule names the commands");
 
   const prompt = (await run("rule", "--prompt", "--json")).json();
   assert.equal(prompt.version, dev.version);

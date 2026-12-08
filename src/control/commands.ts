@@ -17,10 +17,12 @@ import {
 import { BADGE_COST } from "../cloud/economy.js";
 import { lintTranslations, LOC_TABLE_MAX } from "../cloud/localization.js";
 import { ANALYTICS_KINDS, defaultAnalyticsBody } from "../cloud/analytics.js";
+import { RobloxHttpError } from "../cloud/http.js";
+import { isRetryStatus, medianWindow, QUERY_MAX, rateWindows, relevantSessions, spanText, sampleSessions, SESSION_SAMPLE_MAX, summarizeByVersion, TOTAL_CAP, versionColumn, WINDOW_DAYS_MAX, windowStart, windowStartHours, type LogLine, type PlaySession, type VersionColumn, type VersionSummary } from "../cloud/observability.js";
 import { projectRoot, runAnalyze } from "../analyze/command.js";
 import { projectFileOf, sourcemapFromProject } from "../analyze/project.js";
-import type { SourcemapNode } from "../analyze/tree.js";
-import { buttonsCode, errorPlace, installCode, nodeForPath, probeErrorLine, probeErrors, readCode, removeCode, requireCode, signature, type CollectedError } from "../analyze/probe.js";
+import type { GameTree, SourcemapNode } from "../analyze/tree.js";
+import { buttonsCode, installCode, probeErrorLine, productionErrorAt, probeErrors, readCode, removeCode, requireCode, signature, type CollectedError } from "../analyze/probe.js";
 import { loadTree } from "../analyze/tree.js";
 import { FINDINGS_EXIT, runPrecommit } from "../auto/precommit.js";
 import { runTestCommand } from "../quacktest/command.js";
@@ -130,6 +132,8 @@ interface Options {
   limit?: string;
   /** errors: how many days back */
   days?: string;
+  /** play-sessions, session-logs: the window in hours instead of days */
+  hours?: string;
   hidden: boolean;
   button?: string;
   space?: string;
@@ -258,6 +262,21 @@ interface Options {
   task?: string;
   rush: boolean;
   client?: string;
+  /** sessions, session-logs: the play session filters, two versions side by side, a log's text */
+  search?: string;
+  platform?: string;
+  os?: string;
+  crashed: boolean;
+  minFpsBelow?: string;
+  memoryAbove?: string;
+  shorterThan?: string;
+  event?: string;
+  funnel?: string;
+  step?: string;
+  supportReport: boolean;
+  compare?: string;
+  server: boolean;
+  severity?: string;
   /** What follows `--`: the command queue publish runs when Studio is its turn */
   command: string[];
 }
@@ -318,6 +337,7 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       depth: { type: "string" },
       limit: { type: "string" },
       days: { type: "string" },
+      hours: { type: "string" },
       hidden: { type: "boolean" },
       button: { type: "string" },
       space: { type: "string" },
@@ -430,6 +450,20 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       task: { type: "string" },
       rush: { type: "boolean" },
       client: { type: "string" },
+      search: { type: "string" },
+      platform: { type: "string" },
+      os: { type: "string" },
+      crashed: { type: "boolean" },
+      "min-fps-below": { type: "string" },
+      "memory-above": { type: "string" },
+      "shorter-than": { type: "string" },
+      event: { type: "string" },
+      funnel: { type: "string" },
+      step: { type: "string" },
+      "support-report": { type: "boolean" },
+      compare: { type: "string" },
+      server: { type: "boolean" },
+      severity: { type: "string" },
     },
   });
   const number = (name: "idle" | "timeout"): number | undefined => {
@@ -488,6 +522,7 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       depth: values.depth,
       limit: values.limit,
       days: values.days,
+      hours: values.hours,
       hidden: values.hidden === true,
       button: values.button,
       space: values.space,
@@ -600,6 +635,20 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       task: values.task,
       rush: values.rush === true,
       client: values.client,
+      search: values.search,
+      platform: values.platform,
+      os: values.os,
+      crashed: values.crashed === true,
+      minFpsBelow: values["min-fps-below"],
+      memoryAbove: values["memory-above"],
+      shorterThan: values["shorter-than"],
+      event: values.event,
+      funnel: values.funnel,
+      step: values.step,
+      supportReport: values["support-report"] === true,
+      compare: values.compare,
+      server: values.server === true,
+      severity: values.severity,
       command: trailing,
     },
   };
@@ -869,9 +918,30 @@ Open Cloud (run by the hub with its key; a create, change or delete asks you in 
                             frequent first (Error Reporting, read-only): count, client or server,
                             the message, and the script file and line in the place's folder
                             The Analytics Query API, read-only (default: daily active users, 3 days)
+  play-sessions [place] [--days <n> | --hours <n>] [--version <n|latest>] [--platform <Phone,...>] [--os <iOS,...>]
+           [--crashed] [--min-fps-below <fps>] [--memory-above <MB>] [--shorter-than <s>]
+           [--event <a,b>] [--funnel <name> [--step <n>]] [--support-report] [--limit <n>]
+                            The live game's play sessions (Observability, read-only): how many
+                            match, crash rate, median min fps, memory and duration per version,
+                            and the sessions worth reading first (crashed, those with a log,
+                            lowest fps)
+  play-sessions [place] --compare <old>,<new> | --compare latest   Two versions of one place side by
+                            side: crash rate from Roblox's exact counts, each version in its own
+                            window ending where the medians end (a version with a count at
+                            Roblox's 10,000 cap narrows its own window, down to an hour), and fps,
+                            memory and duration medians over finished sessions; says the
+                            requests it made
+  session-logs <session id> [place] [--search <text>] [--server] [--severity <error,warning,...|all>]
+                            One session's client log (warnings and errors), each line with its
+                            script file and line; --server adds its game server's log in the
+                            session's time
+  session-logs [place] --search <text> [the play-sessions filters]   Looks for the text in the logs
+                            of up to ${SESSION_SAMPLE_MAX} matching sessions: in how many, on which device and version
 The live game (Open Cloud, run by the hub with its key; every change asks the user in Quack's app
 and runs only after their Accept. [place] is the last argument and names the experience
-through its place; --universe <id> names it instead)
+through its place; --universe <id> names it instead. Left out: the place whose folder you run in,
+else the only one registered; errors, play-sessions and session-logs also take a folder this hub
+does not register, by the place its sourcemap.json names)
   universe [get] [place]    The experience's settings: visibility, voice, devices, private servers
   universe set [place] --props=<json>   Change them, by Open Cloud name: voiceChatEnabled,
                             desktopEnabled, mobileEnabled, tabletEnabled, consoleEnabled, vrEnabled,
@@ -1165,6 +1235,10 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
       return analyticsCommand(ctx, options, args);
     case "errors":
       return errorsCommand(ctx, options, args[0]);
+    case "play-sessions":
+      return sessionsCommand(ctx, options, args[0]);
+    case "session-logs":
+      return sessionLogsCommand(ctx, options, args);
     case "rule": {
       const { version, text } = rule(ctx.info);
       const body = options.prompt ? rulePrompt(ctx.info) : text;
@@ -1358,6 +1432,14 @@ const sameOrInside = (folder: string, target: string) => {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
 
+/** The registered place whose folder holds the cwd (the innermost one) */
+function placeHoldingCwd(ctx: ControlContext, places: Place[]): Place | undefined {
+  const cwd = process.platform === "win32" ? ctx.cwd.toLowerCase() : ctx.cwd;
+  return places
+    .filter((p) => sameOrInside(process.platform === "win32" ? p.folder.toLowerCase() : p.folder, cwd))
+    .sort((a, b) => b.folder.length - a.folder.length)[0];
+}
+
 /** An id, a name or part of one; none: the place whose folder holds the cwd, or the only one */
 async function resolvePlace(ctx: ControlContext, query: string | undefined, state?: any): Promise<Place> {
   state ??= await ctx.client.get("/api/state");
@@ -1365,10 +1447,7 @@ async function resolvePlace(ctx: ControlContext, query: string | undefined, stat
   if (places.length === 0) throw new UsageError(`No place is registered with ${ctx.info.appName}.`);
   const list = () => places.map((p) => `  ${placeLabel(p)}`).join("\n");
   if (!query) {
-    const cwd = process.platform === "win32" ? ctx.cwd.toLowerCase() : ctx.cwd;
-    const here = places
-      .filter((p) => sameOrInside(process.platform === "win32" ? p.folder.toLowerCase() : p.folder, cwd))
-      .sort((a, b) => b.folder.length - a.folder.length)[0];
+    const here = placeHoldingCwd(ctx, places);
     if (here) return here;
     if (places.length === 1) return places[0];
     throw new UsageError(`Which place? Name one, or run this inside its folder:\n${list()}`);
@@ -2800,7 +2879,13 @@ async function cloudCall(ctx: ControlContext, op: string, args: Record<string, u
     throw error;
   }
   if (typeof answer?.error === "string") {
-    const error = new RobloxError(answer.error);
+    // The status, retry-after and limit headers the hub passed on, when Roblox's answer was an HTTP error
+    const detail = {
+      ...(typeof answer.status === "number" ? { status: answer.status } : {}),
+      ...(typeof answer.retryAfter === "number" ? { retryAfter: answer.retryAfter } : {}),
+      ...(answer.limits && typeof answer.limits === "object" ? { limits: answer.limits as Record<string, string> } : {}),
+    };
+    const error = Object.keys(detail).length ? new RobloxHttpError(answer.error, detail) : new RobloxError(answer.error);
     error.pending = answer.pending === true;
     throw error;
   }
@@ -3173,36 +3258,12 @@ async function sourcemapCommand(ctx: ControlContext, options: Options, folder: s
  * message or the stack, mapped as the probe maps a play's errors)
  */
 async function errorsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
-  const universeId = await universeOf(ctx, options, query);
+  const universeId = (await universeTarget(ctx, options, query, true)).universeId;
   const days = options.days === undefined ? 3 : wholeOption(options.days, "days")!;
   const limit = options.limit === undefined ? 20 : positiveInt(options.limit, "limit")!;
-  const place = options.universe === undefined ? await resolvePlace(ctx, query).catch(() => undefined) : undefined;
   const r = await cloudCall(ctx, "errors.list", { universeId, days, limit });
-  // the place's synced folder, or the project the command runs in (a place the other hub syncs)
-  // when its sourcemap's stamped place is in the same experience: another game's tree would name other files
-  const own = async (): Promise<string | undefined> => {
-    const root = projectRoot(ctx.cwd);
-    if (!root) return undefined;
-    let stamped: unknown;
-    try {
-      const map = JSON.parse(fs.readFileSync(path.join(root, "sourcemap.json"), "utf8"));
-      stamped = map?._quack?.placeId ?? map?._azul?.placeId;
-    } catch {
-      return undefined;
-    }
-    if (typeof stamped !== "number" || stamped <= 0) return undefined;
-    const same = await universeOf(ctx, { ...options, universe: undefined }, String(stamped)).then((u) => u === universeId, () => false);
-    return same ? root : undefined;
-  };
-  const folder = place?.folder && fs.existsSync(path.join(place.folder, "sync")) ? place.folder : await own();
-  const tree = folder ? loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json")) : undefined;
-  const fileOf = (e: { message?: string; stacktrace?: string }): string | undefined => {
-    const at = errorPlace({ m: e.message ?? "", t: e.stacktrace ?? "", s: "", g: "" });
-    if (!at) return undefined;
-    const node = tree ? nodeForPath(tree, at.path) : null;
-    return node?.file && folder ? `${path.relative(folder, node.file).replace(/\\/g, "/")}:${at.line}` : `${at.path}:${at.line}`;
-  };
-  const errors = (r.errors ?? []).map((e: any) => ({ ...e, at: fileOf(e) }));
+  const { folder, tree } = await productionTree(ctx, options, query, universeId);
+  const errors = (r.errors ?? []).map((e: any) => ({ ...e, at: productionErrorAt(tree, folder, e) }));
   if (options.json) {
     ctx.out(JSON.stringify({ ...r, errors }, null, 2));
     return EXIT.ok;
@@ -3211,6 +3272,467 @@ async function errorsCommand(ctx: ControlContext, options: Options, query: strin
   for (const e of errors) {
     const message = (e.message ?? "(no log kept for it in these days)").replace(/^.+?:\d+: /, "").split("\n")[0];
     ctx.out(`${String(e.count).padStart(7)}  ${(e.source ?? "?").toLowerCase().padEnd(6)}  ${e.at ?? "(no script)"}  ${message}`);
+  }
+  return EXIT.ok;
+}
+
+/**
+ * The tree a live game's errors are mapped against: the place's synced folder, or the project the
+ * command runs in (a place the other hub syncs) when its sourcemap's stamped place is in the same
+ * experience: another game's tree would name other files
+ */
+async function productionTree(ctx: ControlContext, options: Options, query: string | undefined, universeId: number): Promise<{ folder?: string; tree?: GameTree; why?: string }> {
+  const place = options.universe === undefined ? (await targetPlace(ctx, query, true).catch(() => undefined))?.place : undefined;
+  // The folder the command runs in, when its stamped place is in the same experience; else why not
+  const own = async (): Promise<{ root?: string; why?: string }> => {
+    const { root, placeId: stamped, why } = folderPlaceStamp(ctx.cwd);
+    if (!root || stamped === undefined) return { why };
+    let other: number;
+    try {
+      other = await universeOfPlace(ctx, String(stamped));
+    } catch {
+      return { why: `Roblox did not say which experience place ${stamped} (this folder's) is in` };
+    }
+    return other === universeId ? { root } : { why: `this folder syncs place ${stamped}, of universe ${other}, not universe ${universeId}` };
+  };
+  const mine = place?.folder && fs.existsSync(path.join(place.folder, "sync")) ? { root: place.folder } : await own();
+  const folder = mine.root;
+  const tree = folder ? loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json")) : undefined;
+  return { folder, tree, ...(mine.why ? { why: mine.why } : {}) };
+}
+
+/**
+ * The place the synced folder holding `from` was written for: its sourcemap.json's stamp
+ * (Quack's _quack, or the older _azul), registered in this hub or not; else why there is none
+ */
+function folderPlaceStamp(from: string): { root?: string; placeId?: number; why?: string } {
+  const root = projectRoot(from);
+  if (!root) return { why: `${from} is not inside a synced place's folder` };
+  let stamped: unknown;
+  try {
+    const map = JSON.parse(fs.readFileSync(path.join(root, "sourcemap.json"), "utf8"));
+    stamped = map?._quack?.placeId ?? map?._azul?.placeId;
+  } catch {
+    return { root, why: `${root} has no readable sourcemap.json` };
+  }
+  if (typeof stamped !== "number" || !Number.isSafeInteger(stamped) || stamped <= 0) return { root, why: `the sourcemap.json of ${root} names no place` };
+  return { root, placeId: stamped };
+}
+
+/**
+ * The place a live-game read is about, and how it was picked: the one named (a number as is,
+ * registered or not); else the registered place whose folder holds the cwd; else, for a read
+ * (`stamp`), the place the cwd's synced folder is stamped with (a folder another hub syncs); else
+ * the only registered place
+ */
+async function targetPlace(ctx: ControlContext, query: string | undefined, stamp: boolean): Promise<{ placeId: string; place?: Place; how: "named" | "folder" | "stamp" | "only" }> {
+  if (query && /^\d+$/.test(query)) return { placeId: query, place: await resolvePlace(ctx, query).catch(() => undefined), how: "named" };
+  if (query) {
+    const place = await resolvePlace(ctx, query);
+    return { placeId: place.placeId, place, how: "named" };
+  }
+  const state = await ctx.client.get("/api/state");
+  const here = placeHoldingCwd(ctx, state.places ?? []);
+  if (here) return { placeId: here.placeId, place: here, how: "folder" };
+  const stamped = stamp ? folderPlaceStamp(ctx.cwd).placeId : undefined;
+  if (stamped !== undefined) return { placeId: String(stamped), how: "stamp" };
+  const only = await resolvePlace(ctx, undefined, state);
+  return { placeId: only.placeId, place: only, how: "only" };
+}
+
+/** A comma list from an option: "Phone, Tablet" is ["Phone", "Tablet"] */
+const commaList = (value: string | undefined) => (value === undefined ? undefined : value.split(",").map((s) => s.trim()).filter(Boolean));
+
+function amountOption(value: string | undefined, name: string): number | undefined {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!value.trim() || !Number.isFinite(n) || n < 0) throw new UsageError(`--${name} must be a number, 0 or more`);
+  return n;
+}
+
+/**
+ * The play session filters of play-sessions and session-logs, from their simple names to the query's
+ * own fields (the hub checks each one again). The version is added by the caller, with its place
+ */
+function sessionFilters(options: Options, now: number): Record<string, unknown> {
+  if (options.days !== undefined && options.hours !== undefined) throw new UsageError("give --days or --hours, not both");
+  const days = options.days === undefined ? 7 : wholeOption(options.days, "days")!;
+  const q: Record<string, unknown> = { startTime: options.hours !== undefined ? windowStartHours(now, wholeOption(options.hours, "hours")!) : windowStart(now, days) };
+  if (options.platform !== undefined) q.platforms = commaList(options.platform);
+  if (options.os !== undefined) q.operatingSystems = commaList(options.os);
+  if (options.crashed) q.exitReasons = ["Crashed"];
+  const fps = amountOption(options.minFpsBelow, "min-fps-below");
+  if (fps !== undefined) q.minFps = { max: fps };
+  const memory = amountOption(options.memoryAbove, "memory-above");
+  if (memory !== undefined) q.clientUsedMemoryMegabytes = { min: memory };
+  const shorter = amountOption(options.shorterThan, "shorter-than");
+  if (shorter !== undefined) q.durationMilliseconds = { max: shorter * 1000 };
+  if (options.event !== undefined) q.customEventNames = commaList(options.event);
+  if (options.step !== undefined && options.funnel === undefined) throw new UsageError("--step needs --funnel");
+  if (options.funnel !== undefined) q.funnelName = options.funnel;
+  if (options.step !== undefined) q.largestStep = wholeOption(options.step, "step");
+  if (options.supportReport) q.hasPlayerSupportRequest = true;
+  return q;
+}
+
+/**
+ * The place a version number belongs to (a version is per place: version 120 alone would match
+ * every place's 120) and the numbers asked: --in-place, else the place the universe came from
+ * (named, or the folder's), else the most played place of the experience. "latest" and "previous"
+ * are its two newest played versions. `requests` and `retried`: what it asked Roblox
+ */
+async function versionsOfPlace(ctx: ControlContext, options: Options, fromPlace: string | undefined, universeId: number, wanted: string[]): Promise<{ placeId: number; placeName?: string; versions: number[]; requests: number; retried: number }> {
+  let placeId: number | undefined;
+  if (options.inPlace !== undefined) {
+    placeId = Number(options.inPlace);
+    if (!Number.isSafeInteger(placeId) || placeId <= 0) throw new UsageError("--in-place must be a place id");
+  } else if (fromPlace !== undefined) placeId = Number(fromPlace);
+  const named = wanted.every((w) => /^\d+$/.test(w));
+  if (named && placeId !== undefined) return { placeId, versions: wanted.map(Number), requests: 0, retried: 0 };
+  const played = await cloudCall(ctx, "sessions.places", { universeId });
+  const place = placeId !== undefined ? played.places.find((p: any) => Number(p.placeId) === placeId) : played.places[0];
+  if (!place) throw new Error(placeId !== undefined ? `place ${placeId} has no play session in the last 30 days of universe ${universeId}` : `universe ${universeId} has no play session in the last 30 days`);
+  const versions = wanted.map((w) => {
+    if (/^\d+$/.test(w)) return Number(w);
+    const at = w === "latest" ? 0 : w === "previous" ? 1 : -1;
+    if (at < 0) throw new UsageError(`a version is a number, latest or previous (not ${w})`);
+    const v = place.versions[at];
+    if (typeof v !== "number") throw new Error(`place ${place.placeId} has no ${w} version among those played in the last 30 days`);
+    return v;
+  });
+  return { placeId: Number(place.placeId), placeName: place.placeName || undefined, versions, requests: 1, retried: played.retried ?? 0 };
+}
+
+/**
+ * A place's name with no request of its own: the played places' answer when the command read it,
+ * else the sessions it read of that place (a version given with its place skips the played places)
+ */
+const placeNameOf = (placeId: number, known: string | undefined, sessions: PlaySession[]) =>
+  known ?? (sessions.find((s) => Number(s.placeId) === placeId && s.placeName)?.placeName || undefined);
+
+const fmtTotal = (n: number) => (n >= TOTAL_CAP ? `${TOTAL_CAP.toLocaleString("en-US")}+` : n.toLocaleString("en-US"));
+const fmtPct = (r: number | null) => (r === null ? "-" : `${(r * 100).toFixed(1)}%`);
+/** A window's start: the day, or the day and time (UTC) when the window is in hours or was narrowed */
+const fmtSince = (iso: unknown, withTime: boolean) => (withTime ? `${String(iso).slice(0, 16).replace("T", " ")} UTC` : String(iso).slice(0, 10));
+const fmtNum = (n: number | null | undefined, digits = 0) => (n === null || n === undefined ? "-" : n.toFixed(digits));
+function fmtDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "-";
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+}
+/** How long a median sample's start times spread: seconds and minutes under an hour, then hours or days */
+const sampleSpan = (ms: number) => (ms < 3600_000 ? fmtDuration(ms) : spanText(ms));
+
+/** One session in a line: what it was played on, how it ended, its worst moments */
+function sessionLine(s: PlaySession): string {
+  const device = [s.platform, s.os].filter(Boolean).join("/") || "?";
+  const memory = typeof s.clientUsedMemoryMegabytes === "number"
+    // clientUsedMemoryPercentage is a fraction, 0 to 1 (measured live 08/12/26: 1726 MB of 8125 MB is 0.2124)
+    ? `mem ${s.clientUsedMemoryMegabytes} MB${typeof s.clientUsedMemoryPercentage === "number" ? ` (${Math.round(s.clientUsedMemoryPercentage * 100)}% of ${s.clientDeviceRamMegabytes ?? "?"} MB)` : ""}`
+    : "mem -";
+  const extra = [
+    s.customEventNames?.length ? `events ${s.customEventNames.slice(0, 5).join(",")}` : "",
+    s.funnelProgresses?.length ? `funnel ${s.funnelProgresses.map((f) => `${f.funnelName}@${f.step}`).join(",")}` : "",
+    s.playerSupportRequestIds?.length ? `support ${s.playerSupportRequestIds.join(",")}` : "",
+    s.hasSessionLog ? "" : "no log",
+  ].filter(Boolean).join("  ");
+  return `${s.playSessionId}  ${String(s.startedTime).slice(0, 16).replace("T", " ")}  v${s.placeVersion ?? "?"}  ${device}  ${s.exitReason ?? "?"}  ${fmtDuration(s.durationMilliseconds)}  min fps ${fmtNum(s.minFps)}  ${memory}${extra ? `  ${extra}` : ""}`;
+}
+
+/**
+ * play-sessions: the live game's play sessions (Observability): how many match, a summary per
+ * version, the ones worth reading first; or two versions side by side (--compare)
+ */
+async function sessionsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
+  const target = await universeTarget(ctx, options, query, true);
+  const { universeId } = target;
+  const limit = options.limit === undefined ? 10 : positiveInt(options.limit, "limit")!;
+  if (limit > 50) throw new UsageError("--limit is at most 50");
+  const now = Date.now();
+  const filters = sessionFilters(options, now);
+  const since = (iso: unknown, withTime = options.hours !== undefined) => fmtSince(iso, withTime);
+  if (options.compare !== undefined) {
+    if (options.crashed) throw new UsageError("--compare measures the crash rate itself: leave --crashed out");
+    if (options.version !== undefined) throw new UsageError("give --compare or --version, not both");
+    const wanted = options.compare.trim() === "latest" ? ["previous", "latest"] : commaList(options.compare)!;
+    if (wanted.length !== 2) throw new UsageError("--compare takes two versions: <old>,<new> (or latest: the two newest)");
+    const where = await versionsOfPlace(ctx, options, target.fromPlace, universeId, wanted);
+    const { placeId, versions } = where;
+    let placeName = where.placeName;
+    const base = (version: number) => ({ ...filters, placeIds: [placeId], placeVersions: [version] });
+    let limits: Record<string, string> | undefined;
+    // Every request the compare makes, and the hub's retries of them (each one more request Roblox counts)
+    let requests = where.requests;
+    let retried = where.retried;
+    const ask = async (q: Record<string, unknown>) => {
+      const r = await cloudCall(ctx, "sessions.query", { universeId, query: q });
+      requests++;
+      retried += r.retried ?? 0;
+      limits = r.limits ?? limits;
+      return r;
+    };
+    // The medians: finished sessions only, that started early enough to have ended (the newest
+    // 500 of a live version are mostly short ones that ended first), the same window for both.
+    // The crash rates end where the medians end, for the same reason
+    const fromMs = Date.parse(String(filters.startTime));
+    const medians = { ...medianWindow(fromMs, now), exitReasons: ["Crashed", "Ended"] };
+    const endMs = Date.parse(medians.endTime);
+    const count = async (version: number, exit: "Crashed" | "Ended", startMs: number) =>
+      (await ask({ ...base(version), startTime: new Date(startMs).toISOString(), endTime: medians.endTime, exitReasons: [exit] })).totalCount as number;
+    // Every session of each version in the window (to now), and its crashed and ended counts in the rate window
+    const totals: number[] = [];
+    const first: { crashed: number; ended: number }[] = [];
+    for (const version of versions) {
+      totals.push((await ask(base(version))).totalCount);
+      first.push({ crashed: await count(version, "Crashed", fromMs), ended: await count(version, "Ended", fromMs) });
+    }
+    // A count at Roblox's 10,000 cap: that version's window narrows until its crashed and ended are exact
+    const rate = await rateWindows(fromMs, endMs, first, (v, exit, startMs) => count(versions[v], exit, startMs));
+    const columns: (VersionColumn & { medianSample: { sessions: number; oldestStartedTime: string | null; newestStartedTime: string | null } })[] = [];
+    for (const [i, version] of versions.entries()) {
+      const sample: PlaySession[] = (await ask({ ...base(version), ...medians })).playSessions ?? [];
+      placeName = placeNameOf(placeId, placeName, sample);
+      // When the sample's sessions started: a live check that endTime filters on the start time
+      const starts = sample.map((s) => s.startedTime).filter((t) => Number.isFinite(Date.parse(t))).sort((x, y) => Date.parse(x) - Date.parse(y));
+      const w = rate.windows[i];
+      columns.push({
+        ...versionColumn({ version, total: totals[i], crashed: w.crashed, ended: w.ended, sample }, w.note),
+        medianSample: { sessions: sample.length, oldestStartedTime: starts[0] ?? null, newestStartedTime: starts.at(-1) ?? null },
+      });
+    }
+    const windows = rate.windows.map((w, i) => ({ version: versions[i], startTime: new Date(w.startMs).toISOString(), endTime: medians.endTime, narrowed: w.narrowed, ...(w.note ? { note: w.note } : {}) }));
+    if (options.json) {
+      ctx.out(JSON.stringify({
+        universeId, universeFrom: target.via, placeId, placeName, since: filters.startTime, filters,
+        rateWindows: windows, extraRequests: rate.extraRequests, requests, ...(retried ? { retried } : {}),
+        medianWindow: medians, columns, ...(limits ? { limits } : {}),
+      }, null, 2));
+      return EXIT.ok;
+    }
+    const [a, b] = columns;
+    const row = (label: string, x: string, y: string) => ctx.out(`  ${label.padEnd(24)}${x.padStart(24)}${y.padStart(24)}`);
+    // Where a version's rate window starts (UTC), and how long it is: every window ends at endMs
+    const windowCell = (w: { startMs: number }) => `${new Date(w.startMs).toISOString().slice(5, 16).replace("T", " ")}, ${spanText(endMs - w.startMs)}`;
+    ctx.out(`Universe ${universeId} (${target.via}), place ${placeName ? `${placeName} (${placeId})` : placeId}, sessions started since ${since(filters.startTime)}:`);
+    row("", `v${a.version}`, `v${b.version}`);
+    row("sessions", fmtTotal(a.total), fmtTotal(b.total));
+    row("crashed (exact)", `${fmtPct(a.exactCrashRate)} (${fmtTotal(a.exactCrashed)}/${fmtTotal(a.exactCrashed + a.exactEnded)})`, `${fmtPct(b.exactCrashRate)} (${fmtTotal(b.exactCrashed)}/${fmtTotal(b.exactCrashed + b.exactEnded)})`);
+    row("rate window from (UTC)", windowCell(rate.windows[0]), windowCell(rate.windows[1]));
+    row("median min fps", fmtNum(a.medianMinFps), fmtNum(b.medianMinFps));
+    row("median memory MB", fmtNum(a.medianMemoryMb), fmtNum(b.medianMemoryMb));
+    row("median duration", fmtDuration(a.medianDurationMs), fmtDuration(b.medianDurationMs));
+    row("medians over (finished)", String(a.finished), String(b.finished));
+    ctx.out(`Each crash rate counts the sessions of its version that started in its rate window; both windows end ${since(medians.endTime, true)}, ${spanText(now - endMs)} back, so those sessions had time to end.`);
+    const narrowed = windows.filter((w) => w.narrowed).map((w) => `v${w.version}`);
+    const kept = windows.filter((w) => !w.narrowed).map((w) => `v${w.version}`);
+    if (narrowed.length) {
+      const differ = windows[0].startTime !== windows[1].startTime;
+      ctx.out(`${differ ? "The two windows differ: " : ""}${narrowed.join(" and ")} had a count at Roblox's cap of ${TOTAL_CAP.toLocaleString("en-US")}, so ${narrowed.length > 1 ? "their windows were" : "its window was"} narrowed (${rate.extraRequests} more requests)${kept.length ? `; ${kept.join(" and ")} kept the whole window` : ""}.`);
+    }
+    for (const c of columns) if (c.crashRateNote) ctx.out(`v${c.version}: no exact crash rate, ${c.crashRateNote}.`);
+    // Roblox answers the sessions that started last before endTime, not a spread over the window:
+    // each sample says the span it really covers (live 08/12/26: 5 minutes for one version, 54 for the other)
+    ctx.out(`The medians are over each version's most recently started finished sessions (crashed or ended) before ${since(medians.endTime, true)}, at most ${QUERY_MAX} (Roblox answers no more):`);
+    const spans: number[] = [];
+    for (const c of columns) {
+      const { sessions: n, oldestStartedTime: oldest, newestStartedTime: newest } = c.medianSample;
+      if (!n || oldest === null || newest === null) ctx.out(`  v${c.version}: no finished session`);
+      else if (n === 1) ctx.out(`  v${c.version}: 1 session, started ${fmtSince(oldest, true)}`);
+      else {
+        const ms = Date.parse(newest) - Date.parse(oldest);
+        spans.push(ms);
+        ctx.out(`  v${c.version}: ${n} sessions started ${String(oldest).slice(0, 16).replace("T", " ")} to ${fmtSince(newest, true)} (${sampleSpan(ms)})`);
+      }
+    }
+    if (spans.length === 2 && Math.max(...spans) > 3 * Math.min(...spans)) {
+      ctx.out(`The two samples span ${sampleSpan(spans[0])} and ${sampleSpan(spans[1])}: the medians compare slices of different lengths.`);
+    }
+    ctx.out(`${requests} requests to Roblox${retried ? `, and ${retried} more: the hub's retries after an HTTP 502, 503 or 504` : ""}.`);
+    return EXIT.ok;
+  }
+  let retried = 0;
+  let where: Awaited<ReturnType<typeof versionsOfPlace>> | undefined;
+  if (options.version !== undefined) {
+    where = await versionsOfPlace(ctx, options, target.fromPlace, universeId, [options.version.trim()]);
+    retried += where.retried;
+    filters.placeIds = [where.placeId];
+    filters.placeVersions = where.versions;
+  }
+  const r = await cloudCall(ctx, "sessions.query", { universeId, query: filters });
+  retried += r.retried ?? 0;
+  const sessions: PlaySession[] = r.playSessions ?? [];
+  let placeNote = ", every place,";
+  if (where) {
+    const placeName = placeNameOf(where.placeId, where.placeName, sessions);
+    placeNote = ` in place ${placeName ? `${placeName} (${where.placeId})` : where.placeId} version ${where.versions[0]}`;
+  }
+  const byVersion = summarizeByVersion(sessions);
+  const top = relevantSessions(sessions, limit);
+  if (options.json) {
+    ctx.out(JSON.stringify({ universeId, universeFrom: target.via, query: r.query, totalCount: r.totalCount, answered: sessions.length, byVersion, sessions: top, ...(r.limits ? { limits: r.limits } : {}), ...(retried ? { retried } : {}) }, null, 2));
+    return EXIT.ok;
+  }
+  const startedAt = (s: PlaySession) => String(s.startedTime).slice(0, 16).replace("T", " ");
+  const answered = sessions.length === 1
+    ? `answered 1, started ${startedAt(sessions[0])}`
+    : `answered the ${sessions.length} most recently started${sessions.length ? ` (started ${startedAt(sessions[sessions.length - 1])} to ${startedAt(sessions[0])})` : ""}`;
+  ctx.out(`${fmtTotal(r.totalCount)} ${r.totalCount === 1 ? "session matches" : "sessions match"} in universe ${universeId} (${target.via})${placeNote} since ${since(filters.startTime)}; Roblox ${answered}.`);
+  if (retried) ctx.out(retriedLine(retried));
+  if (!sessions.length) return EXIT.ok;
+  // A version number is per place: each row names its place
+  const label = (v: VersionSummary) => `${v.placeId === null ? "?" : v.placeName ? `${v.placeName} (${v.placeId})` : v.placeId} ${v.version === null ? "v?" : `v${v.version}`}`;
+  const width = Math.max(13, ...byVersion.map((v) => label(v).length + 2));
+  // A query that asks only some exit reasons (--crashed) would show the same share on every row: no crash column then
+  const exits = Array.isArray(filters.exitReasons) ? (filters.exitReasons as string[]) : undefined;
+  const crashCell = (text: string) => (exits ? "" : text.padStart(9));
+  ctx.out(`By place and version (${sessions.length === 1 ? "over that one session" : `over those ${sessions.length}`}; ${exits ? `medians over the finished ones; no crash rate: the query asks only ${exits.join(" and ").toLowerCase()} sessions` : "crash rate and medians over the finished ones"}):`);
+  ctx.out(`  ${"place version".padEnd(width)}${"sessions".padStart(9)}${"finished".padStart(10)}${crashCell("crashed")}${"min fps".padStart(9)}${"memory MB".padStart(11)}${"duration".padStart(10)}`);
+  for (const v of byVersion) {
+    ctx.out(`  ${label(v).padEnd(width)}${String(v.sessions).padStart(9)}${String(v.finished).padStart(10)}${crashCell(fmtPct(v.crashRate))}${fmtNum(v.medianMinFps).padStart(9)}${fmtNum(v.medianMemoryMb).padStart(11)}${fmtDuration(v.medianDurationMs).padStart(10)}`);
+  }
+  ctx.out(`The ${top.length === 1 ? "one" : top.length} worth reading first (crashed, then those with a log, then lowest fps; ${ctx.info.command} session-logs <id> reads one):`);
+  for (const s of top) ctx.out(`  ${sessionLine(s)}`);
+  return EXIT.ok;
+}
+
+const SEVERITY_NAMES = ["output", "info", "warning", "error"];
+
+/** The line that says a read passed only on the hub's retry (Roblox's upstream timing out) */
+const retriedLine = (n: number) => `(${n} ${n === 1 ? "request" : "requests"} passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504.)`;
+
+/** A log line with the script file and line it points at */
+function logLineText(l: LogLine & { at?: string }): string {
+  const when = String(l.messageTimestampMs).slice(11, 19);
+  const message = String(l.message ?? "").replace(/^.+?:\d+: /, "").split("\n")[0];
+  const repeats = (l.skippedCount ?? 0) > 0 ? `  (x${(l.skippedCount ?? 0) + 1})` : "";
+  return `${when}  ${(SEVERITY_NAMES[l.severity] ?? "?").padEnd(7)}  ${l.at ?? "(no script)"}  ${message}${repeats}`;
+}
+
+function severityArg(options: Options): string | string[] | undefined {
+  if (options.severity === undefined) return undefined;
+  return options.severity.trim() === "all" ? "all" : commaList(options.severity);
+}
+
+const isGuid = (s: string | undefined) => !!s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+
+/**
+ * session-logs: one play session's client log, each line mapped to its script file, with the
+ * game server's log of the same time (--server); or, with --search and no session, in how many of
+ * up to SESSION_SAMPLE_MAX matching sessions the text appears
+ */
+async function sessionLogsCommand(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
+  const sessionId = isGuid(args[0]) ? args[0] : undefined;
+  const query = sessionId ? args[1] : args[0];
+  const target = await universeTarget(ctx, options, query, true);
+  const { universeId } = target;
+  const severities = severityArg(options);
+  const search = options.search;
+  const { folder, tree, why } = await productionTree(ctx, options, query, universeId);
+  // Without the folder's tree a line keeps its instance path: the answer says so, and why
+  const mapping = tree ? { folder } : { note: `errors are not mapped to files: ${why ?? "no synced folder of this experience"}` };
+  const mappingLine = () => {
+    if (mapping.note) ctx.out(`(${mapping.note[0].toUpperCase()}${mapping.note.slice(1)}.)`);
+  };
+  const map = <T extends LogLine>(lines: T[]) => lines.map((l) => ({ ...l, at: productionErrorAt(tree, folder, { message: l.message, stacktrace: l.stackTrace, frames: l.structuredStackTrace }) }));
+  if (!sessionId) {
+    if (!search) throw new UsageError(`session-logs <session id> [place], or session-logs [place] --search <text> to look for it in up to ${SESSION_SAMPLE_MAX} sessions`);
+    const size = options.limit === undefined ? SESSION_SAMPLE_MAX : positiveInt(options.limit, "limit")!;
+    if (size > SESSION_SAMPLE_MAX) throw new UsageError(`--limit is at most ${SESSION_SAMPLE_MAX} sessions here: each one is a request`);
+    const filters: Record<string, unknown> = { ...sessionFilters(options, Date.now()), hasSessionLog: true };
+    // Reads Roblox answered only on the hub's retry (a 502, 503 or 504 first)
+    let retried = 0;
+    let where: Awaited<ReturnType<typeof versionsOfPlace>> | undefined;
+    if (options.version !== undefined) {
+      where = await versionsOfPlace(ctx, options, target.fromPlace, universeId, [options.version.trim()]);
+      retried += where.retried;
+      filters.placeIds = [where.placeId];
+      filters.placeVersions = where.versions;
+    }
+    const r = await cloudCall(ctx, "sessions.query", { universeId, query: filters });
+    retried += r.retried ?? 0;
+    let placeText = "every place";
+    if (where) {
+      const placeName = placeNameOf(where.placeId, where.placeName, r.playSessions ?? []);
+      placeText = `place ${placeName ? `${placeName} (${where.placeId})` : where.placeId} version ${where.versions[0]}`;
+    }
+    const sample = sampleSessions(r.playSessions ?? [], size);
+    const hits: { session: PlaySession; line: LogLine & { at?: string } }[] = [];
+    let read = 0;
+    let stopped: string | undefined;
+    // A session whose log still answers 502, 503 or 504 after the hub's one retry: not read, and the sample goes on
+    const notRead: { sessionId: string; status: number }[] = [];
+    for (const s of sample) {
+      try {
+        const log = await cloudCall(ctx, "sessions.clientLogs", { universeId, placeId: s.placeId, jobId: s.jobId, sessionId: s.playSessionId, search, limit: 1, ...(severities ? { severities } : {}) });
+        read++;
+        retried += log.retried ?? 0;
+        if (log.lines.length) hits.push({ session: s, line: map(log.lines as LogLine[])[0] });
+      } catch (error) {
+        const status = error instanceof RobloxHttpError ? error.status : undefined;
+        if (isRetryStatus(status)) {
+          notRead.push({ sessionId: s.playSessionId, status: status! });
+          continue;
+        }
+        if (status !== 429 && !/HTTP 429/.test((error as Error).message)) throw error;
+        const after = error instanceof RobloxHttpError && error.retryAfter !== undefined ? ` (Roblox asked to wait ${error.retryAfter} s)` : "";
+        stopped = `Roblox's rate limit stopped the reading after ${read} sessions${after}`;
+        break;
+      }
+    }
+    if (options.json) {
+      ctx.out(JSON.stringify({ universeId, universeFrom: target.via, search, matching: r.totalCount, sampled: sample.length, read, notRead, found: hits.length, ...(stopped ? { stopped } : {}), ...(retried ? { retried } : {}), mapping, hits: hits.map((h) => ({ session: h.session, line: h.line })) }, null, 2));
+      return EXIT.ok;
+    }
+    ctx.out(`Universe ${universeId} (${target.via}), ${placeText}, sessions with a log started since ${fmtSince(filters.startTime, options.hours !== undefined)}.`);
+    mappingLine();
+    ctx.out(`"${search}" is in the log of ${hits.length} of the ${read} sessions read (the ${sample.length} most recently started of ${fmtTotal(r.totalCount)} matching with a log).`);
+    if (notRead.length) ctx.out(`${notRead.length} more not read: Roblox answered HTTP ${[...new Set(notRead.map((n) => n.status))].join(" or ")} twice for each (tried again once): the count covers the ${read} read only.`);
+    if (stopped) ctx.out(`${stopped}: the count covers those only.`);
+    if (retried) ctx.out(retriedLine(retried));
+    for (const h of hits) ctx.out(`  ${sessionLine(h.session)}\n      ${logLineText(h.line)}`);
+    return EXIT.ok;
+  }
+  const found = await cloudCall(ctx, "sessions.query", { universeId, query: { playSessionIds: [sessionId] } });
+  const session: PlaySession | undefined = (found.playSessions ?? [])[0];
+  if (!session) throw new Error(`no session ${sessionId} in universe ${universeId} in the last ${WINDOW_DAYS_MAX} days`);
+  if (session.placeId === "-1" || !session.jobId) throw new Error(`session ${sessionId} was played in a place created while the experience ran (or has no game server): Roblox has no log route for it`);
+  const client = await cloudCall(ctx, "sessions.clientLogs", { universeId, placeId: session.placeId, jobId: session.jobId, sessionId, ...(search ? { search } : {}), ...(severities ? { severities } : {}) });
+  const clientLines = map(client.lines as LogLine[]);
+  let retried = (found.retried ?? 0) + (client.retried ?? 0);
+  let server: { lines: (LogLine & { at?: string })[]; note?: string } | undefined;
+  if (options.server) {
+    if (typeof session.placeVersion !== "number") server = { lines: [], note: "the session has no place version, so its server's log cannot be asked" };
+    else {
+      // The server ran longer than the session: its lines from the session's start to its end, newest first
+      const from = Date.parse(session.startedTime) - 60_000;
+      const to = (session.stoppedTime ? Date.parse(session.stoppedTime) : Date.now()) + 60_000;
+      const log = await cloudCall(ctx, "servers.logs", { universeId, placeId: session.placeId, version: session.placeVersion, jobId: session.jobId, limit: 500, ...(search ? { search } : {}), ...(severities ? { severities } : {}) });
+      const lines = (log.lines as LogLine[]).filter((l) => {
+        const t = Date.parse(l.messageTimestampMs);
+        return t >= from && t <= to;
+      });
+      retried += log.retried ?? 0;
+      const oldest = (log.lines as LogLine[]).length ? Date.parse((log.lines as LogLine[])[(log.lines as LogLine[]).length - 1].messageTimestampMs) : undefined;
+      const short = log.nextPageToken && oldest !== undefined && oldest > from;
+      server = { lines: map(lines), ...(short ? { note: `the server log was read back to ${new Date(oldest!).toISOString().slice(0, 19)} only (500 lines): older lines of the session were not read` } : {}) };
+    }
+  }
+  if (options.json) {
+    ctx.out(JSON.stringify({ universeId, universeFrom: target.via, session, mapping, client: { ...client, lines: clientLines }, ...(server ? { server } : {}), ...(retried ? { retried } : {}) }, null, 2));
+    return EXIT.ok;
+  }
+  ctx.out(`Universe ${universeId} (${target.via}), place ${session.placeName ? `${session.placeName} (${session.placeId})` : session.placeId}, job ${session.jobId}, client ${session.clientRobloxVersion ?? "?"}`);
+  mappingLine();
+  ctx.out(`Session ${sessionLine(session)}`);
+  if (retried) ctx.out(retriedLine(retried));
+  const which = severities === "all" ? "every line" : Array.isArray(severities) ? severities.join(" and ") : "warnings and errors";
+  ctx.out(`Client log (${which}${search ? `, with "${search}"` : ""}, newest first): ${clientLines.length} lines${client.nextPageToken ? " (more not read)" : ""}`);
+  if (!clientLines.length && session.hasSessionLog === false) ctx.out("  Roblox kept no log for this session.");
+  for (const l of clientLines) ctx.out(`  ${logLineText(l)}`);
+  if (server) {
+    ctx.out(`Server log of job ${session.jobId} in the session's time: ${server.lines.length} lines`);
+    if (server.note) ctx.out(`  (${server.note})`);
+    for (const l of server.lines) ctx.out(`  ${logLineText(l)}`);
   }
   return EXIT.ok;
 }
@@ -3656,12 +4178,32 @@ export function microText(r: any): string {
  * place or a place id) through Roblox's public places API, which needs no key.
  */
 async function universeOf(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
+  return (await universeTarget(ctx, options, query)).universeId;
+}
+
+/**
+ * The universe a live-game read asks, and where it came from: --universe, or the experience of the
+ * place named (the folder's place when none is): a production answer says which, in its first line.
+ * `stamp`: a folder this hub does not register counts by its sourcemap.json's place; only the
+ * production reads (errors, play-sessions, session-logs) take it, never a command that can write
+ */
+async function universeTarget(ctx: ControlContext, options: Options, query: string | undefined, stamp = false): Promise<{ universeId: number; fromPlace?: string; via: string }> {
   if (options.universe !== undefined) {
     const n = Number(options.universe);
     if (!Number.isSafeInteger(n) || n <= 0) throw new UsageError("--universe must be an experience (universe) id");
-    return n;
+    return { universeId: n, via: "given with --universe" };
   }
-  const placeId = await placeIdArg(ctx, query);
+  const { placeId, how } = await targetPlace(ctx, query, stamp);
+  const from = {
+    named: "",
+    folder: ", this folder's place",
+    stamp: `, this folder's place (from its sourcemap.json: not registered with ${ctx.info.appName})`,
+    only: `, the only place registered with ${ctx.info.appName}`,
+  }[how];
+  return { universeId: await universeOfPlace(ctx, placeId), fromPlace: placeId, via: `the experience of place ${placeId}${from}` };
+}
+
+async function universeOfPlace(ctx: ControlContext, placeId: string): Promise<number> {
   const env = rbx(ctx);
   let response: Response;
   try {

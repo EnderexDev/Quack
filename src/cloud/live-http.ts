@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { resolveKey, RobloxError, type RobloxEnv } from "../control/roblox.js";
+import { retryAfterSeconds } from "./http.js";
 import type { CloudContext } from "./ops.js";
 
 /**
@@ -68,8 +69,8 @@ export async function cloudRequest(env: RobloxEnv, request: CloudRequest): Promi
   if (response.status === 403) throw new RobloxError(`${request.what}: Roblox refused the key (HTTP 403${detail ? `: ${detail}` : ""}). It needs the permission ${request.permission} for this experience: the user adds it to the key at create.roblox.com/dashboard/credentials (Access Permissions)`);
   if (response.status === 404) throw new RobloxError(`${request.what}: not found (404${detail ? `: ${detail}` : ""})`);
   if (response.status === 429) {
-    const after = Number(response.headers.get("retry-after"));
-    throw new RobloxError(`${request.what}: Roblox's rate limit (HTTP 429), nothing was done${Number.isFinite(after) && after > 0 ? `; try again in ${after} s` : ""}${request.limitNote ? ` (${request.limitNote})` : ""}`);
+    const after = retryAfterSeconds(response.headers);
+    throw new RobloxError(`${request.what}: Roblox's rate limit (HTTP 429), nothing was done${after !== undefined ? `; try again in ${after} s` : ""}${request.limitNote ? ` (${request.limitNote})` : ""}`);
   }
   if (response.status >= 500 && write) throw new RobloxError(`${request.what}: Roblox answered HTTP ${response.status}${detail ? ` (${detail})` : ""}. It may have happened: read it again before sending it a second time`);
   if (!response.ok) throw new RobloxError(`${request.what}: HTTP ${response.status}${detail ? ` ${detail}` : ""}`);

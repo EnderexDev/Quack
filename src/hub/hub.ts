@@ -15,6 +15,7 @@ import { clearHubLock, folderOwner, isAlive, readHubLock, stopOwner, writeHubLoc
 import { loadRegistry, saveRegistry, type Registry } from "./registry.js";
 import { HubQueues, QueueError } from "../queue/hubQueues.js";
 import { APP_HEADER, APPROVAL_TOKEN_HEADER, AppApprovals, type Approver } from "../cloud/approve.js";
+import { httpDetail } from "../cloud/http.js";
 import { runCloudOp, type CloudContext } from "../cloud/ops.js";
 import { Vault, type Dpapi } from "../cloud/vault.js";
 import { RobloxError, robloxEnv, type RobloxEnv } from "../control/roblox.js";
@@ -1023,7 +1024,8 @@ export class QuackHub {
             runCloudOp(this.cloud, body.op, args).then(
               (result) => send(200, { result }),
               (error) => {
-                if (error instanceof RobloxError) send(200, { error: error.message, ...(error.pending ? { pending: true } : {}) });
+                // Roblox's status, retry-after and limit headers go along: the CLI tells a 504 from a 429
+                if (error instanceof RobloxError) send(200, { error: error.message, ...(error.pending ? { pending: true } : {}), ...httpDetail(error) });
                 else fail(error);
               },
             );

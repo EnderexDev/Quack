@@ -6,6 +6,13 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.50] - 2026-12-08
+
+### Added
+- `production_sessions` (MCP) and `quack play-sessions` read the live game's play sessions through Open Cloud's Observability API, read only. Filters: version, platform, crashed, minimum fps below, memory above, shorter than, an analytics event or funnel step, a support report, and a window of up to 31 days (`days`) or in hours (`hours`). The answer first names the universe it asked and where that came from (given, the experience of this folder's place, or, when that place is not registered with Quack, the place named in the folder's `sourcemap.json`), then Roblox's total count, a summary by place and version (sessions, share crashed, median minimum fps, median memory, median length) and the most relevant sessions one line each (crashed first, then the ones with a log, then the lowest fps), with memory as a percent of the device's RAM. `compare` puts two versions side by side (crash rate, fps, memory) from Roblox's exact counts. Each version gets its own rate window, and both windows end at the same point a few hours back; a version whose count reaches Roblox's cap of 10,000 narrows its own window (down to one hour) until it counts exactly. Each version's medians come from its most recently started finished sessions before that shared end, at most 500 (Roblox answers no more). The answer gives each window's start and length, says when the two differ, gives the span of start times each version's medians cover (and says when one span is over three times the other), and says how many requests it made (at most 25). A read Roblox answers with HTTP 502, 503 or 504 is tried once more by the hub, and the answer says how many requests passed only on that retry. The CLI is `play-sessions` because `quack sessions` already lists the daemons.
+- `production_session_logs` (MCP) and `quack session-logs <id>` find a session by its id and pull its client log (errors and warnings by default, or the lines matching `search`), each error pointed at its file and line in the synced folder by the first stack frame that belongs to the game (a Roblox CorePackages frame above it is passed over), or a note saying why it could not be (for example, this folder syncs another universe). `server` adds the server log of the same game server within the session's time: it reads the newest 500 lines of that log and says so when they do not reach back to the session's start. `search` with a session filter reads up to 20 sessions, one request each, and says in how many the text appeared, with their device and version. A read Roblox answers with HTTP 502, 503 or 504 is tried once more; a session that still fails is counted as not read and the search goes on.
+- The first live run against a real game, on 08/12/26, measured what the key and Roblox allow: the scope universe:read is enough, Roblox's headers allow 50 session reads and 100 log reads a minute, and about 5 of 45 client log reads answered HTTP 504 and passed on one retry. A second live run the same day mapped a logged game error to its file and line from a text stack trace; a structured stack trace of a game script has not been seen live yet, so that path is tested against recorded answers only. A third live run on 08/12/26 confirmed the per-version windows (22 requests in about 12 seconds on a game with about 7,000 finished sessions per 1.5 hours) and that Roblox filters both startTime and endTime on the session's start.
+
 ## [1.0.49] - 2026-12-05
 
 ### Changed
@@ -487,7 +494,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.49...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.50...HEAD
+[1.0.50]: https://github.com/EnderexDev/Quack/compare/v1.0.49...v1.0.50
 [1.0.49]: https://github.com/EnderexDev/Quack/compare/v1.0.48...v1.0.49
 [1.0.48]: https://github.com/EnderexDev/Quack/compare/v1.0.47...v1.0.48
 [1.0.47]: https://github.com/EnderexDev/Quack/compare/v1.0.46...v1.0.47

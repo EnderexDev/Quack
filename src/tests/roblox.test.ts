@@ -1457,6 +1457,392 @@ test("analytics: the default asks daily active users, a query still computing is
   }
 });
 
+test("play-sessions and session-logs: compare of the two newest versions from exact counts, one session's logs with its server's in the same time, a search sampled in at most 20 sessions, all through the hub", { timeout: 30000 }, async () => {
+  const dataDir = scratch();
+  try {
+    const SID = "7b1a1a3c-8f1d-4f0a-9c2b-6d5e4f3a2b1c";
+    const now = Date.now();
+    const at = (msAgo: number) => new Date(now - msAgo).toISOString();
+    // The shapes the live run read (08/12/26): job ids are lowercase GUIDs, clientUsedMemoryPercentage
+    // is a fraction (1726 MB of 8125 MB was 0.2124)
+    const jobOf = (i: number) => `32b0ecda-1f2e-4c3d-9a8b-0000000000${String(i).padStart(2, "0")}`;
+    const sessionOf = (i: number, over: Record<string, unknown> = {}) => ({
+      playSessionId: `${SID.slice(0, -2)}${String(i).padStart(2, "0")}`, universeId: UNIVERSE, placeId: "555", placeName: "Main", placeVersion: 121, jobId: jobOf(i),
+      platform: "Phone", os: "Android", exitReason: "Ended", isActiveSession: false, startedTime: at(3_600_000 + i * 60_000), stoppedTime: at(1_800_000), durationMilliseconds: 600_000,
+      minFps: 30 + i, clientUsedMemoryMegabytes: 1000 + i, clientUsedMemoryPercentage: 0.4, clientDeviceRamMegabytes: 3000, hasSessionLog: true, ...over,
+    });
+    const queries: any[] = [];
+    const logReads: URL[] = [];
+    let throttleAfter = Infinity;
+    /** Session number -> how many more log reads of it answer 504 */
+    const timeouts = new Map<number, number>();
+    // Versions 130 to 132 count by the window's hours, per hour: a big game, where a day of ended sessions passes 10,000
+    // (133 and 134: every count past the cap in any window, the worst case of a compare's requests)
+    const perHour: Record<number, Record<string, number>> = { 130: { all: 2100, Crashed: 20, Ended: 2000 }, 131: { all: 320, Crashed: 3, Ended: 300 }, 132: { all: 21000, Crashed: 50, Ended: 20000 }, 133: { all: 90000, Crashed: 40000, Ended: 50000 }, 134: { all: 90000, Crashed: 40000, Ended: 50000 } };
+    // Where the place's folder is: a folder of universe 999 (another experience), or of this one
+    let stampedUniverse = "999";
+    /** Session queries that answer 504 before the next one passes */
+    let queryTimeouts = 0;
+    /** Reads of the played places (a version given with its place needs none) */
+    let placesReads = 0;
+    const web = fakeWeb(async (url, init) => {
+      assert.equal(url.host, "apis.roblox.com");
+      if (url.pathname === "/universes/v1/places/4242/universe") return json({ universeId: Number(stampedUniverse) });
+      assert.equal(init.headers?.["x-api-key"], KEY);
+      const sessions = `/universe-session-metadata-service/v1/universes/${UNIVERSE}`;
+      if (url.pathname === `${sessions}/places`) placesReads++;
+      if (url.pathname === `${sessions}/places`) return json({ places: [{ placeId: "555", placeName: "Main", versions: [121, 120, 119] }, { placeId: "777", placeName: "Lobby", versions: [9] }] });
+      if (url.pathname === `${sessions}/play-sessions/query`) {
+        // Roblox's upstream timing out once (the hub tries again); not recorded as a query
+        if (queryTimeouts > 0) {
+          queryTimeouts--;
+          return new Response("upstream request timeout", { status: 504 });
+        }
+        const body = JSON.parse(init.body);
+        queries.push(body);
+        if (body.playSessionIds) return json({ playSessions: [sessionOf(0, { playSessionId: SID, exitReason: "Crashed" })], totalCount: 1 });
+        if (body.hasSessionLog) return json({ playSessions: Array.from({ length: 25 }, (_, i) => sessionOf(i)), totalCount: 25 });
+        const v = body.placeVersions?.[0];
+        const exit = body.exitReasons?.length === 1 ? body.exitReasons[0] : undefined;
+        // The compare's median sample: finished sessions only, that started before endTime
+        if (body.exitReasons?.length === 2) {
+          // v131's sample spans 39 minutes, v132's is a single session
+          if (v === 131) return json({ playSessions: [sessionOf(1, { placeVersion: v }), sessionOf(40, { placeVersion: v })], totalCount: 2 });
+          if (v === 132) return json({ playSessions: [sessionOf(1, { placeVersion: v })], totalCount: 1 });
+          return json({ playSessions: [sessionOf(1, { placeVersion: v, minFps: v === 120 ? 20 : 40 }), sessionOf(5, { placeVersion: v, exitReason: "Crashed", minFps: v === 120 ? 20 : 40 })], totalCount: 2 }, 200, { "x-ratelimit-remaining": "41" });
+        }
+        if (perHour[v]) {
+          // The window's own hours: from startTime to endTime, or to now when it has none
+          const hours = Math.round((((body.endTime ? Date.parse(body.endTime) : Date.now()) - Date.parse(body.startTime)) / 3_600_000) * 10) / 10;
+          return json({ playSessions: [], totalCount: Math.min(10_000, Math.round(hours * perHour[v][exit ?? "all"])) });
+        }
+        const counts: Record<string, Record<string, number>> = { 120: { all: 1000, Crashed: 30, Ended: 970 }, 121: { all: 800, Crashed: 8, Ended: 792 } };
+        if (body.platforms?.[0] === "Console") return json({ playSessions: [sessionOf(4, { platform: "Console" })], totalCount: 10_000 });
+        if (body.platforms?.[0] === "VR") return json({ playSessions: [sessionOf(7, { platform: "VR" })], totalCount: 1 });
+        const total = counts[v]?.[exit ?? "all"] ?? 0;
+        return json({ playSessions: exit ? [sessionOf(3, { placeVersion: v, exitReason: exit, minFps: 12 })] : [sessionOf(1, { placeVersion: v, minFps: v === 120 ? 20 : 40 }), sessionOf(2, { placeVersion: v, exitReason: "Active", minFps: 1 })], totalCount: total }, 200, { "x-ratelimit-remaining": "48" });
+      }
+      const client = /^\/server-management\/v1\/universes\/\d+\/places\/555\/game-servers\/([^/]+)\/client-sessions\/([^/]+)\/logs$/.exec(url.pathname);
+      if (client) {
+        logReads.push(url);
+        if (logReads.length > throttleAfter) return new Response('{"error":"Too many requests"}', { status: 429, headers: { "retry-after": "12", "x-ratelimit-limit": "100, 300;w=60, 100;w=60" } });
+        const n = Number(client[2].slice(-2));
+        const left = timeouts.get(n) ?? 0;
+        if (left > 0) {
+          timeouts.set(n, left - 1);
+          return new Response("upstream request timeout", { status: 504 });
+        }
+        const hit = !url.searchParams.get("Filter")?.includes("search") || n % 3 === 0;
+        // A real line: the universe id a number, the place version a string, a structured stack
+        // (the live run saw none yet, so the mapping is shown with one)
+        return json({ clientLogs: hit ? [{ messageTimestampMs: at(2_000_000), universeId: Number(UNIVERSE), placeId: "555", placeVersion: "121", sessionId: client[2], severity: 3, message: "Players.Ender.PlayerScripts.Tutorial:58: attempt to index nil with 'Position'", stackTrace: "", structuredStackTrace: [{ scriptPath: "Players.Ender.PlayerScripts.Tutorial", line: 58 }], skippedCount: 2, rateLimitedCount: 0 }] : [] }, 200, { "x-ratelimit-limit": "100, 300;w=60, 100;w=60" });
+      }
+      if (url.pathname === `/server-management/v1/universes/${UNIVERSE}/places/555/versions/121/game-servers/${jobOf(0)}/logs`) {
+        return json({ gameServerLogs: [
+          { messageTimestampMs: at(2_100_000), universeId: Number(UNIVERSE), placeId: "555", placeVersion: "121", severity: 3, message: "ServerScriptService.Shop:12: during the session", stackTrace: "", structuredStackTrace: null, skippedCount: 0, rateLimitedCount: 0 },
+          { messageTimestampMs: at(10 * 3_600_000), universeId: Number(UNIVERSE), placeId: "555", placeVersion: "121", severity: 3, message: "ServerScriptService.Shop:99: hours before it", stackTrace: "", structuredStackTrace: null, skippedCount: 0, rateLimitedCount: 0 },
+        ] });
+      }
+      // errors: one hash, with no path in its message and Roblox's CorePackages frame above the game's
+      if (url.pathname === `/analytics-query-api/v1/universes/${UNIVERSE}/metrics`) return json({ done: true, response: { values: [{ breakdowns: [{ dimension: "MessageHash", value: "5150" }], dataPoints: [{ value: 7 }] }] } });
+      if (url.pathname === `/universe-performance-raqi/v1/events/logging/universe/${UNIVERSE}/log-details`) {
+        return json({ values: [{ id: "5150", logSource: "Client", message: "attempt to call a nil value", stacktrace: "CorePackages.Workspace.Packages._Workspace.Promise.Promise, line 9 - function run\nScript 'Players.Ender.PlayerScripts.Tutorial', Line 21 - function CloseMemo" }] });
+      }
+      throw new Error(`unexpected ${init.method ?? "GET"} ${url}`);
+    });
+    await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
+      const client = new HubClient(port);
+      const run = async (...argv: string[]) => {
+        const out: string[] = [];
+        const at = argv.indexOf("--cwd");
+        const cwd = at >= 0 ? argv.splice(at, 2)[1] : dataDir;
+        const code = await runControl(argv, {
+          info: flavorInfo("dev"), client, out: (l) => out.push(l), err: (l) => out.push(l),
+          confirm: async () => false, interactive: false, color: false, cwd, openUri: async () => {},
+          roblox: { dataDir, fetch: web.fetch, env: {}, sleep: async () => {} },
+        });
+        const text = out.join("\n");
+        assert.ok(!text.includes(KEY));
+        return { code, out: text };
+      };
+
+      // compare latest: the most played place's two newest versions, three exact counts each, then
+      // each one's finished sessions for the medians
+      const compare = await run("play-sessions", "--universe", UNIVERSE, "--compare", "latest", "--days", "3", "--json");
+      assert.equal(compare.code, 0, compare.out);
+      const c = JSON.parse(compare.out);
+      assert.equal(c.placeId, 555);
+      assert.deepEqual(c.columns.map((x: any) => [x.version, x.total, x.exactCrashRate, x.medianMinFps]), [[120, 1000, 0.03, 20], [121, 800, 0.01, 40]]);
+      assert.equal(queries.length, 8);
+      for (const q of queries) assert.deepEqual(q.placeIds, [555], "a version is asked with its place");
+      assert.deepEqual(queries.map((q) => `${q.placeVersions[0]}:${q.exitReasons?.join("+") ?? "all"}`), ["120:all", "120:Crashed", "120:Ended", "121:all", "121:Crashed", "121:Ended", "120:Crashed+Ended", "121:Crashed+Ended"]);
+      // The medians' sessions: the same window for both, started at least 3 hours ago (they had time to end)
+      const [s120, s121] = queries.slice(6);
+      assert.equal(s120.startTime, queries[0].startTime);
+      assert.equal(s120.endTime, s121.endTime);
+      assert.ok(Math.abs(Date.now() - Date.parse(s120.endTime) - 3 * 3_600_000) < 60_000, `endTime ${s120.endTime} is about 3 hours back`);
+      // The crash rate's counts end where the medians end too, each version in its own window
+      for (const q of [queries[1], queries[2], queries[4], queries[5]]) assert.deepEqual([q.startTime, q.endTime], [queries[0].startTime, s120.endTime], "the rate counts end with the medians");
+      assert.equal(queries[0].endTime, undefined, "the sessions row counts to now");
+      assert.deepEqual(c.rateWindows, [
+        { version: 120, startTime: queries[0].startTime, endTime: s120.endTime, narrowed: false },
+        { version: 121, startTime: queries[0].startTime, endTime: s120.endTime, narrowed: false },
+      ], "nothing capped: both keep the whole window");
+      assert.deepEqual([c.extraRequests, c.requests, c.retried], [0, 9, undefined], "the played places, then 8 session queries");
+      // When the median sample's sessions started (session 5 started 4 minutes before session 1)
+      assert.deepEqual(c.columns[0].medianSample, { sessions: 2, oldestStartedTime: sessionOf(5).startedTime, newestStartedTime: sessionOf(1).startedTime });
+      assert.deepEqual(c.medianWindow, { startTime: s120.startTime, endTime: s120.endTime, exitReasons: ["Crashed", "Ended"] });
+      assert.deepEqual(c.limits, { "x-ratelimit-remaining": "41" }, "compare --json keeps the rate limit headers too");
+      assert.equal(c.universeFrom, "given with --universe");
+      const text = await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121");
+      assert.match(text.out, /^Universe 10771103861 \(given with --universe\), place Main \(555\), sessions started since \d{4}-\d{2}-\d{2}:/);
+      assert.match(text.out, /crashed \(exact\)\s+3\.0% \(30\/1,000\)\s+1\.0% \(8\/800\)/);
+      assert.match(text.out, /rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, 6\.9 days\s+\d\d-\d\d \d\d:\d\d, 6\.9 days\n/);
+      assert.match(text.out, /Each crash rate counts the sessions of its version that started in its rate window; both windows end \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, 3 h back/);
+      assert.ok(!text.out.includes("windows differ"), "the same window: no note");
+      // Roblox answers the 500 that started last before the end: each version's sample says its own span
+      assert.match(text.out, /The medians are over each version's most recently started finished sessions \(crashed or ended\) before \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, at most 500 \(Roblox answers no more\):\n  v120: 2 sessions started \d{4}-\d{2}-\d{2} \d{2}:\d{2} to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC \(4 min\)\n  v121: 2 sessions started [^\n]+ \(4 min\)\n/);
+      assert.ok(!text.out.includes("slices of different lengths"), "the same span: no note");
+      assert.ok(!text.out.includes("that started from"), "no claim the medians cover the whole window");
+      assert.match(text.out, /\n9 requests to Roblox\.$/);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121", "--crashed")).out, /leave --crashed out/);
+
+      // A big game: v130's ended sessions of the 21 hours to the windows' end pass 10,000, so v130's
+      // window halves (10.5 h, 5.2 h, 2.6 h) asking only that count, then its crashed once in the
+      // final window; v131 keeps its whole window (sharing v130's would leave it a tiny sample)
+      queries.length = 0;
+      const big = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "130,131", "--days", "1", "--json")).out);
+      assert.deepEqual(queries.slice(6, 10).map((q) => `${q.placeVersions[0]}:${q.exitReasons.join("+")}`), ["130:Ended", "130:Ended", "130:Ended", "130:Crashed"], "only v130 is asked again");
+      assert.equal(queries.length, 12, "6 counts, 3 narrowing, 1 recount, 2 samples");
+      assert.equal(big.requests, 13, "the played places (to find the place), then 12 session queries");
+      assert.equal(new Set(queries.slice(1, 10).filter((q) => q.exitReasons?.length === 1).map((q) => q.endTime)).size, 1, "every rate count ends at the same time");
+      assert.equal(queries[9].startTime, big.rateWindows[0].startTime);
+      assert.ok(Math.abs(Date.parse(big.rateWindows[0].endTime) - Date.parse(big.rateWindows[0].startTime) - 2.62 * 3_600_000) < 120_000, "v130 narrowed to about 2.6 hours");
+      assert.deepEqual([big.rateWindows[0].narrowed, big.rateWindows[1].narrowed, big.rateWindows[1].startTime, big.extraRequests], [true, false, queries[0].startTime, 4]);
+      assert.deepEqual(big.columns.map((x: any) => [x.exactCrashed, x.exactEnded]), [[52, 5200], [63, 6300]]);
+      assert.equal(big.columns[0].exactCrashRate, 52 / 5252);
+      assert.equal(big.medianWindow.startTime, queries[0].startTime, "the medians keep the window asked");
+      const bigText = (await run("play-sessions", "--universe", UNIVERSE, "--compare", "130,131", "--days", "1")).out;
+      assert.match(bigText, /rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, 2\.6 h\s+\d\d-\d\d \d\d:\d\d, 21 h\n/);
+      assert.match(bigText, /\n  v130: 2 sessions started [^\n]+ \(4 min\)\n  v131: 2 sessions started [^\n]+ \(39 min\)\n/);
+      assert.match(bigText, /\nThe two samples span 4 min and 39 min: the medians compare slices of different lengths\.\n/);
+      assert.match(bigText, /The two windows differ: v130 had a count at Roblox's cap of 10,000, so its window was narrowed \(4 more requests\); v131 kept the whole window\./);
+      // Still capped at the hour: no rate for that version, a note; the other keeps its window.
+      // A window in hours shorter than 6: the medians and the rate windows stop half of it back
+      queries.length = 0;
+      const floor = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "132,131", "--hours", "2", "--json")).out);
+      assert.equal(queries.length, 8, "6 counts, no narrowing below the hour, 2 samples");
+      assert.deepEqual(floor.columns.map((x: any) => x.exactCrashRate), [null, 3 / 303]);
+      assert.match(floor.columns[0].crashRateNote, /still at Roblox's cap of 10,000 in the 1 h to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+      assert.ok(Math.abs(Date.now() - Date.parse(floor.medianWindow.endTime) - 3_600_000) < 60_000, "a 2-hour window: the medians stop 1 hour back");
+      const floorText = (await run("play-sessions", "--universe", UNIVERSE, "--compare", "132,131", "--hours", "2")).out;
+      assert.match(floorText, /sessions started since \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC:/, "a window in hours shows its time");
+      assert.match(floorText, /\n  v132: 1 session, started \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\n  v131: 2 sessions started [^\n]+ \(39 min\)\n/);
+      assert.ok(!floorText.includes("slices of different lengths"), "a single session has no span to compare");
+      assert.match(floorText, /v132: no exact crash rate, a count is still at Roblox's cap of 10,000 in the 1 h to/);
+      // The worst case: every count of both versions capped over 31 days. Narrowing stops at its
+      // shared ceiling: 24 session queries as the fake counted them, well under 50 a minute
+      queries.length = 0;
+      const flood = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "133,134", "--days", "31", "--json")).out);
+      assert.equal(queries.length, 6 + 16 + 2, "6 counts, the 16 narrowing requests at most, 2 samples");
+      assert.equal(flood.requests, queries.length + 1, "and the played places: 25, under 50 a minute");
+      assert.deepEqual(flood.columns.map((x: any) => x.exactCrashRate), [null, null]);
+      for (const w of flood.rateWindows) assert.match(w.note, /narrowing stopped after 16 extra requests/);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--days", "2", "--hours", "3")).out, /give --days or --hours, not both/);
+
+      // the plain list: the latest version's crashes, a row per version, the sessions one per line
+      const plain = await run("play-sessions", "--universe", UNIVERSE, "--version", "latest", "--crashed");
+      assert.equal(plain.code, 0, plain.out);
+      const asked = queries[queries.length - 1];
+      assert.deepEqual([asked.placeIds, asked.placeVersions, asked.exitReasons], [[555], [121], ["Crashed"]]);
+      assert.match(plain.out, /^8 sessions match in universe 10771103861 \(given with --universe\) in place Main \(555\) version 121 since \d{4}-\d{2}-\d{2}; Roblox answered 1, started \d{4}-\d{2}-\d{2} \d{2}:\d{2}\.\n/);
+      assert.match(plain.out, /\nBy place and version \(over that one session; /);
+      assert.match(plain.out, /\nThe one worth reading first \(crashed/);
+      assert.ok(!/over those 1\b|The 1 worth|the 1 most recently/.test(plain.out), plain.out);
+      // Two sessions answered, one shown: plural for the answer, singular for the one shown
+      const oneShown = (await run("play-sessions", "--universe", UNIVERSE, "--version", "121", "--limit", "1")).out;
+      assert.match(oneShown, /Roblox answered the 2 most recently started \(started [^)]+ to [^)]+\)\.\n/);
+      assert.match(oneShown, /\nBy place and version \(over those 2; /);
+      assert.match(oneShown, /\nThe one worth reading first \(crashed/);
+      // A version given with its place (--in-place) reads no played places; the name comes from
+      // the sessions answered, and a place none of them names keeps its id
+      placesReads = 0;
+      const named = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--version", "121")).out;
+      assert.equal(placesReads, 0, "no extra request for the name");
+      assert.match(named, /\) in place Main \(555\) version 121 since/);
+      const unnamed = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "777", "--version", "9")).out;
+      assert.match(unnamed, /\) in place 777 version 9 since/, "the sessions are of place 555: no name taken from them");
+      const comparedNamed = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "120,121")).out;
+      assert.match(comparedNamed, /^Universe 10771103861 \(given with --universe\), place Main \(555\), sessions started since/);
+      assert.match(comparedNamed, /\n8 requests to Roblox\.$/, "the 8 session queries, no played places");
+      const searchedNamed = (await run("session-logs", "--universe", UNIVERSE, "--in-place", "555", "--version", "121", "--search", "Position")).out;
+      assert.match(searchedNamed, /^Universe 10771103861 \(given with --universe\), place Main \(555\) version 121, sessions with a log started since/);
+      assert.equal(placesReads, 0, "none of the three read the played places");
+      logReads.length = 0;
+      // --crashed: every row would say 100% crashed, so the column is left out and the header says why
+      assert.match(plain.out, /no crash rate: the query asks only crashed sessions\):\n  place version\s+sessions\s+finished\s+min fps/);
+      assert.match(plain.out, /\n  Main \(555\) v121\s+1\s+1\s+12\s+1003\s+10 min\n/, "each row names its place");
+      assert.ok(!plain.out.includes("100.0%"));
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--version", "121")).out, /\s+crashed\s+min fps/, "without --crashed the column is there");
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--platform", "VR")).out, /^1 session matches in universe/);
+      // A query Roblox answered only on the hub's retry: said in the list and in the compare
+      queryTimeouts = 1;
+      assert.equal(JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--version", "121", "--json")).out).retried, 1);
+      queryTimeouts = 1;
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--version", "121")).out, /\n\(1 request passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504\.\)\n/);
+      queryTimeouts = 1;
+      queries.length = 0;
+      const retriedCompare = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121", "--json")).out);
+      assert.deepEqual([retriedCompare.requests, retriedCompare.retried, queries.length], [9, 1, 8], "9 asked (the places and 8 queries), one of them twice");
+      queryTimeouts = 1;
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121")).out, /\n9 requests to Roblox, and 1 more: the hub's retries after an HTTP 502, 503 or 504\.$/);
+      assert.equal(queryTimeouts, 0);
+      // The memory share is a fraction: 0.4 is 40%
+      assert.match(plain.out, /v121  Phone\/Android  Crashed  10 min  min fps 12  mem 1003 MB \(40% of 3000 MB\)/);
+      const json1 = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--version", "121", "--json")).out);
+      assert.deepEqual(json1.limits, { "x-ratelimit-remaining": "48" }, "the rate limit headers Roblox sent come back");
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--platform", "Console")).out, /^10,000\+ sessions match in universe 10771103861 \(given with --universe\), every place, since/, "the cap is not a count");
+
+      // one session: its client log mapped to a script, its server's lines of that time only
+      const one = await run("session-logs", SID, "--universe", UNIVERSE, "--server");
+      assert.equal(one.code, 0, one.out);
+      assert.match(one.out, /^Universe 10771103861 \(given with --universe\), place Main \(555\), job 32b0ecda-/);
+      assert.match(one.out, /\(Errors are not mapped to files: .+ is not inside a synced place's folder\.\)/);
+      assert.match(one.out, /Client log \(warnings and errors, newest first\): 1 lines/);
+      assert.match(one.out, /error\s+Players\.Ender\.PlayerScripts\.Tutorial:58\s+attempt to index nil with 'Position'\s+\(x3\)/);
+      assert.match(one.out, /during the session/);
+      assert.ok(!one.out.includes("hours before it"), "a server line from before the session is left out");
+      assert.equal(new URL(logReads[0]).searchParams.get("Filter"), "severity in [2, 3]");
+
+      // a search over sessions: 25 match, 20 are read, one request each
+      logReads.length = 0;
+      queries.length = 0;
+      assert.match((await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--limit", "25")).out, /--limit is at most 20/);
+      const sampled = await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--crashed");
+      assert.equal(sampled.code, 0, sampled.out);
+      assert.equal(logReads.length, 20, "the sample stops at 20 sessions");
+      assert.deepEqual([queries[0].hasSessionLog, queries[0].exitReasons], [true, ["Crashed"]]);
+      assert.equal(logReads[0].searchParams.get("MaxPageSize"), "1");
+      assert.match(sampled.out, /^Universe 10771103861 \(given with --universe\), every place, sessions with a log started since/);
+      assert.match(sampled.out, /"Position" is in the log of 7 of the 20 sessions read \(the 20 most recently started of 25 matching with a log/);
+      // Roblox's upstream timing out: one 504 is read on the hub's retry; a session that answers 504
+      // twice is counted as not read and the sample goes on
+      logReads.length = 0;
+      timeouts.set(3, 1);
+      timeouts.set(6, 2);
+      const flaky = await run("session-logs", "--universe", UNIVERSE, "--search", "Position");
+      assert.equal(flaky.code, 0, flaky.out);
+      assert.equal(logReads.length, 22, "20 sessions, and one retry each for sessions 3 and 6");
+      assert.match(flaky.out, /"Position" is in the log of 6 of the 19 sessions read/, "session 3 read on its retry, session 6 not read");
+      assert.match(flaky.out, /1 more not read: Roblox answered HTTP 504 twice for each \(tried again once\)/);
+      assert.match(flaky.out, /\n\(1 request passed only on the hub's retry, after Roblox answered HTTP 502, 503 or 504\.\)/, "a retry is visible");
+      timeouts.set(3, 1);
+      const flakyJson = JSON.parse((await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--json")).out);
+      assert.deepEqual([flakyJson.read, flakyJson.notRead, flakyJson.retried], [20, [], 1], "session 3 on its retry, counted; session 6's timeouts passed");
+      // One session's log answered on the retry: said in its answer too
+      timeouts.set(0, 1);
+      const retriedOne = await run("session-logs", SID.slice(0, -2) + "00", "--universe", UNIVERSE);
+      assert.match(retriedOne.out, /\(1 request passed only on the hub's retry/);
+      // Roblox's rate limit midway: what was read is reported, never an error, with the wait Roblox asked
+      logReads.length = 0;
+      throttleAfter = 5;
+      const limited = await run("session-logs", "--universe", UNIVERSE, "--search", "Position");
+      assert.equal(limited.code, 0, limited.out);
+      assert.match(limited.out, /of the 5 sessions read/);
+      assert.match(limited.out, /rate limit stopped the reading after 5 sessions \(Roblox asked to wait 12 s\)/);
+      assert.equal(logReads.length, 6, "a 429 is not tried again");
+
+      // The place's folder is another experience's: the lines keep their instance path, and the
+      // answer says why; the same experience's folder maps them to its files
+      throttleAfter = Infinity;
+      const proj = path.join(dataDir, "proj");
+      fs.mkdirSync(path.join(proj, "sync", "StarterPlayer", "StarterPlayerScripts"), { recursive: true });
+      fs.writeFileSync(path.join(proj, "sync", "StarterPlayer", "StarterPlayerScripts", "Tutorial.client.luau"), "-- tutorial\n");
+      fs.writeFileSync(path.join(proj, "sourcemap.json"), JSON.stringify({ name: "Game", className: "DataModel", _quack: { placeId: 4242 }, children: [
+        { name: "StarterPlayer", className: "StarterPlayer", children: [{ name: "StarterPlayerScripts", className: "StarterPlayerScripts", children: [
+          { name: "Tutorial", className: "LocalScript", filePaths: ["sync/StarterPlayer/StarterPlayerScripts/Tutorial.client.luau"] },
+        ] }] },
+      ] }));
+      const other = await run("session-logs", SID, "--universe", UNIVERSE, "--cwd", proj);
+      assert.match(other.out, /\(Errors are not mapped to files: this folder syncs place 4242, of universe 999, not universe 10771103861\.\)/);
+      assert.match(other.out, /error\s+Players\.Ender\.PlayerScripts\.Tutorial:58/);
+      stampedUniverse = UNIVERSE;
+      const same = await run("session-logs", SID, "--universe", UNIVERSE, "--cwd", proj);
+      assert.ok(!same.out.includes("not mapped"), same.out);
+      assert.match(same.out, /error\s+sync\/StarterPlayer\/StarterPlayerScripts\/Tutorial\.client\.luau:58\s+attempt to index nil/);
+      const sameJson = JSON.parse((await run("session-logs", SID, "--universe", UNIVERSE, "--cwd", proj, "--json")).out);
+      assert.deepEqual(sameJson.mapping, { folder: proj });
+
+      // A folder this hub does not register (another hub syncs it), no --universe and no place
+      // named: its sourcemap's stamp names the place, and the first line says so
+      queries.length = 0;
+      const here = await run("play-sessions", "--compare", "120,121", "--json", "--cwd", proj);
+      assert.equal(here.code, 0, here.out);
+      const h = JSON.parse(here.out);
+      assert.deepEqual([h.universeId, h.universeFrom, h.placeId], [Number(UNIVERSE), "the experience of place 4242, this folder's place (from its sourcemap.json: not registered with Quack Dev)", 4242]);
+      assert.ok(queries.length > 0 && queries.every((q) => q.placeIds?.[0] === 4242), "the versions are the folder place's");
+      const hereLogs = await run("session-logs", SID, "--cwd", proj);
+      assert.equal(hereLogs.code, 0, hereLogs.out);
+      assert.match(hereLogs.out, /^Universe 10771103861 \(the experience of place 4242, this folder's place \(from its sourcemap\.json: not registered with Quack Dev\)\), place Main/);
+      assert.match(hereLogs.out, /error\s+sync\/StarterPlayer\/StarterPlayerScripts\/Tutorial\.client\.luau:58/);
+      // The older _azul stamp is read the same
+      const old = path.join(dataDir, "old");
+      fs.mkdirSync(path.join(old, "sync"), { recursive: true });
+      fs.writeFileSync(path.join(old, "sourcemap.json"), JSON.stringify({ name: "Game", className: "DataModel", _azul: { placeId: 4242 }, children: [] }));
+      const azul = await run("play-sessions", "--cwd", old);
+      assert.equal(azul.code, 0, azul.out);
+      assert.match(azul.out, /^[\d,+]+ sessions? match in universe 10771103861 \(the experience of place 4242, this folder's place \(from its sourcemap\.json/);
+      // Only the production reads take the stamp: a command that can write still needs the place named
+      const store = await run("datastore", "stores", "--cwd", proj);
+      assert.equal(store.code, 1, store.out);
+      assert.match(store.out, /No place is registered with Quack Dev/);
+      // errors from the folder too: the CorePackages frame on top is passed over for the game's
+      const errs = await run("errors", "--cwd", proj);
+      assert.equal(errs.code, 0, errs.out);
+      assert.match(errs.out, /7\s+client\s+sync\/StarterPlayer\/StarterPlayerScripts\/Tutorial\.client\.luau:21\s+attempt to call a nil value/);
+
+      // The MCP tools are the same commands
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const answers = new Map<number, (m: any) => void>();
+      let buffer = "";
+      output.on("data", (chunk) => {
+        buffer += chunk.toString();
+        for (let i = buffer.indexOf("\n"); i >= 0; i = buffer.indexOf("\n")) {
+          const message = JSON.parse(buffer.slice(0, i));
+          buffer = buffer.slice(i + 1);
+          answers.get(message.id)?.(message);
+        }
+      });
+      const done = serveMcp(input, output, { info: flavorInfo("dev"), client, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, fetch: web.fetch, env: {} } });
+      let next = 1;
+      const tool = (name: string, args: object): Promise<string> => {
+        const id = next++;
+        return new Promise((resolve) => {
+          answers.set(id, (m) => resolve(m.result.content[0].text));
+          input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
+        });
+      };
+      assert.match(await tool("production_sessions", { universe: UNIVERSE, compare: [120, 121], platform: ["Phone"] }), /crashed \(exact\)\s+3\.0%/);
+      assert.deepEqual(queries[queries.length - 1].platforms, ["Phone"]);
+      logReads.length = 0;
+      assert.match(await tool("production_session_logs", { sessionId: SID, universe: UNIVERSE, search: "-Position", severity: ["error"] }), /Client log \(error, with "-Position", newest first\): 0 lines/);
+      assert.equal(logReads[0].searchParams.get("Filter"), 'severity == 3 && search == "-Position"', "a value starting with - stays a value");
+      assert.match(await tool("production_sessions", { universe: UNIVERSE, compare: ["120,121"] }), /cannot hold a comma/);
+      input.end();
+      await done;
+
+      // straight to the hub, as any local program: a bad id never reaches Roblox
+      const before = web.calls.length;
+      assert.match(String((await client.post("/api/cloud", { op: "sessions.clientLogs", args: { universeId: UNIVERSE, placeId: "555", jobId: "x", sessionId: "../../restarts" } })).error), /sessionId must be a hyphenated GUID/);
+      assert.match(String((await client.post("/api/cloud", { op: "sessions.query", args: { universeId: UNIVERSE, query: { placeVersions: Array(101).fill(1) } } })).error), /at most 100/);
+      assert.equal(web.calls.length, before);
+    });
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("loc lint: a long source stops at its limit, and \"Codes:\" with a long tail is read in linear time; the codes are still checked", () => {
   const tail = `Codes: ${" ".repeat(100_000)}X\nY`;
   const start = Date.now();

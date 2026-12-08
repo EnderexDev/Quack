@@ -191,7 +191,10 @@ test("production errors: the first check only learns, a new hash later is told o
     if (refuse) return json({ message: "Forbidden" }, 403);
     if (url.includes("/analytics-query-api/")) return json({ done: true, response: { values: hashes.map((h) => ({ breakdowns: [{ dimension: "MessageHash", value: h }], dataPoints: [{ value: 5 }] })) } });
     const ids = new URL(url).searchParams.getAll("messageHashIds");
-    return json({ values: ids.map((id) => ({ id, logSource: "Server", message: `ServerScriptService.Shop:7: attempt to index nil (${id})`, firstSeenUtc: id === "old" ? "2026-01-01T00:00:00Z" : new Date(now).toISOString() })) });
+    // "77": no path in the message, and Roblox's own CorePackages frame above the game's (the live shape, 08/12/26)
+    return json({ values: ids.map((id) => ({ id, logSource: "Server", ...(id === "77"
+      ? { message: "attempt to call a nil value", stacktrace: "CorePackages.Workspace.Packages._Workspace.Promise.Promise, line 9 - function run\nScript 'ServerScriptService.Shop', Line 21 - function buy" }
+      : { message: `ServerScriptService.Shop:7: attempt to index nil (${id})` }), firstSeenUtc: id === "old" ? "2026-01-01T00:00:00Z" : new Date(now).toISOString() })) });
   }) as typeof fetch;
   const lines: string[] = [];
   const { ErrorsWatch } = await import("../auto/errorsWatch.js");
@@ -238,6 +241,12 @@ test("production errors: the first check only learns, a new hash later is told o
   refuse = false;
   again.tick();
   await waitFor(() => again.view("555").state === "ready");
+
+  // A stack whose top frame is Roblox's CorePackages: the game's frame under it names the file
+  now += 3600_000;
+  hashes = [...hashes, "77"];
+  const core = await again.check("555");
+  assert.deepEqual(core.fresh.filter((e) => e.hash === "77").map((e) => e.at), ["sync/ServerScriptService/Shop.server.luau:21"]);
 
   // no key saved: no request at all, nothing to say
   const keyless = new ErrorsWatch({ ...options, file: path.join(tmp, "other.json"), env: { ...options.env, apiKey: async () => undefined } });

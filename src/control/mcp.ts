@@ -4,6 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { BUNDLED_VERSION } from "../bundled.js";
 import { newErrorsText, recordSummary, runControl, type ControlContext } from "./commands.js";
 import { instructions } from "./rule.js";
+import { SESSION_SAMPLE_MAX } from "../cloud/observability.js";
 import { BALANCE_SUBJECT } from "../util/luauNumbers.js";
 
 /**
@@ -58,6 +59,58 @@ function number(args: Record<string, unknown>, key: string, flag: string): strin
 }
 
 class ToolInputError extends Error {}
+
+/** `--name=value` (so a value starting with "-" stays a value); a list is joined with commas */
+function option(args: Record<string, unknown>, key: string, name: string): string[] {
+  const value = args[key];
+  if (value === undefined || value === null || value === "") return [];
+  const parts = Array.isArray(value) ? value : [value];
+  for (const p of parts) {
+    if (typeof p !== "string" && typeof p !== "number") throw new ToolInputError(`${key} must be text, a number, or a list of them`);
+    if (Array.isArray(value) && String(p).includes(",")) throw new ToolInputError(`each value of ${key} cannot hold a comma`);
+    if (/[\r\n]/.test(String(p))) throw new ToolInputError(`${key} cannot hold a line break`);
+  }
+  return [`--${name}=${parts.map(String).join(",")}`];
+}
+
+const flagIf = (args: Record<string, unknown>, key: string, name: string) => (args[key] === true ? [`--${name}`] : []);
+
+/** The play session filters production_sessions and production_session_logs share */
+const sessionFilterProps = {
+  universe: { type: "string", description: "The experience (universe) id, instead of the place" },
+  days: { type: "number", description: "Sessions started in the last days (default 7, at most 31)" },
+  hours: { type: "number", description: "Instead of days: sessions started in the last hours (at most 744)" },
+  version: { type: ["string", "number"], description: "One place version, or latest / previous (the place named, else the experience's most played place)" },
+  inPlace: { type: "string", description: "With universe: the place whose versions are meant (default: the most played)" },
+  platform: { type: "array", items: { type: "string", enum: ["Phone", "Tablet", "Computer", "Console", "VR", "TV", "Web"] }, description: "Devices to include" },
+  os: { type: "array", items: { type: "string", enum: ["Unknown", "Android", "iOS", "Windows", "OSX", "Xbox", "PlayStation"] }, description: "Operating systems to include" },
+  crashed: { type: "boolean", description: "Only sessions that crashed" },
+  minFpsBelow: { type: "number", description: "Only sessions whose lowest frame rate was at most this" },
+  memoryAbove: { type: "number", description: "Only sessions whose peak client memory was at least this many MB" },
+  shorterThan: { type: "number", description: "Only sessions that lasted at most this many seconds" },
+  event: { type: "array", items: { type: "string" }, description: "Only sessions carrying any of these custom events" },
+  funnel: { type: "string", description: "Only sessions in this funnel" },
+  step: { type: "number", description: "With funnel: the exact largest step reached" },
+  supportReport: { type: "boolean", description: "Only sessions with a player support request" },
+};
+
+const sessionFilterArgv = (args: Record<string, unknown>) => [
+  ...(args.universe !== undefined ? [`--universe=${String(args.universe)}`] : []),
+  ...number(args, "days", "--days"),
+  ...number(args, "hours", "--hours"),
+  ...option(args, "version", "version"),
+  ...option(args, "inPlace", "in-place"),
+  ...option(args, "platform", "platform"),
+  ...option(args, "os", "os"),
+  ...flagIf(args, "crashed", "crashed"),
+  ...option(args, "minFpsBelow", "min-fps-below"),
+  ...option(args, "memoryAbove", "memory-above"),
+  ...option(args, "shorterThan", "shorter-than"),
+  ...option(args, "event", "event"),
+  ...option(args, "funnel", "funnel"),
+  ...option(args, "step", "step"),
+  ...flagIf(args, "supportReport", "support-report"),
+];
 
 const luauSchema = {
   type: "object",
@@ -176,6 +229,37 @@ export const TOOLS: Tool[] = [
       },
     },
     argv: (args) => ["errors", ...text(args, "place"), ...(args.universe !== undefined ? [`--universe=${String(args.universe)}`] : []), ...number(args, "days", "--days"), ...number(args, "limit", "--limit")],
+  },
+  {
+    name: "production_sessions",
+    description: "The live game's play sessions (Roblox Observability, read-only, run by Quack's hub with its key): how many match the filters, a summary per place version (sessions, % crashed, median min fps, memory and duration) and the sessions worth reading first (crashed, then those with a log, then lowest fps), one line each with device, version and id. With compare: two versions of one place side by side (crash rate from Roblox's exact counts, each version in its own window ending where the medians end, a version with a count at the 10,000 cap narrowing its own window down to an hour; fps, memory and duration medians over finished sessions; the requests it made): the proof a fix worked in production. Each version's medians come from its 500 most recently started finished sessions before that end (Roblox answers no more), so the answer gives the span each sample really covers and says when one is over 3 times the other. Up to 31 days back. With no place and no universe: the place of the folder the AI runs in, even one this hub does not register (its sourcemap.json). The first line names the universe asked and where it came from. An answer Roblox gave only on a retry (HTTP 502, 503 or 504) says so.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...placeProp,
+        ...sessionFilterProps,
+        compare: { type: ["array", "string"], items: { type: ["string", "number"] }, description: "[old, new] versions of one place side by side, or \"latest\" for its two newest" },
+        limit: { type: "number", description: "Sessions listed one per line (default 10, at most 50)" },
+      },
+    },
+    argv: (args) => ["play-sessions", ...text(args, "place"), ...sessionFilterArgv(args), ...option(args, "compare", "compare"), ...number(args, "limit", "--limit")],
+  },
+  {
+    name: "production_session_logs",
+    description: `One live play session's client log (warnings and errors by default), each line with the script file and line it points at in the place's synced folder; server: true adds its game server's log in the session's time. Find the session id with production_sessions. With search and no sessionId: looks for the text in the logs of up to ${SESSION_SAMPLE_MAX} sessions matching the filters (one request each) and says in how many it appeared, with device and version. An answer Roblox gave only on a retry (HTTP 502, 503 or 504) says so.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string", description: "The play session id (a GUID from production_sessions)" },
+        ...placeProp,
+        search: { type: "string", description: "Text to look for (case-insensitive); without sessionId, searched across sampled sessions" },
+        server: { type: "boolean", description: "Also the game server's log of the session's time" },
+        severity: { type: ["array", "string"], items: { type: "string", enum: ["output", "info", "warning", "error"] }, description: "Which lines (default warning and error), or \"all\"" },
+        ...sessionFilterProps,
+        limit: { type: "number", description: `Without sessionId: sessions sampled (default and at most ${SESSION_SAMPLE_MAX})` },
+      },
+    },
+    argv: (args) => ["session-logs", ...text(args, "sessionId"), ...text(args, "place"), ...option(args, "search", "search"), ...flagIf(args, "server", "server"), ...option(args, "severity", "severity"), ...sessionFilterArgv(args), ...number(args, "limit", "--limit")],
   },
   {
     name: "probe",
