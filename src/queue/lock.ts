@@ -186,9 +186,13 @@ export class StudioLock {
     if (!runner) {
       const capped = this.activeCap(client.id);
       if (capped) return { ok: false, capped };
+      // Whoever is capped cannot take Studio before the next batch, so it holds nobody back: the
+      // runner hands Studio to the first client that is not capped (exclusiveWaiters), and that
+      // client's claim has to agree. Counting a capped client as ahead froze the place: the client
+      // behind it was refused, the capped one too, and the runner waited for one of them (08/12/26)
       const ranked = this.ranked();
       const at = ranked.findIndex((w) => w.client.id === client.id);
-      const ahead = at < 0 ? ranked : ranked.slice(0, at);
+      const ahead = (at < 0 ? ranked : ranked.slice(0, at)).filter((w) => !this.activeCap(w.client.id));
       if (ahead.length) return { ok: false, queue: ahead };
     }
     const mine = this.state.waiters.find((w) => w.client.id === client.id);

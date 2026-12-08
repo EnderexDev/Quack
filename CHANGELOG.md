@@ -6,6 +6,11 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.51] - 2026-12-08
+
+### Fixed
+- The Studio queue no longer freezes when a client that hit the hold cap is first in line and another client waits for Studio behind it. The capped client could not take Studio until the next batch, the client behind was refused because someone was ahead of it, and the queue's runner kept Studio free for that client instead of running the batch that lifts the cap: `quack queue` showed "Studio handed to a client (exclusive)" with "Studio: free" until one of the waits ended (about 25 minutes on 08/12/26). A capped client no longer counts as ahead in line: the next client takes Studio, and the capped one keeps its place for after the batch.
+
 ## [1.0.50] - 2026-12-08
 
 ### Added
@@ -494,7 +499,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.50...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.51...HEAD
+[1.0.51]: https://github.com/EnderexDev/Quack/compare/v1.0.50...v1.0.51
 [1.0.50]: https://github.com/EnderexDev/Quack/compare/v1.0.49...v1.0.50
 [1.0.49]: https://github.com/EnderexDev/Quack/compare/v1.0.48...v1.0.49
 [1.0.48]: https://github.com/EnderexDev/Quack/compare/v1.0.47...v1.0.48

@@ -165,6 +165,57 @@ test("lock: an exclusive waiter capped is not served before the batch", () => {
   assert.equal(lock.exclusiveWaiters().length, 1);
 });
 
+test("lock: a capped client at the head of the line does not keep Studio from the client behind it", () => {
+  const now = { t: 0 };
+  const { lock, pending } = lockWith({ now, settings: { capMin: 1 } });
+  pending.count = 1;
+  pending.oldest = 0;
+  lock.claim({ id: "x", pid: 1 }, "t");
+  now.t = 61_000;
+  lock.touch("x");
+  assert.equal(lock.tick(), "cap");
+  // Both ask for Studio live again; the capped one is first in line
+  lock.join({ client: { id: "x", pid: 1 }, task: "", holdMin: 5, level: "normal", rush: false, exclusive: true });
+  now.t += 1000;
+  lock.join({ client: { id: "y", pid: 1 }, task: "", holdMin: 5, level: "normal", rush: false, exclusive: true });
+  assert.deepEqual(lock.ranked().map((w) => w.client.id), ["x", "y"]);
+  // The runner hands Studio to y, so y's claim has to take it: refused, nobody ever would
+  assert.deepEqual(lock.exclusiveWaiters().map((w) => w.client.id), ["y"]);
+  assert.equal(lock.claim({ id: "x", pid: 1 }, "t").ok, false, "x is capped");
+  assert.equal(lock.claim({ id: "y", pid: 1 }, "t").ok, true, "y is the first client that may take Studio");
+  // x kept its place: after a batch it is the head again
+  lock.release("y");
+  now.t += 1000;
+  lock.batchDone();
+  assert.equal(lock.claim({ id: "x", pid: 1 }, "t").ok, true);
+});
+
+test("lock: whoever the runner hands Studio to can take it, whatever stands ahead in line", () => {
+  const now = { t: 0 };
+  const { lock, pending } = lockWith({ now });
+  pending.count = 2;
+  pending.oldest = 0;
+  lock.state.capped = [
+    { clientId: "a", at: 10, waitedMs: 1, capMs: 1 },
+    { clientId: "c", at: 10, waitedMs: 1, capMs: 1 },
+  ];
+  for (const id of ["a", "b", "c", "d"]) {
+    now.t += 1;
+    lock.join({ client: { id, pid: 1 }, task: "", holdMin: 5, level: "normal", rush: false, exclusive: true });
+  }
+  // Served in the line's own order: b, then d; the capped a and c wait for the batch
+  for (const expected of ["b", "d"]) {
+    const next = lock.exclusiveWaiters()[0];
+    assert.equal(next.client.id, expected);
+    assert.equal(lock.claim({ id: "d", pid: 1 }, "t").ok, expected === "d", "d waits for b, who is ahead and not capped");
+    if (expected === "d") break;
+    assert.equal(lock.claim(next.client, "t").ok, true);
+    lock.release(next.client.id);
+  }
+  lock.release("d");
+  assert.equal(lock.exclusiveWaiters().length, 0, "only capped clients are left: the runner runs its batch");
+});
+
 // ---------------------------------------------------------------------------------------
 // Settings
 
@@ -712,6 +763,41 @@ test("queue: an exclusive waiter gets Studio after the batch, the runner stops i
     assert.equal(queue.jobStatus(j.id).state, "pending");
     queue.lock.release(other.id);
     assert.equal((await verdictOf(queue, j.id)).pass, true);
+  } finally {
+    queue.stop();
+    removeDir(tmp);
+  }
+});
+
+test("queue: a capped client first in line does not freeze the queue while another client waits behind it", { timeout: 30_000 }, async () => {
+  const { tmp, folder } = makeGame();
+  const { port } = fakeStudio(folder);
+  const { queue } = makeQueue(folder, port);
+  try {
+    // `me` held Studio past the cap while a job waited: capped until the runner's next batch
+    assert.equal(queue.lock.claim(me, "t").ok, true);
+    const cap = { clientId: me.id, at: Date.now(), waitedMs: 1, capMs: 1 };
+    queue.lock.state.cap = cap;
+    queue.lock.state.capped = [cap];
+    // Both ask for Studio live, the capped one first, and are in line before the job arrives:
+    // the runner checks who waits before it collects jobs, never between collecting and claiming
+    const third = { id: "client-3", name: "third", pid: process.pid };
+    queue.lock.join({ client: me, task: "again", holdMin: 5, level: "normal", rush: false, exclusive: true, since: 1 });
+    queue.lock.join({ client: third, task: "clicks", holdMin: 5, level: "normal", rush: false, exclusive: true, since: 2 });
+    const j = queue.submit(other, job("behind the cap", folder));
+    await wait(100);
+    queue.lock.release(me.id);
+    await wait(300);
+    assert.equal(queue.jobStatus(j.id).state, "pending", "the runner handed Studio to the third client");
+    assert.equal(queue.lock.claim(me, "t").ok, false, "capped");
+    // Before the fix this was refused for ever: `me` ahead in line, `me` capped, no batch to lift the cap
+    assert.equal(queue.lock.claim(third, "t").ok, true, "the client the runner waits for takes Studio");
+    queue.lock.release(third.id);
+    // Only the capped client is left: the batch runs, and it lifts the cap
+    assert.equal((await verdictOf(queue, j.id)).pass, true);
+    const end = Date.now() + 5000;
+    while (!queue.lock.claim(me, "t").ok && Date.now() < end) await wait(10);
+    assert.equal(queue.lock.state.holder?.client.id, me.id, "after the batch the capped client has Studio back");
   } finally {
     queue.stop();
     removeDir(tmp);
