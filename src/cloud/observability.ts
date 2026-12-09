@@ -555,15 +555,31 @@ export const NARROW_MAX_REQUESTS = 16;
 
 /** One version's window for the crash rate, and its crashed and ended counts in it */
 export interface VersionWindow {
-  /** Where the window starts and ends: the end is the same for both versions */
+  /**
+   * Where the window starts and ends: the end is the shared one, except for a version with a count
+   * at the cap whose sessions stopped more than NARROW_FLOOR_MS before it (`newestMs`)
+   */
   startMs: number;
   endMs: number;
-  /** Whether a count at the cap moved the start toward the end */
+  /** Whether a count at the cap moved the start toward the end, or the end back to the version's newest session */
   narrowed: boolean;
+  /** When the end moved: the start of the version's newest finished session in the window */
+  newestMs?: number;
   crashed: number;
   ended: number;
   /** Why a count is still at the cap, when one is */
   note?: string;
+}
+
+/**
+ * What the compare already knows of where one version's finished sessions are, before any count
+ * of the rate windows: its span's start (spanStarts, never late) and the start of its newest
+ * finished session (the newest of what its first counts answered: Roblox sends the most recently
+ * started first)
+ */
+export interface VersionBounds {
+  startMs?: number;
+  newestMs?: number;
 }
 
 export interface RateWindows {
@@ -583,33 +599,60 @@ export function spanText(ms: number): string {
 
 /**
  * The windows the crash rates come from, one per version. Both end at `endMs` (the medians'
- * end: the sessions had time to finish) and start at `fromMs`. Roblox's exact counts stop at
+ * end: the sessions had time to finish), except a capped version that stopped getting sessions
+ * (below), and start at `fromMs`. Roblox's exact counts stop at
  * 10,000, and on a big game the ended sessions of one day pass it: while a crashed or ended count
  * of a version is at the cap, that version's window is halved by moving its start toward the end
  * and only its capped counts are asked again, down to an hour; a version with no capped count
  * keeps the whole window. The versions narrow in turns, sharing NARROW_MAX_REQUESTS. A narrowed
  * version's count that was below the cap is asked once more in its final window, so its rate
  * comes from one window; a version still capped gets no rate and its counts are left as they are.
+ *
+ * A capped version narrows inside what `bounds` says of where its sessions are, for no request:
+ * from its span's start, and, when its newest finished session started more than NARROW_FLOOR_MS
+ * before endMs (it stopped getting sessions), to just after that session. Halving toward the
+ * shared end would else land past its last session (live 09/12/26: v291's 2.6 h window held none
+ * of its sessions, shown as "0/0"). A window ending just after the newest session holds it, so
+ * every half holds a session of the version; a version still played has a session in the last
+ * hour, which every window holds, so its window stays as before. Without bounds (an answer sent no
+ * session), a step whose counts all come back 0 is undone: its counts are the earlier window's,
+ * remembered, never asked again, and the note says so. `count(v, exit, start, end)` asks version
+ * v's sessions of that exit started from start to end
  */
 export async function rateWindows(
   fromMs: number,
   endMs: number,
   first: { crashed: number; ended: number }[],
-  count: (version: number, exit: "Crashed" | "Ended", startMs: number) => Promise<number>,
+  count: (version: number, exit: "Crashed" | "Ended", startMs: number, endMs: number) => Promise<number>,
+  bounds: (VersionBounds | undefined)[] = [],
 ): Promise<RateWindows> {
-  const sides = first.map((c, v) => ({
-    v,
-    start: fromMs,
-    stop: undefined as "floor" | "requests" | undefined,
-    cells: (["Crashed", "Ended"] as const).map((exit) => ({ exit, n: exit === "Crashed" ? c.crashed : c.ended, at: fromMs })),
-  }));
+  const sides = first.map((c, v) => {
+    const isCapped = c.crashed >= TOTAL_CAP || c.ended >= TOTAL_CAP;
+    const b = isCapped ? bounds[v] : undefined;
+    // The newest finished session started in [fromMs, endMs) and the end moves only when it is older than an hour
+    const newest = b?.newestMs !== undefined && b.newestMs >= fromMs && b.newestMs < endMs - NARROW_FLOOR_MS ? b.newestMs : undefined;
+    const end = newest === undefined ? endMs : newest + 1;
+    const start = b?.startMs !== undefined && b.startMs > fromMs && b.startMs <= (newest ?? endMs) ? b.startMs : fromMs;
+    return {
+      v,
+      start,
+      // Every count of a version is asked to its own end: a cell knows its window by its start
+      end,
+      newest,
+      stop: undefined as "floor" | "requests" | "empty" | undefined,
+      emptyAt: 0,
+      // The first counts, asked from fromMs to endMs, are those of [start, end) too: no finished
+      // session of the version started outside them
+      cells: (["Crashed", "Ended"] as const).map((exit) => ({ exit, n: exit === "Crashed" ? c.crashed : c.ended, at: start })),
+    };
+  });
   const capped = (s: (typeof sides)[number]) => s.cells.filter((c) => c.n >= TOTAL_CAP);
   let extra = 0;
   for (;;) {
     const round = sides.filter((s) => !s.stop && capped(s).length);
     if (!round.length) break;
     for (const s of round) {
-      if (endMs - s.start <= NARROW_FLOOR_MS) {
+      if (s.end - s.start <= NARROW_FLOOR_MS) {
         s.stop = "floor";
         continue;
       }
@@ -618,11 +661,19 @@ export async function rateWindows(
         s.stop = "requests";
         continue;
       }
-      s.start = endMs - Math.max(NARROW_FLOOR_MS, Math.round((endMs - s.start) / 2));
+      const was = { start: s.start, cells: ask.map((c) => ({ n: c.n, at: c.at })) };
+      s.start = s.end - Math.max(NARROW_FLOOR_MS, Math.round((s.end - s.start) / 2));
       for (const c of ask) {
-        c.n = await count(s.v, c.exit, s.start);
+        c.n = await count(s.v, c.exit, s.start, s.end);
         c.at = s.start;
         extra++;
+      }
+      // The newer half held none of what was capped: its sessions are all older. The capped window stays
+      if (ask.every((c) => c.n === 0)) {
+        s.emptyAt = s.start;
+        s.start = was.start;
+        ask.forEach((c, k) => Object.assign(c, was.cells[k]));
+        s.stop = "empty";
       }
     }
   }
@@ -631,22 +682,27 @@ export async function rateWindows(
     if (capped(s).length) continue;
     for (const c of s.cells) {
       if (c.at === s.start) continue;
-      c.n = await count(s.v, c.exit, s.start);
+      c.n = await count(s.v, c.exit, s.start, s.end);
       c.at = s.start;
       extra++;
     }
   }
   const cap = TOTAL_CAP.toLocaleString("en-US");
   return {
-    windows: sides.map((s) => ({
-      startMs: s.start,
-      endMs,
-      narrowed: s.start !== fromMs,
-      crashed: s.cells[0].n,
-      ended: s.cells[1].n,
-      ...(s.stop === "floor" ? { note: `a count is still at Roblox's cap of ${cap} in the ${spanText(endMs - s.start)} to ${fmtUtc(endMs)}, and compare narrows no further than an hour` } : {}),
-      ...(s.stop === "requests" ? { note: `a count is still at Roblox's cap of ${cap} in the ${spanText(endMs - s.start)} to ${fmtUtc(endMs)}, where narrowing stopped after ${counted(extra, "extra request")}: give a shorter window (hours)` } : {}),
-    })),
+    windows: sides.map((s) => {
+      const still = `a count is still at Roblox's cap of ${cap} in the ${spanText(s.end - s.start)} to ${fmtUtc(s.end)}`;
+      return {
+        startMs: s.start,
+        endMs: s.end,
+        narrowed: s.start !== fromMs || s.end !== endMs,
+        ...(s.newest !== undefined ? { newestMs: s.newest } : {}),
+        crashed: s.cells[0].n,
+        ended: s.cells[1].n,
+        ...(s.stop === "floor" ? { note: `${still}, and compare narrows no further than an hour` } : {}),
+        ...(s.stop === "requests" ? { note: `${still}, where narrowing stopped after ${counted(extra, "extra request")}: give a shorter window (hours)` } : {}),
+        ...(s.stop === "empty" ? { note: `${still}, and the newer half of it, from ${fmtUtc(s.emptyAt)}, held none of those sessions (Roblox's answers named no newest session to end the window at)` } : {}),
+      };
+    }),
     extraRequests: extra,
   };
 }
@@ -701,7 +757,9 @@ export function medianWindow(fromMs: number, nowMs: number): { startTime: string
  * asked slice by slice and the medians come from the union.
  * Requests of a compare, worst case: 1 (the played places) + 6 counts + 18 for the rate windows
  * (NARROW_MAX_REQUESTS and one recount per version) + SPAN_MAX_REQUESTS (12) for the spans' starts
- * + 2 x MEDIAN_SLICES (12) = 49, under the session routes' 50 a minute with one to spare. A normal
+ * + 2 x MEDIAN_SLICES (12) = 49, under the session routes' 50 a minute with one to spare (a rate
+ * window kept inside its version's span costs no request: the bounds come from answers already in
+ * hand, and an undone halving step reuses the counts it remembered). A normal
  * compare (nothing capped, both versions played the whole window) makes 21. The hub's retries come on top
  */
 export const MEDIAN_SLICES = 6;
@@ -843,6 +901,37 @@ export const fmtCount = (n: number) => n.toLocaleString("en-US");
 
 /** A count and its noun: "1 session", "2 sessions", "3,000 sessions" */
 export const counted = (n: number, one: string, many = `${one}s`) => `${fmtCount(n)} ${n === 1 ? one : many}`;
+
+/**
+ * How far a client log line's time may lie outside its session before it is read as the device's
+ * clock: Roblox stamps a client line with the player's device time (live 08/12/26: session
+ * c8f976d6 ran 22:09 to 22:11 UTC, its lines said 11:08 the next day, the device 13 h ahead)
+ */
+export const LOG_CLOCK_MARGIN_MS = 2 * 60_000;
+
+/** A session's start and end for its log lines: its stop, else start plus duration once finished, else now */
+export function sessionSpanMs(s: Pick<PlaySession, "startedTime" | "stoppedTime" | "durationMilliseconds" | "isActiveSession">, nowMs: number): { startMs: number; endMs: number } | null {
+  const startMs = Date.parse(String(s.startedTime));
+  if (!Number.isFinite(startMs)) return null;
+  const stopped = Date.parse(String(s.stoppedTime ?? ""));
+  const endMs = Number.isFinite(stopped) ? stopped
+    : typeof s.durationMilliseconds === "number" && s.isActiveSession === false ? startMs + s.durationMilliseconds
+      : nowMs;
+  return { startMs, endMs };
+}
+
+/**
+ * How far a log line's time lies outside its session, past LOG_CLOCK_MARGIN_MS: positive after
+ * the session's end, negative before its start; 0 inside, or when a time cannot be read
+ */
+export function logClockOffMs(s: Parameters<typeof sessionSpanMs>[0], lineTime: unknown, nowMs: number): number {
+  const span = sessionSpanMs(s, nowMs);
+  const t = Date.parse(String(lineTime));
+  if (!span || !Number.isFinite(t)) return 0;
+  if (t > span.endMs + LOG_CLOCK_MARGIN_MS) return t - span.endMs;
+  if (t < span.startMs - LOG_CLOCK_MARGIN_MS) return t - span.startMs;
+  return 0;
+}
 
 /** The sessions a sampled search reads: those with a log, a job and a place the log route takes, at most SESSION_SAMPLE_MAX */
 export function sampleSessions(sessions: PlaySession[], max = SESSION_SAMPLE_MAX): PlaySession[] {

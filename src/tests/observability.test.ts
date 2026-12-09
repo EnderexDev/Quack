@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
-import { counted, fmtCount, logFilter, median, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, unionSessions, NARROW_FLOOR_MS, NARROW_MAX_REQUESTS, OBSERVABILITY_OPS, OBSERVABILITY_SCOPE, rateWindows, relevantSessions, RETRY_WAIT_MS, sampleSessions, SESSION_SAMPLE_MAX, SETTLE_MS, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, summarizeByVersion, TOTAL_CAP, versionColumn, windowStart, windowStartHours, type PlaySession } from "../cloud/observability.js";
+import { counted, fmtCount, LOG_CLOCK_MARGIN_MS, logClockOffMs, logFilter, median, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, unionSessions, NARROW_FLOOR_MS, NARROW_MAX_REQUESTS, OBSERVABILITY_OPS, OBSERVABILITY_SCOPE, rateWindows, relevantSessions, RETRY_WAIT_MS, sampleSessions, SESSION_SAMPLE_MAX, SETTLE_MS, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, summarizeByVersion, TOTAL_CAP, versionColumn, windowStart, windowStartHours, type PlaySession } from "../cloud/observability.js";
 import { httpDetail, networkFailure, RobloxHttpError } from "../cloud/http.js";
 import { keyInfoOps } from "../cloud/keyinfo.js";
 import { cloudOpNames, isWrite } from "../cloud/ops.js";
@@ -168,6 +168,26 @@ test("observability: compare takes the crash rate from Roblox's exact counts, an
   assert.match(fresh.crashRateNote!, /no session of this version has ended yet/);
 });
 
+test("observability: a log line outside its session past a 2-minute margin is the device's clock; the end is the stop, else start plus duration, else now", () => {
+  const H = 3_600_000;
+  // The live session c8f976d6 (08/12/26): 22:09 to 22:11 UTC, its lines at 11:08 the next day
+  const live = { startedTime: "2026-12-08T22:09:18.453+00:00", stoppedTime: "2026-12-08T22:11:03.646+00:00", durationMilliseconds: 105193, isActiveSession: false };
+  const off = logClockOffMs(live, "2026-12-09T11:08:53.966Z", NOW + 10 * DAY);
+  assert.ok(Math.abs(off - 12.96 * H) < 0.01 * H, `${off / H} h`);
+  assert.equal(LOG_CLOCK_MARGIN_MS, 2 * 60_000);
+  assert.equal(logClockOffMs(live, "2026-12-08T22:10:00Z", NOW), 0, "inside");
+  assert.equal(logClockOffMs(live, "2026-12-08T22:12:30Z", NOW), 0, "inside the margin after the end");
+  assert.equal(logClockOffMs(live, "2026-12-08T22:07:30Z", NOW), 0, "inside the margin before the start");
+  assert.ok(logClockOffMs(live, "2026-12-08T22:14:00Z", NOW) > 0, "past the margin after the end");
+  assert.ok(logClockOffMs(live, "2026-12-08T20:00:00Z", NOW) < 0, "before the start: behind");
+  // No stop sent: a finished session ends at start plus duration; a running one at now
+  const noStop = { startedTime: "2026-12-08T10:00:00Z", durationMilliseconds: 60_000, isActiveSession: false };
+  assert.ok(logClockOffMs(noStop, "2026-12-08T11:00:00Z", NOW) > 0, "the duration ends it, not now");
+  assert.equal(logClockOffMs({ ...noStop, isActiveSession: true }, "2026-12-08T11:00:00Z", NOW), 0, "running: now ends it");
+  assert.equal(logClockOffMs(live, "not a time", NOW), 0, "an unreadable time prints as before");
+  assert.equal(logClockOffMs({ startedTime: "?" }, "2026-12-09T11:08:53Z", NOW), 0);
+});
+
 test("observability: a sampled search reads at most 20 sessions, only those with a log and a job", () => {
   assert.equal(SESSION_SAMPLE_MAX, 20);
   const many = Array.from({ length: 30 }, (_, i) => session({ playSessionId: `${GUID.slice(0, -2)}${String(i).padStart(2, "0")}` }));
@@ -253,7 +273,7 @@ test("observability: a 502, 503 or 504 is read again once; a second one, or a 42
   assert.ok(!/QueryPlaySessions/.test(noScope.message));
 });
 
-test("observability: compare gives each version its own rate window, all ending where the medians end; only a version with a count at the cap narrows its start, by halves, sharing one request ceiling", async () => {
+test("observability: compare gives each version its own rate window, all ending where the medians end (with no bounds given); only a version with a count at the cap narrows its start, by halves, sharing one request ceiling", async () => {
   const H = 3600_000;
   // The windows end 3 hours back (the medians' end); counts grow with the window's hours and stop at 10,000
   const END = NOW - SETTLE_MS;
@@ -317,6 +337,84 @@ test("observability: compare gives each version its own rate window, all ending 
   assert.ok(worst.windows.every((x) => x.note === undefined && x.ended < TOTAL_CAP), "both exact in the end");
   assert.equal(1 + 6 + worst.extraRequests + SPAN_MAX_REQUESTS + 2 * MEDIAN_SLICES, 49);
   assert.ok(1 + 6 + worst.extraRequests + SPAN_MAX_REQUESTS + 2 * MEDIAN_SLICES < 50);
+});
+
+// Live round 3 (09/12/26): v291 stopped getting sessions at 20:19, 3 h before the windows' end, with
+// its ended count at the cap over its whole span. Halving toward the shared end went from a capped
+// window straight past its last session: "- (0/0)" over a 2.6 h window shown as measured
+test("observability: a capped version that stopped getting sessions narrows inside its span, to its newest session, and every window it shows holds sessions of it; within the same request ceiling", async () => {
+  const H = 3600_000;
+  const END = NOW - SETTLE_MS;
+  const FROM = END - 7 * 24 * H;
+  /** Versions played from `a` to `b` at so many finished sessions an hour, as Roblox counts them in [start, end) */
+  const played = (sides: { a: number; b: number; crashed: number; ended: number }[], from = FROM) => {
+    const asked: string[] = [];
+    const n = (v: number, exit: "Crashed" | "Ended", start: number, end: number) => {
+      const p = sides[v];
+      const hours = Math.max(0, Math.min(end, p.b) - Math.max(start, p.a)) / H;
+      return Math.min(TOTAL_CAP, Math.round(hours * (exit === "Crashed" ? p.crashed : p.ended)));
+    };
+    const count = async (v: number, exit: "Crashed" | "Ended", start: number, end: number) => {
+      asked.push(`${v}:${exit}:${(end - start) / H}`);
+      return n(v, exit, start, end);
+    };
+    const first = sides.map((_, v) => ({ crashed: n(v, "Crashed", from, END), ended: n(v, "Ended", from, END) }));
+    return { asked, count, first, n };
+  };
+  // v291: 26 h of sessions stopping 3.1 h before the end, 6,000 ended an hour; v292: the last 5.6 h, to the end
+  const v291 = { a: END - 29 * H, b: END - 3.1 * H, crashed: 30, ended: 6000 };
+  const v292 = { a: END - 5.6 * H, b: END, crashed: 35, ended: 7000 };
+  // Before: no bounds, so v291 halves toward the shared end and its 2.6 h window holds none of its
+  // sessions. Its counts there are both 0: that step is undone, and the note says why
+  const old = played([v291, v292]);
+  const before = await rateWindows(FROM, END, old.first, old.count);
+  assert.equal(before.windows[0].note?.includes("held none of those sessions"), true, before.windows[0].note);
+  assert.ok(before.windows[0].ended >= TOTAL_CAP, "the capped window stays, never the empty one");
+  assert.ok(old.n(0, "Ended", before.windows[0].startMs, before.windows[0].endMs) > 0, "the window shown holds sessions of it");
+  assert.equal(versionColumn({ version: 291, total: TOTAL_CAP, ...before.windows[0], sample: [] }, before.windows[0].note).exactCrashRate, null);
+  // With what the compare knows (its span's start, its newest session): the window ends at its
+  // newest session, inside its span, and gives a real rate
+  const now = played([v291, v292]);
+  const bounds = [{ startMs: END - 29 * H - 10 * 60_000, newestMs: v291.b - 1 }, { startMs: END - 5.6 * H, newestMs: END - 60_000 }];
+  const after = await rateWindows(FROM, END, now.first, now.count, bounds);
+  const [w291, w292] = after.windows;
+  assert.equal(w291.endMs, v291.b, "just after its newest session");
+  assert.equal(w291.newestMs, v291.b - 1);
+  assert.ok(w291.startMs >= bounds[0].startMs && w291.endMs - w291.startMs >= NARROW_FLOOR_MS, "inside its span, an hour at least");
+  assert.ok(w291.ended > 0 && w291.ended < TOTAL_CAP && w291.crashed > 0, `${w291.crashed}/${w291.ended}`);
+  assert.deepEqual([w291.crashed, w291.ended], [now.n(0, "Crashed", w291.startMs, w291.endMs), now.n(0, "Ended", w291.startMs, w291.endMs)], "the counts of the window shown");
+  assert.equal(w291.note, undefined);
+  assert.ok(Math.abs(versionColumn({ version: 291, total: TOTAL_CAP, ...w291, sample: [] }).exactCrashRate! - 30 / 6030) < 0.0005);
+  // Halving from its span's 26 h instead of 7 days: 4 steps and a recount, not 8
+  assert.deepEqual(now.asked.filter((x) => x.startsWith("0:")).map((x) => x.split(":").slice(0, 2).join(":")), ["0:Ended", "0:Ended", "0:Ended", "0:Ended", "0:Crashed"]);
+  assert.ok(now.asked.filter((x) => x.startsWith("0:")).every((x) => Number(x.split(":")[2]) < 14), "the first step halves its 26 h span, not the 7 days");
+  // v292 is still played (its newest session a minute before the end): its window ends at the shared end
+  assert.equal(w292.endMs, END);
+  assert.equal(w292.newestMs, undefined);
+  assert.ok(w292.ended < TOTAL_CAP && w292.ended > 0);
+  // A capped version still played keeps exactly what it had without bounds; an uncapped one is never bounded
+  const plain = played([{ a: FROM, b: END, crashed: 20, ended: 1000 }, { a: FROM, b: END, crashed: 2, ended: 50 }]);
+  const plainBefore = await rateWindows(FROM, END, plain.first, plain.count);
+  const plainAfter = await rateWindows(FROM, END, plain.first, plain.count, [{ startMs: FROM, newestMs: END - 1000 }, { startMs: FROM + 2 * H, newestMs: END - 5 * H }]);
+  assert.deepEqual(plainAfter, plainBefore);
+  assert.deepEqual(plainAfter.windows[1], { startMs: FROM, endMs: END, narrowed: false, crashed: 2 * 168, ended: 50 * 168 }, "uncapped: the whole window");
+  // The ceiling: both versions stopped long before the end and capped in any window down to the
+  // floor. The rate windows still spend at most NARROW_MAX_REQUESTS + 2 (the compare's 49)
+  const flood = played([{ a: FROM, b: END - 30 * H, crashed: 100_000, ended: 100_000 }, { a: FROM, b: END - 50 * H, crashed: 100_000, ended: 100_000 }]);
+  const most = await rateWindows(FROM, END, flood.first, flood.count, [{ startMs: FROM, newestMs: END - 30 * H - 1 }, { startMs: FROM, newestMs: END - 50 * H - 1 }]);
+  assert.equal(most.extraRequests, NARROW_MAX_REQUESTS);
+  for (const w of most.windows) assert.ok(flood.n(most.windows.indexOf(w), "Ended", w.startMs, w.endMs) > 0, "every window holds sessions");
+  // The most it spends: over 31 days, both stopped versions uncap on the last step the ceiling
+  // allows (8 halvings each, 714 h and 694 h down to 2.8 h and 2.7 h), then a recount each: 18, as
+  // before, so the compare's worst case stays 49
+  const FROM31 = END - 31 * 24 * H;
+  const late = played([{ a: FROM31, b: END - 30 * H, crashed: 1, ended: 2000 }, { a: FROM31, b: END - 50 * H, crashed: 1, ended: 2000 }], FROM31);
+  const worst = await rateWindows(FROM31, END, late.first, late.count, [{ startMs: FROM31, newestMs: END - 30 * H - 1 }, { startMs: FROM31, newestMs: END - 50 * H - 1 }]);
+  assert.equal(worst.extraRequests, NARROW_MAX_REQUESTS + 2);
+  assert.equal(late.asked.length, NARROW_MAX_REQUESTS + 2);
+  assert.deepEqual(worst.windows.map((w) => w.endMs), [END - 30 * H, END - 50 * H]);
+  assert.ok(worst.windows.every((w, v) => w.note === undefined && w.ended > 0 && w.ended < TOTAL_CAP && w.ended === late.n(v, "Ended", w.startMs, w.endMs)), "both exact, both non-empty");
+  assert.equal(1 + 6 + worst.extraRequests + SPAN_MAX_REQUESTS + 2 * MEDIAN_SLICES, 49, "the compare's worst case is unchanged");
 });
 
 test("observability: a window in hours, and the compare's medians over sessions that had time to end", () => {

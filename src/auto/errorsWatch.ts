@@ -33,7 +33,7 @@ import type { RegisteredPlace } from "../hub/registry.js";
  * version and no example. The example may never exist: the session logs keep less than Analytics
  * counts. Cost of the search, worst case per place per check: EXAMPLE_ERRORS_PER_CHECK errors x
  * (2 session queries + SESSION_SAMPLE_MAX log reads) = 6 + 60, against 50 and 100 a minute (the
- * hub's one retry on a 502, 503 or 504 on top). It never touches `problem`, which is about the
+ * hub's one retry on a 502, 503 or 504 or a failed connection on top). It never touches `problem`, which is about the
  * Analytics scope: a failed search is logged and tried again next check.
  */
 /** A play session whose client log holds a new error's text (no player identity: Roblox sends none) */

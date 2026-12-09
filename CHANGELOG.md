@@ -6,6 +6,14 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.53] - 2026-12-09
+
+### Fixed
+- `play-sessions --compare` no longer shows a measured rate window for a version that has no session in the window yet, and its request count says how many requests went to finding where each version starts.
+- A session log line stamped by a device whose clock is off prints its date, with a note of how far the device's clock is from the session's.
+- The place's name instead of its bare id in the one-session `session-logs` header and the per-version rows of `play-sessions`, when Roblox sends no name and the hub registers that place.
+- `play-sessions --compare` gave no crash rate (0 of 0, `no session of this version has ended yet`) for a version that had stopped getting new sessions, because its rate window was narrowed past its last session: the window now stays inside the span the version was played in.
+
 ## [1.0.52] - 2026-12-08
 
 ### Added
@@ -512,7 +520,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.52...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.53...HEAD
+[1.0.53]: https://github.com/EnderexDev/Quack/compare/v1.0.52...v1.0.53
 [1.0.52]: https://github.com/EnderexDev/Quack/compare/v1.0.51...v1.0.52
 [1.0.51]: https://github.com/EnderexDev/Quack/compare/v1.0.50...v1.0.51
 [1.0.50]: https://github.com/EnderexDev/Quack/compare/v1.0.49...v1.0.50

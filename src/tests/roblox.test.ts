@@ -1467,7 +1467,7 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
     // is a fraction (1726 MB of 8125 MB was 0.2124)
     const jobOf = (i: number) => `32b0ecda-1f2e-4c3d-9a8b-0000000000${String(i).padStart(2, "0")}`;
     const sessionOf = (i: number, over: Record<string, unknown> = {}) => ({
-      playSessionId: `${SID.slice(0, -2)}${String(i).padStart(2, "0")}`, universeId: UNIVERSE, placeId: "555", placeName: "Main", placeVersion: 121, jobId: jobOf(i),
+      playSessionId: `${SID.slice(0, -2)}${String(i).padStart(2, "0")}`, universeId: UNIVERSE, placeId: "555", ...(noPlaceNames ? {} : { placeName: "Main" }), placeVersion: 121, jobId: jobOf(i),
       platform: "Phone", os: "Android", exitReason: "Ended", isActiveSession: false, startedTime: at(3_600_000 + i * 60_000), stoppedTime: at(1_800_000), durationMilliseconds: 600_000,
       minFps: 30 + i, clientUsedMemoryMegabytes: 1000 + i, clientUsedMemoryPercentage: 0.4, clientDeviceRamMegabytes: 3000, hasSessionLog: true, ...over,
     });
@@ -1491,6 +1491,15 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
     let queryTimeouts = 0;
     /** Reads of the played places (a version given with its place needs none) */
     let placesReads = 0;
+    /** Sessions answered with no placeName, as Roblox sent them live (08/12/26) */
+    let noPlaceNames = false;
+    /** Reads of the hub's /api/state */
+    let stateReads = 0;
+    /**
+     * Client log times from a device clock 13 h ahead (live 08/12/26, session c8f976d6): one
+     * session's whole log holds two such lines and one inside the session; in a search, session 3's line
+     */
+    let skewedLogs = false;
     // Versions 140 to 142: finished sessions spread over a 3-day window, one every `everyMs`, the
     // oldest 60% at 10 fps and the newer ones at 50 (the 500 newest alone would say 50)
     const H = 3_600_000;
@@ -1523,6 +1532,11 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       146: series(146, 2_000, now - 2.5 * H, now),
       147: series(147, 300_000, now - 20 * H, now - 3 * H - 600_000, () => "Active"),
       148: series(148, 600_000, now - 7 * 24 * H + H, now - 3 * H - 600_000),
+      // The live round 3 (09/12/26): v291 stopped getting sessions 3 h before the windows' end, its
+      // ended count at the cap over its whole span (here, with --hours 12: played 11 h to 6 h ago,
+      // every 0.4 s); v150 played on to now, few enough to stay under the cap
+      149: series(149, 400, now - 11 * H, now - 6 * H),
+      150: series(150, 10_000, now - 8 * H, now),
     };
     /** v142's median slice holding this moment answers 504 every time (the hub's retry too) */
     const FAIL142 = now - 40 * H;
@@ -1593,7 +1607,11 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
           timeouts.set(n, left - 1);
           return new Response("upstream request timeout", { status: 504 });
         }
-        const hit = !url.searchParams.get("Filter")?.includes("search") || n % 3 === 0;
+        const searched = !!url.searchParams.get("Filter")?.includes("search");
+        const hit = !searched || n % 3 === 0;
+        const line = (msAgo: number, message: string) => ({ messageTimestampMs: at(msAgo), universeId: Number(UNIVERSE), placeId: "555", placeVersion: "121", sessionId: client[2], severity: 3, message, stackTrace: "", structuredStackTrace: null, skippedCount: 0, rateLimitedCount: 0 });
+        if (skewedLogs && !searched) return json({ clientLogs: [line(-13 * H, "ahead one"), line(-13 * H + 1_000, "ahead two"), line(2_000_000, "inside the session")] });
+        if (skewedLogs && n === 3) return json({ clientLogs: [line(-13 * H, "Players.Ender.PlayerScripts.Tutorial:58: attempt to index nil with 'Position'")] });
         // A real line: the universe id a number, the place version a string, a structured stack
         // (the live run saw none yet, so the mapping is shown with one)
         return json({ clientLogs: hit ? [{ messageTimestampMs: at(2_000_000), universeId: Number(UNIVERSE), placeId: "555", placeVersion: "121", sessionId: client[2], severity: 3, message: "Players.Ender.PlayerScripts.Tutorial:58: attempt to index nil with 'Position'", stackTrace: "", structuredStackTrace: [{ scriptPath: "Players.Ender.PlayerScripts.Tutorial", line: 58 }], skippedCount: 2, rateLimitedCount: 0 }] : [] }, 200, { "x-ratelimit-limit": "100, 300;w=60, 100;w=60" });
@@ -1618,6 +1636,7 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
     await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
       const client = new (class extends HubClient {
         override async get(pathname: string, query: Record<string, string | number | undefined> = {}): Promise<any> {
+          if (pathname === "/api/state") stateReads++;
           if (pathname === "/api/production-errors" && alertView && String(query.placeId) === "4242") return alertView;
           const state = await super.get(pathname, query);
           return pathname === "/api/state" && registered.length ? { ...state, places: [...(state.places ?? []), ...registered] } : state;
@@ -1692,7 +1711,7 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       // version with under 30 finished sessions gets a plain warning
       assert.match(text.out, /The medians are over each version's finished sessions \(crashed or ended\) that started \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, each version's from the span it was played in there \(its first finished session to the end\), asked in 6 equal slices \(Roblox answers at most 500 per slice, the most recently started in it\):\n  v120: span \d\d-\d\d \d\d:\d\d to \d\d-\d\d \d\d:\d\d UTC \(6\.9 days, the whole window\), in slices of 27\.5 h\n  v120: 2 sessions from 6 slices, started \d{4}-\d{2}-\d{2} \d{2}:\d{2} to \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC \(4 min\)\n  v120: only 2 finished sessions in all, under 30: its medians can move a lot with a few sessions\.\n  v121: span [^\n]+\n  v121: 2 sessions from 6 slices, started [^\n]+ \(4 min\)\n/);
       assert.ok(!text.out.includes("slices of different lengths"), "no note on spans");
-      assert.match(text.out, /\n21 requests to Roblox\.$/);
+      assert.match(text.out, /\n21 requests to Roblox \(2 of them to find where each version starts\)\.$/);
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121", "--crashed")).out, /leave --crashed out/);
 
       // A big game: v130's ended sessions of the 21 hours to the windows' end pass 10,000, so v130's
@@ -1700,11 +1719,12 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       // final window; v131 keeps its whole window (sharing v130's would leave it a tiny sample)
       queries.length = 0;
       const big = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "130,131", "--days", "1", "--json")).out);
-      assert.deepEqual(queries.slice(6, 10).map((q) => `${q.placeVersions[0]}:${q.exitReasons.join("+")}`), ["130:Ended", "130:Ended", "130:Ended", "130:Crashed"], "only v130 is asked again");
+      // The rate windows narrow after the span counts (one per version), inside each version's span
+      assert.deepEqual(queries.slice(6, 12).map((q) => `${q.placeVersions[0]}:${q.exitReasons.join("+")}`), ["130:Crashed+Ended", "131:Crashed+Ended", "130:Ended", "130:Ended", "130:Ended", "130:Crashed"], "only v130 is asked again");
       assert.equal(queries.length, 24, "6 counts, 3 narrowing, 1 recount, a span count each, 2 x 6 slices");
       assert.equal(big.requests, 25, "the played places (to find the place), then 24 session queries");
-      assert.equal(new Set(queries.slice(1, 10).filter((q) => q.exitReasons?.length === 1).map((q) => q.endTime)).size, 1, "every rate count ends at the same time");
-      assert.equal(queries[9].startTime, big.rateWindows[0].startTime);
+      assert.equal(new Set(queries.slice(1, 12).filter((q) => q.exitReasons?.length === 1).map((q) => q.endTime)).size, 1, "every rate count ends at the same time");
+      assert.equal(queries[11].startTime, big.rateWindows[0].startTime);
       assert.ok(Math.abs(Date.parse(big.rateWindows[0].endTime) - Date.parse(big.rateWindows[0].startTime) - 2.62 * 3_600_000) < 120_000, "v130 narrowed to about 2.6 hours");
       assert.deepEqual([big.rateWindows[0].narrowed, big.rateWindows[1].narrowed, big.rateWindows[1].startTime, big.extraRequests], [true, false, queries[0].startTime, 4]);
       assert.deepEqual(big.columns.map((x: any) => [x.exactCrashed, x.exactEnded]), [[52, 5200], [63, 6300]]);
@@ -1768,7 +1788,8 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.deepEqual([failed.requests, failed.retried], [18 + failed.spanRequests, 1], "6 counts, the span counts and 12 slices, the failed one included, and its retry");
       const failedText = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "142,140", "--days", "3")).out;
       assert.match(failedText, /\n  v142: [\d,]+ sessions from 5 of 6 slices, started [^\n]+\n  v142: slice 3 of 6 \(\d\d-\d\d \d\d:\d\d to \d\d-\d\d \d\d:\d\d UTC\) not read: Roblox answered HTTP 504 twice \(tried again once\); the medians cover the other 5 slices\.\n/);
-      assert.match(failedText, /\n18 requests to Roblox, and 1 more: the hub's retries/);
+      assert.equal(failed.spanRequests, 0);
+      assert.match(failedText, /\n18 requests to Roblox, and 1 more: the hub's retries/, "no span count: nothing said of one");
       // A version played only late in the window: its slices tile its own span, so all 6 hold
       // sessions (before: 1 of 6). Every one of its finished sessions fit in the counts' answers,
       // so its first one's start is exact, with no count
@@ -1804,6 +1825,10 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.ok(live.requests + 1 < 50, "with the played places, under the session routes' 50 a minute");
       const liveText = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "144,146", "--days", "7")).out;
       assert.match(liveText, /\n  medians over \(finished\)\s+3,000\s+0\n/);
+      // v146 has no session in its rate window: no start and length that promise one (live 08/12/26: "12-01 23:10, 6.9 days")
+      assert.match(liveText, /\n  rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, [\d.]+ (h|days)\s+no session in it yet\n/);
+      assert.deepEqual(live.rateWindows.map((w: any) => w.noSessionInWindow), [undefined, true]);
+      assert.ok(liveText.endsWith(`\n${live.requests} requests to Roblox (${live.spanRequests} of them to find where each version starts).`), liveText);
       assert.match(liveText, /\nv146: no exact crash rate, the version is newer than the windows' end \([^)]+\): its first session started [\d.]+ h to 3 h ago, and its numbers come once it has sessions that started more than 3 h ago\.\n/);
       assert.ok(!liveText.includes("no session of this version has ended yet"), "the old sentence, wrong here: v292 had crashed sessions");
       assert.match(liveText, /\n  v144: span \d\d-\d\d \d\d:\d\d to \d\d-\d\d \d\d:\d\d UTC \([\d.]+ h, (its start found by \d+ counts, at most 4% early|from its first finished session)\), in slices of [\d.]+ h\n  v144: 3,000 sessions from 6 slices, started /);
@@ -1815,11 +1840,53 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.match(fresh.columns[1].crashRateNote, /its first session started 2 h ago, and its numbers come/);
       assert.deepEqual([fresh.columns[0].medianSample.span.how, fresh.spanRequests], ["window", 0], "v148 played the whole window: known from the counts' answers, no count");
       assert.equal(queries.filter((q) => q.placeVersions[0] === 145).length, 3, "v145: its totals and two counts, nothing more");
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,145", "--days", "7")).out, /\n  rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, 6\.9 days\s+no session in it yet\n[^]*\n\d+ requests to Roblox\.$/, "no span count: nothing said of one");
+      // One span count, the one that proves v146 newer: singular
+      const oneSpan = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,146", "--days", "7", "--json")).out);
+      assert.equal(oneSpan.spanRequests, 1);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,146", "--days", "7")).out, /\n\d+ requests to Roblox \(1 of them to find where each version starts\)\.$/);
+      // The live shape: one version narrowed at the cap, the other newer than the end. The newer
+      // one is not said to have kept a whole window it has no session in
+      const narrowedNewer = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "130,146", "--days", "1")).out;
+      assert.match(narrowedNewer, /\n  rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, 2\.6 h\s+no session in it yet\n/);
+      assert.match(narrowedNewer, /\nv130 had a count at Roblox's cap of 10,000, so its window was narrowed \(4 more requests\)\.\n/);
+      assert.ok(!narrowedNewer.includes("kept the whole window") && !narrowedNewer.includes("windows differ"), narrowedNewer);
+      assert.match(narrowedNewer, /\nv146: no exact crash rate, the version is newer than the windows' end/, "the newer sentence stays");
       // Sessions before the end, none ended yet: not newer, and said so
       const running = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,147", "--days", "7", "--json")).out);
       assert.equal(running.columns[1].newer, undefined);
       assert.match(running.columns[1].crashRateNote, /^none of its sessions that started before \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC has ended yet$/);
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "148,147", "--days", "7")).out, /\n  v147: no finished session that started in the window, so no span to ask\n/);
+      // Live round 3 (09/12/26): v291 stopped getting sessions hours before the windows' end and
+      // its ended count was at the cap over the whole window. Halving toward the shared end landed
+      // past its last session: "- (0/0)", a 2.6 h window shown as measured, and "no session of this
+      // version has ended yet" beside 3,000 finished sessions. Its window now stays inside its span,
+      // ending at its newest finished session, and holds sessions of it
+      queries.length = 0;
+      const stopped = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "149,150", "--hours", "12", "--json")).out);
+      const [c149, c150] = stopped.columns;
+      const [w149, w150] = stopped.rateWindows;
+      const finishedIn = (v: number, w: { startTime: string; endTime: string }) => pools[v].filter((s) => Date.parse(s.startedTime) >= Date.parse(w.startTime) && Date.parse(s.startedTime) < Date.parse(w.endTime));
+      const last149 = Date.parse(pools[149].at(-1).startedTime);
+      assert.ok(finishedIn(149, w149).length > 0, `v149's rate window ${w149.startTime} to ${w149.endTime} holds sessions of it`);
+      assert.deepEqual([c149.exactCrashed, c149.exactEnded], [finishedIn(149, w149).filter((s) => s.exitReason === "Crashed").length, finishedIn(149, w149).filter((s) => s.exitReason === "Ended").length], "the counts are those of the window shown");
+      assert.ok(c149.exactCrashRate !== null && Math.abs(c149.exactCrashRate - 0.1) < 0.001, `a real rate: ${c149.exactCrashRate}`);
+      assert.equal(c149.crashRateNote, undefined);
+      assert.equal(Date.parse(w149.endTime), last149 + 1, "its window ends at its newest finished session");
+      assert.equal(w149.newestStartedTime, pools[149].at(-1).startedTime);
+      assert.ok(Date.parse(w149.startTime) >= Date.parse(c149.medianSample.span.startTime), "and starts inside its span");
+      assert.ok(Date.parse(w149.endTime) - Date.parse(w149.startTime) >= 3_600_000, "never under an hour");
+      assert.equal(w149.narrowed, true);
+      // v150 played to now and was never capped: its window is the whole one, as before
+      assert.deepEqual(w150, { version: 150, startTime: stopped.medianWindow.startTime, endTime: stopped.medianWindow.endTime, narrowed: false });
+      assert.equal(c150.exactCrashRate, finishedIn(150, w150).filter((s) => s.exitReason === "Crashed").length / finishedIn(150, w150).length);
+      assert.ok(stopped.requests < 50, `${stopped.requests} requests`);
+      const stoppedText = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "149,150", "--hours", "12")).out;
+      assert.ok(!stoppedText.includes("(0/0)") && !stoppedText.includes("has ended yet"), stoppedText);
+      assert.match(stoppedText, /\n  crashed \(exact\)\s+10\.0% \([\d,]+\/[\d,]+\)\s+[\d.]+% \([\d,]+\/[\d,]+\)\n/);
+      assert.match(stoppedText, /\n  rate window from \(UTC\)\s+\d\d-\d\d \d\d:\d\d, 1 h\s+\d\d-\d\d \d\d:\d\d, 9 h\n/);
+      assert.match(stoppedText, /\nEach crash rate counts the sessions of its version that started in its rate window; v150's ends \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, 3 h back, so those sessions had time to end; v149's ends at its newest finished session, started \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, 6 h back: no finished session of it started from then to the windows' end, \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.\n/);
+      assert.match(stoppedText, /\nThe two windows differ: v149 had a count at Roblox's cap of 10,000, so its window was narrowed \(\d+ more requests\); v150 kept the whole window\.\n/);
       assert.match((await run("play-sessions", "--universe", UNIVERSE, "--days", "2", "--hours", "3")).out, /give --days or --hours, not both/);
 
       // the plain list: the latest version's crashes, a row per version, the sessions one per line
@@ -1846,7 +1913,7 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.match(unnamed, /\) in place 777 version 9 since/, "the sessions are of place 555: no name taken from them");
       const comparedNamed = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--compare", "120,121")).out;
       assert.match(comparedNamed, /^Universe 10771103861 \(given with --universe\), place Main \(555\), sessions started since/);
-      assert.match(comparedNamed, /\n20 requests to Roblox\.$/, "the 20 session queries, no played places");
+      assert.match(comparedNamed, /\n20 requests to Roblox \(2 of them to find where each version starts\)\.$/, "the 20 session queries, no played places");
       const searchedNamed = (await run("session-logs", "--universe", UNIVERSE, "--in-place", "555", "--version", "121", "--search", "Position")).out;
       assert.match(searchedNamed, /^Universe 10771103861 \(given with --universe\), place Main \(555\) version 121, sessions with a log started since/);
       assert.equal(placesReads, 0, "none of the three read the played places");
@@ -1867,7 +1934,7 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       const retriedCompare = JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121", "--json")).out);
       assert.deepEqual([retriedCompare.requests, retriedCompare.retried, queries.length], [21, 1, 20], "21 asked (the places and 20 queries), one of them twice");
       queryTimeouts = 1;
-      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121")).out, /\n21 requests to Roblox, and 1 more: the hub's retries after an HTTP 502, 503 or 504 or a failed connection\.$/);
+      assert.match((await run("play-sessions", "--universe", UNIVERSE, "--compare", "120,121")).out, /\n21 requests to Roblox \(2 of them to find where each version starts\), and 1 more: the hub's retries after an HTTP 502, 503 or 504 or a failed connection\.$/);
       assert.equal(queryTimeouts, 0);
       // The memory share is a fraction: 0.4 is 40%; MB in the same number format as the counts
       assert.match(plain.out, /v121  Phone\/Android  Crashed  10 min  min fps 12  mem 1,003 MB \(40% of 3,000 MB\)/);
@@ -1989,6 +2056,47 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       assert.match((await run("session-logs", "--universe", UNIVERSE, "--in-place", "777", "--version", "9", "--search", "Position")).out, /^Universe 10771103861 \(given with --universe\), place Lobby Registered \(777\) version 9, sessions with a log/);
       assert.equal(placesReads, 0, "the name came from the hub's registry, not from Roblox");
       registered = [];
+
+      // Roblox sent no placeName at all: the plain list's rows and the one-session header take the
+      // registry's name too, with one /api/state read more than when Roblox names the place
+      registered = [{ placeId: "555", name: "Main Registered", folder: path.join(dataDir, "main") }];
+      stateReads = 0;
+      const withNames = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--version", "121")).out;
+      const namedReads = stateReads;
+      assert.match(withNames, /\n  Main \(555\) v121 /, "Roblox's name first");
+      noPlaceNames = true;
+      stateReads = 0;
+      const noNames = (await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--version", "121")).out;
+      assert.match(noNames, /\) in place Main Registered \(555\) version 121 since/);
+      assert.match(noNames, /\n  Main Registered \(555\) v121 /, "the row names its place from the registry");
+      assert.equal(stateReads - namedReads, 1, "one /api/state read for the header and every row");
+      assert.equal(JSON.parse((await run("play-sessions", "--universe", UNIVERSE, "--in-place", "555", "--version", "121", "--json")).out).byVersion[0].placeName, "Main Registered");
+      const everyPlace = (await run("play-sessions", "--universe", UNIVERSE)).out;
+      assert.match(everyPlace, /\n  Main Registered \(555\) v\? /, "every place: the rows are named from the registry too");
+      const oneSession = (await run("session-logs", SID, "--universe", UNIVERSE)).out;
+      assert.match(oneSession, /^Universe 10771103861 \(given with --universe\), place Main Registered \(555\), job /);
+      noPlaceNames = false;
+      registered = [];
+
+      // A device clock 13 h ahead: the lines outside the session print their date, with one note
+      // for the log; the line inside prints its time only
+      skewedLogs = true;
+      const skewed = (await run("session-logs", SID, "--universe", UNIVERSE)).out;
+      assert.match(skewed, /\nClient log \(warnings and errors, newest first\): 3 lines\n  \(These line times come from the player's device clock, about 13.5 h ahead of the session's: a line outside the session shows its date\.\)\n  \d{4}-\d\d-\d\d \d\d:\d\d:\d\d  error +\(no script\)  ahead one\n  \d{4}-\d\d-\d\d \d\d:\d\d:\d\d  error +\(no script\)  ahead two\n  \d\d:\d\d:\d\d  error +\(no script\)  inside the session$/);
+      assert.equal(skewed.split("device clock").length - 1, 1, "one note per log");
+      // In a search, each hit is its own session's log: session 3's line is off, session 6's is not
+      const skewedHits = (await run("session-logs", "--universe", UNIVERSE, "--search", "Position", "--crashed")).out;
+      const hitOf = (n: number) => skewedHits.split("\n").findIndex((l) => l.startsWith(`  ${sessionOf(n).playSessionId} `));
+      const lines = skewedHits.split("\n");
+      assert.ok(hitOf(3) > 0 && hitOf(6) > 0, skewedHits);
+      assert.match(lines[hitOf(3) + 1], /^      \d{4}-\d\d-\d\d \d\d:\d\d:\d\d  error /);
+      assert.equal(lines[hitOf(3) + 2], "      (this line's time comes from the player's device clock, about 13.5 h ahead of the session's)");
+      assert.match(lines[hitOf(6) + 1], /^      \d\d:\d\d:\d\d  error /);
+      assert.ok(!lines[hitOf(6) + 2].includes("device clock"));
+      assert.equal(skewedHits.split("device clock").length - 1, 1, "only the hit whose line is off");
+      skewedLogs = false;
+      // Without skew, nothing changes: no date, no note
+      assert.ok(!(await run("session-logs", SID, "--universe", UNIVERSE)).out.includes("device clock"));
 
       // The place's folder is another experience's: the lines keep their instance path, and the
       // answer says why; the same experience's folder maps them to its files
