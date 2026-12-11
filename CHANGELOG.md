@@ -6,6 +6,11 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.54] - 2026-12-11
+
+### Fixed
+- Quack's review never ran in Codex on Windows: Codex runs each hook through `cmd.exe /C`, which dropped the first and last quote of the line Quack wrote (`hook: PostToolUse Failed`). The Codex hook line on Windows now leaves the executable unquoted when its path has no space or special sign, and otherwise wraps the whole line in one more pair of quotes. A new Connect to AI replaces the older line; Claude Code and Cursor keep theirs as before.
+
 ## [1.0.53] - 2026-12-09
 
 ### Fixed
@@ -520,7 +525,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.53...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.54...HEAD
+[1.0.54]: https://github.com/EnderexDev/Quack/compare/v1.0.53...v1.0.54
 [1.0.53]: https://github.com/EnderexDev/Quack/compare/v1.0.52...v1.0.53
 [1.0.52]: https://github.com/EnderexDev/Quack/compare/v1.0.51...v1.0.52
 [1.0.51]: https://github.com/EnderexDev/Quack/compare/v1.0.50...v1.0.51

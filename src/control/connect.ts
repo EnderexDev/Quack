@@ -429,10 +429,29 @@ export function installGuard(file: string, name: string, guard: { command: strin
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
 }
 
+/** A path cmd.exe reads as one word with no quotes: letters, digits and path signs, no space or & ^ | < > ( ) % ! */
+const PLAIN_PATH = /^[\w.:\\/-]+$/;
+
+/**
+ * The hook's command line. Claude Code (bash) and Cursor take every part quoted. Codex on Windows
+ * runs it as `cmd.exe /C <line>`, and cmd drops the first and the last quote of a line that starts
+ * with one (`"C:/node.exe" "x.mjs"` becomes `C:/node.exe" "x.mjs`: "'C:' is not recognized").
+ * There the executable goes bare when its path is plain, which is the line a user fixing it by
+ * hand writes (Codex approves a hook by its exact text), and otherwise the whole line gets one
+ * more pair of quotes, the pair cmd removes.
+ */
+export function hookLine(parts: string[], tail: string, client: ClientKind, platform: NodeJS.Platform = process.platform): string {
+  if (client !== "codex" || platform !== "win32") return `${parts.map(quote).join(" ")} ${tail}`;
+  const [exe, ...rest] = parts.map((part) => part.replace(/\\/g, "/"));
+  if (PLAIN_PATH.test(exe)) return [exe, ...rest.map(quote), tail].join(" ");
+  return `"${[quote(exe), ...rest.map(quote), tail].join(" ")}"`;
+}
+
 /** Marks the review hook of each flavor, apart from the guard's, so each is replaced on its own */
 const reviewMark = (name: string) => `--quack-review ${name}`;
 
-const isReviewHook = (h: any, name: string) => typeof h?.command === "string" && h.command.trimEnd().endsWith(` ${reviewMark(name)}`);
+/** The mark ends the line, or ends it just before the closing quote of a line hookLine wrapped for cmd.exe */
+const isReviewHook = (h: any, name: string) => typeof h?.command === "string" && [` ${reviewMark(name)}`, ` ${reviewMark(name)}"`].some((end) => h.command.trimEnd().endsWith(end));
 /** Claude Code and Codex nest the commands in each entry's hooks; Cursor lists them directly */
 const isReviewEntry = (entry: any, name: string) => isReviewHook(entry, name) || (Array.isArray(entry?.hooks) && entry.hooks.some((h: any) => isReviewHook(h, name)));
 
@@ -464,7 +483,7 @@ function installReview(target: Target, env: ClientsEnv, name: string, review: { 
   const settings = readSettings(file);
   const hooks = settings.hooks && typeof settings.hooks === "object" && !Array.isArray(settings.hooks) ? settings.hooks : {};
   const before = Array.isArray(hooks[event]) ? hooks[event].filter((entry: any) => !isReviewEntry(entry, name)) : [];
-  const command = [review.command, ...review.args].map(quote).join(" ") + ` --port ${review.port} --client ${target.client} ${reviewMark(name)}`;
+  const command = hookLine([review.command, ...review.args], `--port ${review.port} --client ${target.client} ${reviewMark(name)}`, target.client);
   // A cold analysis of a big place takes a few seconds; the hook gives up quietly before this
   const entry = target.client === "cursor"
     ? { command, timeout: 30 }

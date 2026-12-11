@@ -5,7 +5,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { PassThrough } from "node:stream";
@@ -13,7 +13,7 @@ import { afterPlay, helpText, runControl, type ControlContext } from "../control
 import { serveMcp } from "../control/mcp.js";
 import { instructions, rule } from "../control/rule.js";
 import { checkTool, guardAnswer } from "../control/guard.js";
-import { installGuard, installRule } from "../control/connect.js";
+import { hookLine, installGuard, installRule } from "../control/connect.js";
 import { flavorInfo, HubClient, type Flavor } from "../control/hubClient.js";
 import { QuackHub } from "../hub/hub.js";
 import { removeDir } from "./removeDir.js";
@@ -963,6 +963,46 @@ test("installRule puts the rule in CLAUDE.md or AGENTS.md, replaces an older cop
   }
 });
 
+test("hook line: Codex on Windows gets a line cmd /C runs, Claude Code and Cursor keep every part quoted", { timeout: 30000 }, () => {
+  const tail = "--port 3826 --client codex --quack-review quack-dev";
+  const review = "C:\\Users\\x\\AppData\\Local\\Quack Dev\\review.mjs";
+  const nvm = "C:\\nvm4w\\nodejs\\node.exe";
+  for (const client of ["claude", "cursor"] as const) {
+    for (const platform of ["win32", "linux"] as const) {
+      assert.equal(hookLine([nvm, review], tail, client, platform), `"C:/nvm4w/nodejs/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}`);
+    }
+  }
+  assert.equal(hookLine(["/usr/bin/node", "/opt/q/review.mjs"], tail, "codex", "linux"), `"/usr/bin/node" "/opt/q/review.mjs" ${tail}`);
+  // The line the user wrote by hand and approved in Codex's /hooks (11/12/26), to the letter
+  assert.equal(hookLine([nvm, review], tail, "codex", "win32"), `C:/nvm4w/nodejs/node.exe "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}`);
+  assert.equal(hookLine(["C:\\Program Files\\nodejs\\node.exe", review], tail, "codex", "win32"), `""C:/Program Files/nodejs/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}"`);
+  assert.equal(hookLine(["C:\\a&b\\node.exe", review], tail, "codex", "win32"), `""C:/a&b/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}"`);
+  if (process.platform !== "win32") return;
+  // As Codex runs it: cmd.exe /C <line>, the line passed verbatim, the event on stdin
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-hookline-"));
+  try {
+    const quack = path.join(dir, "Quack Dev");
+    const nodeDir = path.join(dir, "Program Files", "nodejs");
+    fs.mkdirSync(quack, { recursive: true });
+    fs.mkdirSync(nodeDir, { recursive: true });
+    const script = path.join(quack, "review.mjs");
+    fs.writeFileSync(script, 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ args: process.argv.slice(2), stdin: s })));\n');
+    const spaced = path.join(nodeDir, "node.exe");
+    try { fs.linkSync(fs.realpathSync(process.execPath), spaced); } catch { fs.copyFileSync(process.execPath, spaced); }
+    const cmd = (line: string) => spawnSync("cmd.exe", ["/C", line], { windowsVerbatimArguments: true, input: '{"tool":"apply_patch"}', encoding: "utf8" });
+    const expected = { args: ["--port", "3826", "--client", "codex", "--quack-review", "quack-dev"], stdin: '{"tool":"apply_patch"}' };
+    const old = [process.execPath, script].map((p) => `"${p.replace(/\\/g, "/")}"`).join(" ") + ` ${tail}`;
+    assert.notEqual(cmd(old).status, 0, "the line Quack wrote before fails under cmd /C");
+    for (const exe of [fs.realpathSync(process.execPath), spaced]) {
+      const r = cmd(hookLine([exe, script], tail, "codex", "win32"));
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(JSON.parse(r.stdout), expected, exe);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("connect-ai: Cursor's file keeps every other server and key, a broken one is never overwritten, a missing CLI is not installed", { timeout: 30000 }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "quack-clients-"));
   try {
@@ -1133,7 +1173,13 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
     assert.equal(fs.existsSync(path.join(work, "settings.json")), false, "Codex gets no Claude Code hook");
     assert.ok(all.clients.filter((c) => c.client === "claude").every((c) => c.guarded), "ai-clients reads the guard back");
     // Quack's review after each edit: a PostToolUse hook next to the guard (Claude Code), and in
-    // each Codex folder's hooks.json on apply_patch; connecting again replaces it, never adds one
+    // each Codex folder's hooks.json on apply_patch; connecting again replaces it, never adds one,
+    // the older line (every part quoted, which cmd /C breaks) and the wrapped one too
+    const node = process.execPath.replace(/\\/g, "/");
+    const oldLine = { type: "command", command: `"${node}" "C:/Quack/review.mjs" --port 3825 --client codex --quack-review quack`, timeout: 30 };
+    const devLine = { ...oldLine, command: oldLine.command.replace(/quack$/, "quack-dev") };
+    fs.writeFileSync(path.join(work, "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ matcher: "apply_patch", hooks: [oldLine] }, { matcher: "apply_patch", hooks: [devLine] }] } }));
+    fs.writeFileSync(path.join(home, ".codex", "hooks.json"), JSON.stringify({ hooks: { PostToolUse: [{ matcher: "apply_patch", hooks: [{ ...oldLine, command: `"${oldLine.command}"` }] }] } }));
     await run("connect-ai", "claude", "codex");
     for (const dir of [proxy, t3Claude, path.join(home, ".claude")]) {
       const entries = settings(dir).hooks.PostToolUse;
@@ -1144,9 +1190,13 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
     }
     for (const dir of [work, path.join(home, ".codex")]) {
       const entries = JSON.parse(fs.readFileSync(path.join(dir, "hooks.json"), "utf8")).hooks.PostToolUse;
-      assert.equal(entries.length, 1, dir);
-      assert.match(entries[0].matcher, /apply_patch/);
-      assert.match(entries[0].hooks[0].command, /--client codex --quack-review quack$/);
+      const ours = entries.filter((e: any) => !e.hooks[0].command.endsWith("quack-dev"));
+      assert.equal(ours.length, 1, dir);
+      assert.equal(entries.length, dir === work ? 2 : 1, "Dev's entry stays");
+      assert.match(ours[0].matcher, /apply_patch/);
+      // cmd /C keeps the quotes of a line that does not start with one
+      const line = `"C:/Quack/review.mjs" --port 3825 --client codex --quack-review quack`;
+      assert.equal(ours[0].hooks[0].command, /^[\w.:/-]+$/.test(node) ? `${node} ${line}` : `""${node}" ${line}"`);
     }
     assert.ok((await run("ai-clients")).clients.filter((c) => c.client !== "cursor").every((c) => c.reviewed), "ai-clients reads the review back");
     // and the rule in each Claude Code folder's CLAUDE.md and each Codex folder's AGENTS.md
