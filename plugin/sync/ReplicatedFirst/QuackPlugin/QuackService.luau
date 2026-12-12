@@ -207,7 +207,12 @@ function QuackService.getOrCreateGUID(
 	local cached = trackedInstances[instance]
 	if cached then return cached end
 
-	local guid = instance:GetDebugId(0)
+	-- The scope stays in the id (every GetDebugId in the plugin passes 16). Without it (0) the
+	-- number alone is not unique: an instance inserted from an asset or a file (a rig's catalog
+	-- accessories, an imported model) gets numbers of another scope that repeat ones already in
+	-- the place (1,383 such pairs in the Anime Astral test place, 12/12/26). Two instances with
+	-- one guid sent the daemon a node inside its own subtree, and it hung.
+	local guid = instance:GetDebugId(16)
 	trackedInstances[instance] = guid
 	guidMap[guid] = instance
 	usedGuids[guid] = true
@@ -625,7 +630,7 @@ function QuackService.applySnapshotInstances(
 	local fallbackMatchCount = 0
 
 	for _, existing in game:GetDescendants() do
-		local guid = existing:GetDebugId(0)
+		local guid = existing:GetDebugId(16)
 		if type(guid) == "string" and guid ~= "" then
 			existingInstancesByGuid[guid] = existing
 			initialStudioGuids[guid] = true
@@ -695,7 +700,7 @@ function QuackService.applySnapshotInstances(
 			for _, child in (parent :: Instance):GetChildren() do
 				if child.Name == targetName and child.ClassName == item.className then
 					table.insert(sameNameChildren, child)
-					local childGuid = child:GetDebugId(0)
+					local childGuid = child:GetDebugId(16)
 					if type(childGuid) == "string" and childGuid ~= "" and initialStudioGuids[childGuid] then
 						hasPreExistingSameNamed = true
 					end
@@ -707,7 +712,7 @@ function QuackService.applySnapshotInstances(
 			if not hasPreExistingSameNamed then
 				for _, child in sameNameChildren do
 					if not QuackService.isProtectedRobloxContainer(child) then
-						local childGuid = child:GetDebugId(0)
+						local childGuid = child:GetDebugId(16)
 						if type(childGuid) == "string" and childGuid ~= "" then
 							existingInstancesByGuid[childGuid] = nil
 							resolvedInstancesByGuid[childGuid] = nil

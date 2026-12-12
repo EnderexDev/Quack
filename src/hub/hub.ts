@@ -169,6 +169,8 @@ interface Session {
   startedAt: number;
   /** The daemon's last /status, polled while the session lives */
   status?: DaemonStatus;
+  /** Quack: when the daemon last answered /status; one silent past DAEMON_SILENT_MS is not counted connected */
+  statusAt?: number;
   statusTimer?: NodeJS.Timeout;
   studio?: WebSocket;
   studioSince?: number;
@@ -202,6 +204,8 @@ export interface SessionInfo {
    * after a connection nothing crosses while the plugin builds its snapshot (seconds in a big place)
    */
   syncedAt: number | null;
+  /** False while the daemon has not answered its /status for DAEMON_SILENT_MS */
+  daemonAnswering?: boolean;
 }
 
 export interface Refusal {
@@ -267,6 +271,8 @@ const MAX_QUEUED_BYTES = 512 * 1024 * 1024;
 const DAEMON_START_TIMEOUT_MS = 20_000;
 /** How often the hub reads each daemon's /status (Studio connected, last sync) */
 const STATUS_POLL_MS = 200;
+/** A daemon that has not answered /status for this long is reported as not answering */
+const DAEMON_SILENT_MS = 15_000;
 
 const isLoopback = (address: string | undefined) =>
   address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
@@ -719,6 +725,7 @@ export class QuackHub {
       daemonRequest<DaemonStatus>(session.childPort, session.token, "GET", "/status").then(
         (status) => {
           session.status = status;
+          session.statusAt = Date.now();
           if (status.syncedAt !== null) {
             session.syncedAt = status.syncedAt;
             session.scripts = status.scripts;
@@ -738,7 +745,10 @@ export class QuackHub {
     return [...this.sessions.values()].map((s) => {
       // A Studio relayed by this hub (an older plugin), or one talking to its daemon directly
       const relayed = s.studio?.readyState === WebSocket.OPEN;
-      const direct = s.status?.studio;
+      // Quack: a daemon stuck in a loop keeps its port but answers nothing, and its last /status
+      // ("connected") was shown for good (Exxo, 12/12/26: 15 min of "connected", every call refused)
+      const answering = Date.now() - (s.statusAt ?? s.startedAt) < DAEMON_SILENT_MS;
+      const direct = answering ? s.status?.studio : undefined;
       const activity = Math.max(s.lastActivity ?? 0, direct?.lastActivity ?? 0);
       return {
         placeId: s.placeId,
@@ -747,6 +757,7 @@ export class QuackHub {
         daemonPid: s.daemon.pid,
         daemonPort: s.childPort,
         studioConnected: relayed || direct?.connected === true,
+        daemonAnswering: answering,
         studioSince: relayed ? s.studioSince : direct?.since,
         daemonSince: s.startedAt,
         instances: s.instances,

@@ -752,7 +752,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		if not self.trackedInstances[instance] then return end
 
 		local guid = self.trackedInstances[instance]
-		if not guid then guid = instance:GetDebugId(0) end
+		if not guid then guid = instance:GetDebugId(16) end
 		if not guid then return end
 
 		self.trackedInstances[instance] = nil
@@ -806,7 +806,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		leftSyncedArea[instance] = true
 		leaveCount[instance] = (leaveCount[instance] or 0) + 1
 		forgetDescendants(instance)
-		local guid = self.trackedInstances[instance] or instance:GetDebugId(0)
+		local guid = self.trackedInstances[instance] or instance:GetDebugId(16)
 		self.trackedInstances[instance] = nil
 		self.guidMap[guid] = nil
 		self.usedGuids[guid] = nil
@@ -951,7 +951,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 						local above = leavesAbove[parent] or 0
 						leavesAbove[descendant] = above + (leaveCount[descendant] or 0)
 						-- Sent before the root left: the dedup window must not drop it now
-						self.lastInstanceUpdate[descendant:GetDebugId(0)] = nil
+						self.lastInstanceUpdate[descendant:GetDebugId(16)] = nil
 						expandedFrom[descendant] = { root = instance, leaves = above }
 						onInstanceAdded(descendant)
 					end
@@ -985,7 +985,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		descendants once the root is sent.
 	]=]
 	function reAddSubtree(instance: Instance)
-		self.lastInstanceUpdate[instance:GetDebugId(0)] = nil
+		self.lastInstanceUpdate[instance:GetDebugId(16)] = nil
 		-- Re-added in its own right: an entry already queued as part of another root's subtree
 		-- must not be dropped as stale because it no longer sits under that root
 		expandedFrom[instance] = nil

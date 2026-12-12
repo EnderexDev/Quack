@@ -6,6 +6,14 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.55] - 2026-12-12
+
+### Fixed
+- A daemon could hang for good, keeping its port but refusing every connection at 100% CPU and growing to 1 to 3 GB, after an imported model or a rig built from the catalog. The plugin named each instance by its Studio debug id without the id's scope, and instances that came from an asset or a file got numbers already used in the place (1,383 such pairs in one test place), so two instances shared one id and the daemon saw an instance put inside its own subtree. The plugin now keeps the scope in every id (it takes effect when Studio reopens the place), and the daemon refuses any move that would put an instance inside itself, keeps it where it was and asks Studio for its whole place.
+- `quack status` and `quack wait --connected` showed a place as connected for as long as its daemon was stuck, because the hub kept the daemon's last answer. A daemon that has not answered for 15 seconds now shows as `daemon not answering`, and its Studio no longer counts as connected.
+- `quack open` (and `open_place`) on a place already open and connected opened a second Studio, which closed the place in the first one ("joined a game from another device") with its unsaved work sent to an auto-recovery file. It now leaves the open Studio alone and says so; `--force` (`force`) opens a second one anyway.
+- On Windows, a Studio opened by `quack open` closed by itself when the program that ran the command ended, such as an AI session finishing its task, because Studio stayed in that program's process group. Studio is now started through Windows itself, outside that group, with no `cmd` in between (a `%` in a path is no longer expanded, and a name outside the system's code page opens), and a place file that does not exist or has no app is reported as an error instead of a success.
+
 ## [1.0.54] - 2026-12-11
 
 ### Fixed
@@ -525,7 +533,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.54...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.55...HEAD
+[1.0.55]: https://github.com/EnderexDev/Quack/compare/v1.0.54...v1.0.55
 [1.0.54]: https://github.com/EnderexDev/Quack/compare/v1.0.53...v1.0.54
 [1.0.53]: https://github.com/EnderexDev/Quack/compare/v1.0.52...v1.0.53
 [1.0.52]: https://github.com/EnderexDev/Quack/compare/v1.0.51...v1.0.52

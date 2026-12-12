@@ -1194,6 +1194,24 @@ export class SyncDaemon {
     this.recordInode(node);
 
     this.scheduleCleanup();
+    this.resyncIfInconsistent();
+  }
+
+  private lastResyncRequest = 0;
+
+  /**
+   * Quack: the tree refused a change that contradicts it (a node put inside itself). Studio's
+   * whole place settles it; at most one request every 10 s, so a burst of such changes in one
+   * batch asks once.
+   */
+  private resyncIfInconsistent(): void {
+    const why = this.tree.takeInconsistency();
+    if (!why) return;
+    const now = Date.now();
+    if (now - this.lastResyncRequest < 10_000 || !this.ipc.isConnected()) return;
+    this.lastResyncRequest = now;
+    log.warn(`The tree no longer matches Studio (${why}); requesting a full snapshot`);
+    this.ipc.requestSnapshot({ omitPaths: true });
   }
 
   /**

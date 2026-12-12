@@ -48,6 +48,39 @@ export class TreeManager {
   private root: TreeNode | null = null;
   // Quack: nodes whose parent has not arrived yet, by the parent's GUID
   private orphansByParentGuid: Map<string, Map<string, TreeNode>> = new Map();
+  /**
+   * Quack: why the tree stopped matching Studio, until the daemon takes it (and asks Studio for
+   * its whole place). Set when a change would make a node its own ancestor: on 12/12/26 an update
+   * for the Exxo place gave a rig's guid a parent inside that same rig, and walking the loop held
+   * the daemon at 100% CPU for good (2.7 M queued nodes, paths 117k names long, ~1 GB).
+   */
+  private inconsistency: string | null = null;
+
+  public takeInconsistency(): string | null {
+    const taken = this.inconsistency;
+    this.inconsistency = null;
+    return taken;
+  }
+
+  private describe(node: TreeNode): string {
+    return `${node.className} "${node.name}" (${node.guid}) at ${node.path.join("/")}`;
+  }
+
+  /** Whether hanging `node` under `parent` would make it its own ancestor */
+  private wouldCycle(node: TreeNode, parent: TreeNode): boolean {
+    // Bounded by the node count: an existing loop elsewhere must not hang this walk either
+    let steps = this.nodes.size + 1;
+    for (let current: TreeNode | undefined = parent; current && steps > 0; current = current.parent, steps--) {
+      if (current === node) return true;
+    }
+    return steps <= 0;
+  }
+
+  private refuseCycle(node: TreeNode, parent: TreeNode, incomingPath: string[]): void {
+    const why = `${this.describe(node)} cannot go under ${this.describe(parent)}: that is inside it (update said ${incomingPath.join("/")})`;
+    log.warn(`Tree: refused a parent loop. ${why}. Asking Studio for the whole place.`);
+    this.inconsistency ??= why;
+  }
 
   private pathKey(path: string[]): string {
     return path.join("\u0000");
@@ -257,7 +290,10 @@ export class TreeManager {
           parent = this.findNodeByPath(parentPath);
         }
 
-        if (parent) {
+        if (parent && this.wouldCycle(node, parent)) {
+          // Quack: left detached, as a node whose parent is missing
+          log.warn(`Tree: the snapshot puts ${this.describe(node)} inside itself; left out`);
+        } else if (parent) {
           parent.children.set(node.guid, node);
           node.parent = parent;
           node.parentGuid = parent.guid;
@@ -279,6 +315,12 @@ export class TreeManager {
 
     // An index, not shift(): shift moves the whole array each time, quadratic on a wide subtree
     for (let next = 0; next < queue.length; next++) {
+      // A subtree never holds more nodes than the tree: past that the walk is going round a loop
+      if (next > this.nodes.size) {
+        log.warn(`Tree: a parent loop under ${this.describe(node)}; asking Studio for the whole place.`);
+        this.inconsistency ??= `a parent loop under ${this.describe(node)}`;
+        return;
+      }
       const child = queue[next];
       child.path = [...child.parent!.path, child.name];
 
@@ -439,11 +481,6 @@ export class TreeManager {
     path: string[],
     parentGuid?: string | null,
   ): void {
-    // Remove from old parent
-    if (node.parent) {
-      node.parent.children.delete(node.guid);
-    }
-
     // Find new parent (prefer explicit parent GUID when present)
     let parent: TreeNode | undefined;
 
@@ -473,6 +510,18 @@ export class TreeManager {
       }
     }
 
+    // Quack: a parent inside the node itself would close a loop that every later walk of the
+    // subtree goes round forever. The node stays where it was and Studio sends its whole place
+    if (parent && this.wouldCycle(node, parent)) {
+      this.refuseCycle(node, parent, path);
+      return;
+    }
+
+    // Remove from old parent
+    if (node.parent) {
+      node.parent.children.delete(node.guid);
+    }
+
     if (parent) {
       parent.children.set(node.guid, node);
       node.parent = parent;
@@ -500,6 +549,10 @@ export class TreeManager {
     this.orphansByParentGuid.delete(parent.guid);
     for (const child of waiting.values()) {
       if (this.nodes.get(child.guid) !== child || child.parent) continue;
+      if (this.wouldCycle(child, parent)) {
+        this.refuseCycle(child, parent, child.path);
+        continue;
+      }
       parent.children.set(child.guid, child);
       child.parent = parent;
       child.parentGuid = parent.guid;

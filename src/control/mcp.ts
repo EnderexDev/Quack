@@ -1136,13 +1136,14 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "open_place",
-    description: "Opens a place in Studio, which the user sees: a registered place (or any place id) to edit, or a local .rbxl / .rbxlx file (a version from download_place) in a Studio of its own. wait (a registered place) returns once its Studio connects to Quack.",
+    description: "Opens a place in Studio, which the user sees: a registered place (or any place id) to edit, or a local .rbxl / .rbxlx file (a version from download_place) in a Studio of its own. wait (a registered place) returns once its Studio connects to Quack. A place already open and connected is left as it is (a second Studio would close the place in the first one, unsaved work and all): force only when the user asks for a second window.",
     inputSchema: {
       type: "object",
       properties: {
         place: { type: "string", description: "A place id or a registered place's name" },
         file: { type: "string", description: "Absolute path of an .rbxl or .rbxlx instead" },
         wait: { type: "boolean" },
+        force: { type: "boolean", description: "Open even when the place is already connected (closes it in the first Studio)" },
         timeoutSeconds: { type: "number", description: "wait: give up after this long (default 300)" },
       },
     },
@@ -1151,7 +1152,7 @@ export const TOOLS: Tool[] = [
         if (typeof args.file !== "string" || !/\.rbxlx?$/i.test(args.file)) throw new ToolInputError("file must be an .rbxl or .rbxlx path");
         return ["open", `--file=${args.file}`];
       }
-      return ["open", ...text(args, "place", true), ...(args.wait === true ? ["--wait"] : []), ...number(args, "timeoutSeconds", "--timeout")];
+      return ["open", ...text(args, "place", true), ...(args.wait === true ? ["--wait"] : []), ...(args.force === true ? ["--force"] : []), ...number(args, "timeoutSeconds", "--timeout")];
     },
   },
   {

@@ -1012,7 +1012,9 @@ Change${info.flavor === "official" ? " (each asks first; --yes to skip, required
   choose <id> continue|cancel          Answer a waiting connection
   ai [on|off|claude|codex]  The AI merge (no argument: show it; --refresh checks the CLIs again)
   ai model [<name>|default] The merge model of the AI in use (no name: list them)
-  open <place> [--wait]     Open the place in Studio; --wait until it connects
+  open <place> [--wait]     Open the place in Studio; --wait until it connects. Already
+                            connected: nothing opens (a second Studio closes the first's
+                            place); --force opens it anyway
   restart-hub [--daemons]   Restart the hub (Studios stay connected); --daemons restarts the daemons too
 
 AI
@@ -1111,7 +1113,7 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
         sessions.length === 0
           ? "No daemon running."
           : table(["PLACE", "ID", "STUDIO", "DAEMON", "PID", "PORT"], sessions.map((s: any) => [
-              s.name ?? "", s.placeId, s.studioConnected ? `connected ${ago(now, s.studioSince)}` : "-",
+              s.name ?? "", s.placeId, s.daemonAnswering === false ? "daemon not answering" : s.studioConnected ? `connected ${ago(now, s.studioSince)}` : "-",
               `up ${ago(now, s.daemonSince)}`, String(s.daemonPid ?? "-"), String(s.daemonPort),
             ])));
       return EXIT.ok;
@@ -1510,7 +1512,7 @@ function formatStatus(ctx: ControlContext, state: any): string {
   else {
     lines.push(table(["PLACE", "ID", "STUDIO", "INSTANCES", "SCRIPTS", "CONFLICTS"], state.places.map((p: any) => {
       const s = sessions.get(p.placeId);
-      const studio = !s ? "-" : s.studioConnected ? `connected ${ago(now, s.studioSince)}` : "daemon only";
+      const studio = !s ? "-" : s.daemonAnswering === false ? "daemon not answering" : s.studioConnected ? `connected ${ago(now, s.studioSince)}` : "daemon only";
       return [p.name ?? "", p.placeId, studio, s?.instances?.toLocaleString("en-US") ?? "", s?.scripts?.toLocaleString("en-US") ?? "", p.conflicts ? String(p.conflicts) : ""];
     })));
   }
@@ -1586,6 +1588,19 @@ async function open(ctx: ControlContext, options: Options, query: string): Promi
   } catch (error) {
     if (!/^\d+$/.test(query) || error instanceof HubOffline) throw error;
     place = { placeId: query, folder: "" };
+  }
+  // Quack: a second Studio on a place already open takes it from the first one (Roblox keeps one
+  // edit session per user: "disconnected because you have joined a game from another device"), and
+  // its unsaved work goes to an auto-recovery file. Exxo place, 12/12/26: an AI that reopened
+  // after a drop closed the Studio another one was building in. --force opens it anyway.
+  if (!options.force) {
+    const sessions: any[] = await ctx.client.get("/api/sessions").then((answer: any) => answer.sessions ?? [], () => []);
+    const session = sessions.find((s) => s.placeId === place.placeId);
+    if (session?.studioConnected) {
+      const result = { ok: true, placeId: place.placeId, alreadyOpen: true };
+      ctx.out(options.json ? JSON.stringify(result) : `${placeLabel(place)} is already open in Studio and connected: not opening a second one (it would close the place in the first). --force opens it anyway.`);
+      return EXIT.ok;
+    }
   }
   await ctx.openUri(`roblox-studio:1+task:EditPlace+placeId:${place.placeId}+universeId:0`);
   if (!options.json) ctx.out(`Opening ${placeLabel(place)} in Studio.`);

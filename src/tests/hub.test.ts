@@ -902,3 +902,29 @@ test("the AI merge model: the status lists the choices, a pick is saved, a bad o
     assert.equal(saved().codexModel, "");
   }, { detectAi, codexModels });
 });
+
+test("a daemon that stopped answering its /status is not shown connected", { timeout: 30000 }, async () => {
+  await withHub({ "111": "GameA" }, async ({ hub }) => {
+    // The Exxo daemon of 12/12/26 kept its port in a loop: its last /status said connected and
+    // `quack status` repeated it for 15 minutes while every call was refused
+    const sessions = (hub as any).sessions as Map<string, any>;
+    const now = Date.now();
+    const session = {
+      placeId: "111", folder: "x", name: "GameA", daemon: { pid: 1 }, childPort: 1, startedAt: now - 120_000,
+      status: { studio: { connected: true, since: now - 100_000, lastActivity: now - 60_000 } },
+      statusAt: now - 60_000,
+    };
+    sessions.set("111", session);
+    try {
+      let [info] = hub.listSessions();
+      assert.equal(info.studioConnected, false);
+      assert.equal(info.daemonAnswering, false);
+      session.statusAt = Date.now();
+      [info] = hub.listSessions();
+      assert.equal(info.studioConnected, true);
+      assert.equal(info.daemonAnswering, true);
+    } finally {
+      sessions.delete("111");
+    }
+  });
+});

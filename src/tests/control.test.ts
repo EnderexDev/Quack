@@ -347,9 +347,10 @@ test("register, a conflict found and resolved without naming its place, and open
     assert.match((await run("conflicts")).out, /No conflicts waiting/);
 
     const opened: string[] = [];
-    assert.equal((await control(port, { opened })("open", "beta")).code, 0);
+    // Alpha has no Studio connected (Beta does: open leaves a connected place alone)
+    assert.equal((await control(port, { opened })("open", "alpha")).code, 0);
     assert.equal((await control(port, { opened })("open", "444")).code, 0, "an unregistered id opens for Set up");
-    assert.deepEqual(opened, ["roblox-studio:1+task:EditPlace+placeId:222+universeId:0", "roblox-studio:1+task:EditPlace+placeId:444+universeId:0"]);
+    assert.deepEqual(opened, ["roblox-studio:1+task:EditPlace+placeId:111+universeId:0", "roblox-studio:1+task:EditPlace+placeId:444+universeId:0"]);
     studio.ws.terminate();
   });
 });
@@ -508,6 +509,26 @@ test("open --wait on a place not registered yet waits for Set up instead of fail
     assert.equal(result.code, 0, result.err);
     assert.match(result.out, /is connected/);
     assert.deepEqual(opened, ["roblox-studio:1+task:EditPlace+placeId:444+universeId:0"]);
+    studio.ws.terminate();
+  });
+});
+
+test("open on a place already connected opens no second Studio unless --force", { timeout: 60000 }, async () => {
+  await withHub(async ({ port, tmp }) => {
+    const opened: string[] = [];
+    const run = control(port, { opened });
+    const folder = path.join(tmp, "Echo");
+    fs.mkdirSync(folder);
+    assert.equal((await run("register", "555", folder, "--name", "Echo")).code, 0);
+    const studio = fakeStudio(port, 555, "EchoScript");
+    assert.equal((await run("wait", "555", "--connected", "--timeout", "20")).code, 0);
+    // A second Studio on the same place closes it in the first (Exxo place, 12/12/26)
+    const again = await run("open", "555", "--wait");
+    assert.equal(again.code, 0, again.err);
+    assert.match(again.out, /already open in Studio and connected/);
+    assert.deepEqual(opened, []);
+    assert.equal((await run("open", "555", "--force")).code, 0);
+    assert.deepEqual(opened, ["roblox-studio:1+task:EditPlace+placeId:555+universeId:0"]);
     studio.ws.terminate();
   });
 });

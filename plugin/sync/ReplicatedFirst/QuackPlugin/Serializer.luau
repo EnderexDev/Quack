@@ -297,7 +297,7 @@ local function encodeInstanceRef(instance: Instance, options: SerializeOptions?)
 	end
 
 	if not guid then
-		local ok, debugId = pcall(function() return instance:GetDebugId(0) end)
+		local ok, debugId = pcall(function() return instance:GetDebugId(16) end)
 		if ok and type(debugId) == "string" and debugId ~= "" then guid = debugId end
 	end
 
