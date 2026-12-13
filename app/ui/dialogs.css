@@ -138,3 +138,29 @@
   .dialog { gap: 0.75rem; padding: 1.125rem 1.25rem 1rem; }
   .setup-option { min-height: 3rem; padding-block: 0.5rem; }
 }
+
+/* ---------- The first-run tour ---------- */
+/* Under the choice and the approval (20, 30): a Studio asking where to save covers the tour */
+#onboarding { z-index: 19; }
+.dialog.onboarding { width: min(34rem, calc(100vw - 2rem)); }
+.dialog .ob-text { color: var(--text); font-size: 0.875rem; }
+.ob-points, .ob-tabs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.ob-points li, .ob-tabs li { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.625rem 0.875rem; border-radius: var(--r-md);
+  background: var(--surface-1); border: 1px solid var(--line); color: var(--text-soft); font-size: 0.8125rem; line-height: 1.45; }
+.ob-num { flex: none; display: grid; place-items: center; width: 1.375rem; height: 1.375rem; border-radius: 50%;
+  background: var(--surface-3); color: var(--text); font-size: 0.75rem; font-weight: 800; }
+/* The screens: tighter rows, the rail's own icon in a small tile */
+.ob-tabs { gap: 0.25rem; }
+.ob-tabs li { align-items: center; padding: 0.375rem 0.75rem; }
+.ob-tabs .grow { display: flex; flex-wrap: wrap; column-gap: 0.5rem; min-width: 0; }
+.ob-tabs b { color: var(--text); font-weight: 650; }
+.ob-icon { flex: none; display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; background: var(--surface-2); color: var(--text); }
+.ob-icon svg { width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ob-lang { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.dialog .note.ob-note { color: var(--muted); font-size: 0.78125rem; }
+/* Where the reader is: one dot per step, the current one long and lit (the brand stays for Next) */
+.ob-dots { flex: 1 1 auto; display: flex; align-items: center; gap: 0.375rem; }
+.ob-dots span { width: 0.4375rem; height: 0.4375rem; border-radius: var(--kit-r-pill); background: var(--surface-3); transition: width var(--t-fast), background-color var(--t-fast); }
+.ob-dots span.on { width: 1.25rem; background: var(--text); }
+.ob-icon svg .dots { stroke-width: 2.4; }
+.ob-tabs li:last-child .ob-icon svg { stroke-width: 2.2; }

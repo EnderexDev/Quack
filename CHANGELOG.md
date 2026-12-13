@@ -6,6 +6,11 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.56] - 2026-12-13
+
+### Added
+- A short tour on the first start: five steps (what Quack does, connecting a game, editing in your editor, what each screen shows, connecting your AI), in English or Portuguese, picked on its first page. It opens by itself only while no game is registered and it was never finished or skipped, so an install that already syncs a game does not see it after updating. Settings > General > Tour shows it again.
+
 ## [1.0.55] - 2026-12-12
 
 ### Fixed
@@ -533,7 +538,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.55...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.56...HEAD
+[1.0.56]: https://github.com/EnderexDev/Quack/compare/v1.0.55...v1.0.56
 [1.0.55]: https://github.com/EnderexDev/Quack/compare/v1.0.54...v1.0.55
 [1.0.54]: https://github.com/EnderexDev/Quack/compare/v1.0.53...v1.0.54
 [1.0.53]: https://github.com/EnderexDev/Quack/compare/v1.0.52...v1.0.53

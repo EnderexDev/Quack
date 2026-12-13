@@ -231,6 +231,12 @@ struct Settings {
      * so the dialog ticks only each AI's default folder
      */
     ai_targets: Option<Vec<String>>,
+    /**
+     * The first-run tour was finished or skipped. Unset on a settings file from before the tour:
+     * the window opens it only while no game is registered either (ui/onboarding.js), so an
+     * install that already syncs a game never sees it on update
+     */
+    onboarded: bool,
 }
 
 impl Default for Settings {
@@ -246,6 +252,7 @@ impl Default for Settings {
             rule_seen: None,
             editor: None,
             ai_targets: None,
+            onboarded: false,
         }
     }
 }
@@ -413,7 +420,7 @@ fn get_settings(app: AppHandle) -> Settings {
 }
 
 #[tauri::command]
-fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, rule_seen: Option<String>, editor: Option<String>, ai_targets: Option<Vec<String>>) -> Result<Settings, String> {
+fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, rule_seen: Option<String>, editor: Option<String>, ai_targets: Option<Vec<String>>, onboarded: Option<bool>) -> Result<Settings, String> {
     if let Some(ids) = &ai_targets {
         if !valid_ai_targets(ids) {
             return Err("ai_targets must be connect-ai ids".into());
@@ -449,6 +456,9 @@ fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, 
         }
         if let Some(ids) = ai_targets {
             settings.ai_targets = Some(ids);
+        }
+        if let Some(done) = onboarded {
+            settings.onboarded = done;
         }
         settings.clone()
     };

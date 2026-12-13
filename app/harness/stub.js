@@ -5,7 +5,7 @@
 // The page's URL picks the state: ?flavor=dev (green), &lang=pt, &update=1.0.41 (an update
 // ready), &rule=1 (the rule notice), &hubOld=1 (an outdated hub), &offline=1 (no hub),
 // &paused=1, &aiChoose=1 (the two banners over a game), &refused=1 (a Studio turned away),
-// &noGames=1, &approval=1 (a write waiting for the user), &choice=folder|setup (a connection
+// &noGames=1, &onboarding=1 (a first run: no game, the tour never finished), &approval=1 (a write waiting for the user), &choice=folder|setup (a connection
 // waiting for a choice), &unfocused=1 (the window shown without the focus: body.idle),
 // &errors=examples (Anime Astral Copy's production errors: one of each shape, fixtures.js),
 // &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate").
@@ -14,14 +14,15 @@
   const F = window.__QUACK_FIXTURES;
   const problems = [];
   const listeners = new Map();
-  const settings = { hubPort: 3826, language: params.get("lang") === "pt" ? "pt" : "en", notify: true, ruleSeen: params.get("rule") ? "0f00ba11" : F.rule.version, editor: null, aiTargets: ["claude"] };
+  const settings = { hubPort: 3826, language: params.get("lang") === "pt" ? "pt" : "en", notify: true, ruleSeen: params.get("rule") ? "0f00ba11" : F.rule.version, editor: null, aiTargets: ["claude"], onboarded: !params.get("onboarding") };
   const state = F.state;
   const now = Date.now();
   if (params.get("paused")) state.paused = true;
   if (params.get("errors") === "examples") F.productionErrors = F.productionErrorsExamples;
   if (params.get("aiChoose")) state.ai = { state: "choose" };
   if (params.get("refused")) state.refused = [{ placeId: "77001234567890", placeName: "Obby Rush", at: now - 60_000 }];
-  if (params.get("noGames")) {
+  // The first-run tour: never finished, and no game yet (onboarding.js onboardingDue)
+  if (params.get("noGames") || params.get("onboarding")) {
     state.places = [];
     state.sessions = [];
   }

@@ -7,6 +7,7 @@ import { every } from "./idle.js";
 import { modelChoice, modelLabel, modelPill } from "./aiview.js";
 import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "./queueview.js";
 import { errorSubline } from "./errorview.js";
+import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 
 const LOG_LINES_KEPT = 3000;
 const LOG_POLL_MS = 1000;
@@ -1914,7 +1915,8 @@ async function renderSettings(target) {
       row(t("language"), null, kitSeg(lang("en", "English"), lang("pt", "Português"))),
       row(t("startWin"), null, autostartToggle),
       row(t("notify"), null, notifyToggle),
-      row(t("editorSetting"), { short: t("editorHintShort"), long: t("editorHint") }, editorSelect)),
+      row(t("editorSetting"), { short: t("editorHintShort"), long: t("editorHint") }, editorSelect),
+      row(t("obReplay"), t("obReplayHint"), h("button", { class: "btn press", onclick: () => openOnboarding(0) }, t("obReplayButton")))),
     games: h("div", { class: "card set-group" },
       setHead(t("registered")),
       games,
@@ -2152,6 +2154,108 @@ document.querySelector(".topbar").append(windowControls());
 windowLayer();
 // An editor installed or used while the window was away changes the list
 addEventListener("focus", loadEditors);
+
+// ---------- The first-run tour ----------
+
+/**
+ * Five short steps over the window the first time it opens with no game (onboarding.js
+ * onboardingDue), and again from Settings' "Show again". Under the choice and the approval dialogs
+ * (dialogs.css): a Studio asking where to save is the tour's own next step, so it covers the tour.
+ * Finishing or skipping saves `onboarded`; the step survives a redraw (the language pick).
+ */
+const tour = { open: false, step: 0, autoTried: false };
+
+function closeOnboarding() {
+  tour.open = false;
+  document.getElementById("onboarding")?.remove();
+  if (ui.settings.onboarded !== true) invoke("set_settings", { onboarded: true }).catch(fail);
+}
+
+function openOnboarding(step = 0) {
+  tour.open = true;
+  tour.step = clampStep(step);
+  renderOnboarding(true);
+}
+
+/** Opens the tour once per start of the window, when it is due */
+function maybeOnboard() {
+  if (tour.open || tour.autoTried || !onboardingDue(ui.settings, ui.hub)) return;
+  tour.autoTried = true;
+  // A first run on a Portuguese system starts in Portuguese; the first step can switch it back
+  const language = firstLanguage(navigator.language);
+  if (ui.settings.language !== language) invoke("set_settings", { language }).catch(() => {});
+  openOnboarding(0);
+}
+
+function renderOnboarding(entrance = false) {
+  if (!tour.open) return;
+  const step = ONBOARDING_STEPS[tour.step];
+  const last = tour.step === ONBOARDING_STEPS.length - 1;
+  const go = (index) => {
+    tour.step = clampStep(index);
+    renderOnboarding();
+  };
+
+  const parts = [h("p", { class: "ob-text" }, t(step.text))];
+  if (step.points) {
+    parts.push(h("ol", { class: "ob-points" }, step.points.map((key, i) =>
+      h("li", {}, h("span", { class: "ob-num", "aria-hidden": "true" }, String(i + 1)), h("span", {}, t(key))))));
+  }
+  if (step.tabs) {
+    // The rail's own icons, so the list looks like what the reader sees on the left
+    parts.push(h("ul", { class: "ob-tabs" }, step.tabs.map((view) =>
+      h("li", {},
+        h("span", { class: "ob-icon", "aria-hidden": "true" }, document.querySelector(`.rail .navlink[data-view="${view}"] svg`)?.cloneNode(true)),
+        h("span", { class: "grow" }, h("b", {}, viewName(view)), h("span", { class: "muted" }, t(TAB_LINES[view])))))));
+  }
+  if (step.lang) {
+    const lang = (code, label) => h("button", { class: ui.settings.language === code ? "on" : "", onclick: () => invoke("set_settings", { language: code }).catch(fail) }, label);
+    parts.push(h("div", { class: "ob-lang" }, h("span", { class: "label" }, t("language")), kitSeg(lang("en", "English"), lang("pt", "Português"))));
+  }
+  if (step.note) parts.push(h("p", { class: "note ob-note" }, t(step.note)));
+
+  const dots = h("span", { class: "ob-dots", "aria-hidden": "true" }, ONBOARDING_STEPS.map((_, i) => h("span", { class: i === tour.step ? "on" : "" })));
+  const skip = last ? null : h("button", { class: "btn ghost press", onclick: closeOnboarding }, t("obSkip"));
+  const back = tour.step > 0 ? h("button", { class: "btn press", onclick: () => go(tour.step - 1) }, t("obBack")) : null;
+  const connect = step.ai
+    ? h("button", { class: "btn press", onclick: async () => {
+      closeOnboarding();
+      const result = await aiConnectDialog();
+      if (!result) return;
+      ui.mcpClients = result.clients;
+      if (result.clients.some((c) => result.only.includes(c.id) && c.connected)) toast(t("mcpRestart"), "info");
+    } }, t("obConnectAi"))
+    : null;
+  const next = h("button", { class: "btn yellow chunk-bright press", onclick: () => (last ? closeOnboarding() : go(tour.step + 1)) }, t(last ? "obDone" : "obNext"));
+
+  const dialog = h("div", { id: "onboarding", class: "overlay" },
+    h("div", { class: "card chunk dialog onboarding", role: "dialog", "aria-modal": "true", "aria-labelledby": "obTitle" },
+      h("div", { class: "dlg-head" },
+        h("div", { class: "grow" },
+          h("span", { class: "label" }, t("obLabel", { n: tour.step + 1, total: ONBOARDING_STEPS.length })),
+          h("h2", { class: "display", id: "obTitle" }, t(step.title)))),
+      ...parts,
+      h("div", { class: "dlg-foot" }, dots, skip, back, connect, next)));
+  document.getElementById("onboarding")?.remove();
+  document.body.append(dialog);
+  if (entrance) popIn(dialog.firstChild);
+  next.focus();
+}
+
+// Esc skips and the arrows walk the steps, unless a dialog over the tour has the keys
+document.addEventListener("keydown", (event) => {
+  if (!tour.open || document.getElementById("choice") || document.getElementById("approval") || document.getElementById("aiConnect")) return;
+  const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  if (event.key === "Escape") {
+    closeOnboarding();
+  } else if (move && clampStep(tour.step + move) !== tour.step) {
+    tour.step = clampStep(tour.step + move);
+    renderOnboarding();
+  } else {
+    return;
+  }
+  event.preventDefault();
+});
 
 // ---------- A connection waiting for the user's choice ----------
 
@@ -2432,6 +2536,9 @@ await start({
     renderChoice();
     approvalShown = null;
     renderApproval();
+    // The tour redrawn in the new language, on the same step; or due now that settings are known
+    if (tour.open) renderOnboarding();
+    else maybeOnboard();
   },
   onState: (payload) => {
     const wasOnline = ui.hub.online;
@@ -2448,6 +2555,7 @@ await start({
     renderMain();
     renderChoice();
     renderApproval();
+    maybeOnboard();
   },
 });
 await listen("navigate", (event) => {

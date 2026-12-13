@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const ui = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "ui");
 const read = (name: string) => fs.readFileSync(path.join(ui, name), "utf8").replace(/\r\n/g, "\n");
-const js = () => ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js", "windowcontrols.js"].map(read).join("\n");
+const js = () => ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js", "windowcontrols.js", "onboarding.js"].map(read).join("\n");
 const html = () => ["index.html", "tray.html"].map(read).join("\n");
 
 /**
@@ -92,6 +92,8 @@ const KEYS = [
   "upToDate", "updateLabel", "useDisk", "version", "wantsIn",
   // The window's own buttons (app/ui/windowcontrols.js, 04/12/26)
   "winClose", "winMaximize", "winMinimize", "winRestore",
+  // The first-run tour (main.js renderOnboarding) and its Settings row
+  "obLabel", "obSkip", "obBack", "obConnectAi", "obReplay", "obReplayHint", "obReplayButton",
 ];
 
 /** Strings picked by a ternary or a table: present as "key" in the scripts */
@@ -102,6 +104,12 @@ const KEYS_INDIRECT = [
   "aiLoggedOut", "mcpHas", "mcpNo", "mcpUpdate", "mcpMissing", "ruleFirst", "ruleChanged",
   "cloudUser", "cloudGroup", "cloudSaved", "cloudRemoved", "analysisNone", "analysisOffText",
   "errorsNone", "errorsOffText",
+  // The first-run tour's steps (onboarding.js)
+  "obWelcomeTitle", "obWelcomeText", "obWelcomeNote", "obConnectTitle", "obConnectText", "obConnect1", "obConnect2",
+  "obConnect3", "obEditTitle", "obEditText", "obEdit1", "obEdit2", "obEdit3", "obTabsTitle", "obTabsText", "obTabOutput",
+  "obTabPlaytest", "obTabMerges", "obTabAnalysis", "obTabQueue", "obTabFolder", "obTabSettings", "obAiTitle", "obAiText", "obAiNote",
+  // The tour's main button: t(last ? "obDone" : "obNext")
+  "obNext", "obDone",
 ];
 
 /** Strings built from a template: auto_${f} and auto_${f}_hint, tn's "Many" twins, duration() */
