@@ -651,6 +651,7 @@ export async function rateWindows(
   for (;;) {
     const round = sides.filter((s) => !s.stop && capped(s).length);
     if (!round.length) break;
+    const batch: Array<{ s: (typeof sides)[number]; was: { start: number; cells: { n: number; at: number }[] }; ask: (typeof sides)[number]["cells"]; promises: Promise<number>[] }> = [];
     for (const s of round) {
       if (s.end - s.start <= NARROW_FLOOR_MS) {
         s.stop = "floor";
@@ -663,11 +664,17 @@ export async function rateWindows(
       }
       const was = { start: s.start, cells: ask.map((c) => ({ n: c.n, at: c.at })) };
       s.start = s.end - Math.max(NARROW_FLOOR_MS, Math.round((s.end - s.start) / 2));
-      for (const c of ask) {
-        c.n = await count(s.v, c.exit, s.start, s.end);
+      const promises = ask.map((c) => count(s.v, c.exit, s.start, s.end));
+      extra += ask.length;
+      batch.push({ s, was, ask, promises });
+    }
+    if (!batch.length) break;
+    await Promise.all(batch.map(async ({ s, was, ask, promises }) => {
+      const counts = await Promise.all(promises);
+      ask.forEach((c, k) => {
+        c.n = counts[k];
         c.at = s.start;
-        extra++;
-      }
+      });
       // The newer half held none of what was capped: its sessions are all older. The capped window stays
       if (ask.every((c) => c.n === 0)) {
         s.emptyAt = s.start;
@@ -675,18 +682,23 @@ export async function rateWindows(
         ask.forEach((c, k) => Object.assign(c, was.cells[k]));
         s.stop = "empty";
       }
-    }
+    }));
   }
   // A version with nothing capped left: its count asked in a wider window is asked again in its own
+  const recounts: Promise<void>[] = [];
   for (const s of sides) {
     if (capped(s).length) continue;
     for (const c of s.cells) {
       if (c.at === s.start) continue;
-      c.n = await count(s.v, c.exit, s.start, s.end);
-      c.at = s.start;
       extra++;
+      const p = count(s.v, c.exit, s.start, s.end).then((n) => {
+        c.n = n;
+        c.at = s.start;
+      });
+      recounts.push(p);
     }
   }
+  if (recounts.length) await Promise.all(recounts);
   const cap = TOTAL_CAP.toLocaleString("en-US");
   return {
     windows: sides.map((s) => {
@@ -836,18 +848,21 @@ export async function spanStarts(
   let requests = 0;
   for (;;) {
     const round = sides.filter((s): s is NonNullable<typeof s> => !!s && !settled(s));
-    if (!round.length || requests >= budget) break;
-    for (const s of round) {
-      if (requests >= budget) break;
+    const room = budget - requests;
+    if (!round.length || room <= 0) break;
+    const batch = round.slice(0, room).map((s) => {
       // The first count asks just after the window's start: a version played all of it stops there
       const at = Math.round(s.requests === 0 ? s.lo + SPAN_TOLERANCE * (endMs - s.lo) : (s.lo + s.hi) / 2);
       const until = Math.min(Math.max(at, s.lo + 1), s.hi);
-      const r = await probe(s.v, until);
       requests++;
       s.requests++;
+      return { s, until, promise: probe(s.v, until) };
+    });
+    await Promise.all(batch.map(async ({ s, until, promise }) => {
+      const r = await promise;
       if (!(r.count > 0)) {
         s.lo = until;
-        continue;
+        return;
       }
       const starts = startsIn(r.sessions, until);
       // Never below lo: no session started before it (a count said 0 there)
@@ -857,7 +872,7 @@ export async function spanStarts(
         s.lo = s.hi;
         s.exact = true;
       }
-    }
+    }));
   }
   return {
     starts: sides.map((s) => {

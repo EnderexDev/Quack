@@ -114,8 +114,11 @@ return function(outerScope: Scope, props: Props): Notify
 	}
 
 	local count = 0
+	local unloaded = false
+	table.insert(scope, function() unloaded = true end)
 
 	local function notify(text: string, timeout: number?, playSound: boolean?, actions: { Action }?)
+		if unloaded then return end
 		count += 1
 		local duration = timeout or DEFAULT_TIMEOUT
 
@@ -130,26 +133,39 @@ return function(outerScope: Scope, props: Props): Notify
 		local remaining = toastScope:Value(1)
 		local timeLeft = duration
 		local hovered = false
+		local heartbeatConn: RBXScriptConnection? = nil
+		local fadeThread: thread? = nil
+		table.insert(toastScope, function()
+			if fadeThread then
+				pcall(task.cancel, fadeThread)
+				fadeThread = nil
+			end
+		end)
 
 		-- Starts the fade-out; returns true only on the first call
 		local dismissed = false
 		local function dismiss(): boolean
-			if dismissed then return false end
+			if dismissed or unloaded then return false end
 			dismissed = true
+			if heartbeatConn then
+				heartbeatConn:Disconnect()
+				heartbeatConn = nil
+			end
 			visibility:set(0)
-			task.delay(FADE_TIME, Fusion.doCleanup, toastScope)
+			fadeThread = task.delay(FADE_TIME, function()
+				fadeThread = nil
+				if not unloaded then Fusion.doCleanup(toastScope) end
+			end)
 			return true
 		end
 
-		table.insert(
-			toastScope,
-			RunService.Heartbeat:Connect(function(dt)
-				if hovered then return end
-				timeLeft -= dt
-				remaining:set(math.max(timeLeft / duration, 0))
-				if timeLeft <= 0 then dismiss() end
-			end)
-		)
+		heartbeatConn = RunService.Heartbeat:Connect(function(dt)
+			if hovered then return end
+			timeLeft -= dt
+			remaining:set(math.max(timeLeft / duration, 0))
+			if timeLeft <= 0 then dismiss() end
+		end)
+		table.insert(toastScope, heartbeatConn)
 
 		toastScope:New "TextButton" {
 			Size = UDim2.fromOffset(WIDTH, 0),
@@ -238,7 +254,10 @@ return function(outerScope: Scope, props: Props): Notify
 		local sound = Instance.new("Sound")
 		sound.SoundId = Assets.Sounds.Notification
 		sound.Parent = props.SoundParent
-		sound.Ended:Once(function() sound:Destroy() end)
+		table.insert(toastScope, sound)
+		sound.Ended:Once(function()
+			if sound.Parent then sound:Destroy() end
+		end)
 		sound:Play()
 	end
 

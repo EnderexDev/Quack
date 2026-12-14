@@ -36,6 +36,8 @@ const logs = new Map(); // placeId -> { next, lines, reading }
 let contentKey = "";
 let mergesTimer;
 let queueTimer;
+const contentCleanups = [];
+const onContentStop = (fn) => contentCleanups.push(fn);
 /** Bumped on every content render: an async view drops its work once a newer one started */
 let generation = 0;
 
@@ -46,7 +48,8 @@ const mergeBadge = document.getElementById("mergeBadge");
 const analysisBadge = document.getElementById("analysisBadge");
 const crumb = document.getElementById("crumb");
 
-const compact = (n) => (n === undefined || n === null ? "–" : new Intl.NumberFormat("en", { notation: "compact" }).format(n));
+const compactFmt = new Intl.NumberFormat("en", { notation: "compact" });
+const compact = (n) => (n === undefined || n === null ? "–" : compactFmt.format(n));
 const state = () => ui.hub.state;
 const placeOf = (placeId) => state()?.places.find((p) => p.placeId === placeId);
 const sessionOf = (placeId) => state()?.sessions.find((s) => s.placeId === placeId);
@@ -78,7 +81,8 @@ function lineNode(line) {
     return h("div", { class: `ln ${line.level}` }, h("span", { class: "t" }, line.time), "  ", h("span", { class: "msg" }, line.msg), "  ", h("span", { class: "src" }, line.src));
   }
   const cls = SYMBOL_CLASS[line.sym] ?? "";
-  return h("div", { class: `ln ${line.level}` }, h("span", { class: "t" }, line.time), " ", h("span", { class: cls }, line.sym), " ", h("span", { class: `msg ${cls === "warn" || cls === "err" ? cls : ""}` }, line.msg));
+  const routine = (line.level === "warn" && cls === "chg") || (line.level === "err" && cls === "del") ? " routine" : "";
+  return h("div", { class: `ln ${line.level}${routine}` }, h("span", { class: "t" }, line.time), " ", h("span", { class: cls }, line.sym), " ", h("span", { class: `msg ${cls === "warn" || cls === "err" ? cls : ""}` }, line.msg));
 }
 
 async function readLog(placeId) {
@@ -101,12 +105,20 @@ async function readLog(placeId) {
     if (moved) chunk.reset = true;
     if (chunk.reset) log.lines = [];
     log.next = chunk.next;
-    const fresh = chunk.text.split("\n").map(parseLine).filter(Boolean);
+    const rawLines = chunk.text ? chunk.text.split("\n") : [];
+    // Parse only the tail when a reset/first read delivers far more lines than can be retained
+    const slice = rawLines.length > LOG_LINES_KEPT * 2 ? rawLines.slice(-LOG_LINES_KEPT * 2) : rawLines;
+    const fresh = [];
+    for (let i = 0; i < slice.length; i++) {
+      const parsed = parseLine(slice[i]);
+      if (parsed) fresh.push(parsed);
+    }
     if (fresh.length || chunk.reset) {
       // A 1 MB chunk of short lines is too many for push(...spread): keep only what is retained
-      for (const line of fresh.slice(-LOG_LINES_KEPT)) log.lines.push(line);
+      const kept = fresh.length > LOG_LINES_KEPT ? fresh.slice(-LOG_LINES_KEPT) : fresh;
+      for (const line of kept) log.lines.push(line);
       if (log.lines.length > LOG_LINES_KEPT) log.lines.splice(0, log.lines.length - LOG_LINES_KEPT);
-      if (placeId === ui.placeId) appendLog(fresh, chunk.reset);
+      if (placeId === ui.placeId) appendLog(kept, chunk.reset);
     }
   } catch {
     // the hub went away: the next state tick says so
@@ -125,14 +137,19 @@ function appendLog(lines, reset) {
   const shown = lines.filter((l) => l.play === playtest);
   if (!shown.length && box.childElementCount) return;
   box.querySelector(".empty")?.remove();
-  for (const line of shown.slice(-LOG_LINES_KEPT)) box.append(lineNode(line));
+  const frag = document.createDocumentFragment();
+  for (const line of shown.slice(-LOG_LINES_KEPT)) frag.append(lineNode(line));
+  box.append(frag);
   while (box.childElementCount > LOG_LINES_KEPT) box.firstElementChild.remove();
   if (!box.childElementCount) box.append(h("div", { class: "empty" }, t(playtest ? "noPlaytest" : "noLog")));
   if (atBottom || reset) box.scrollTop = box.scrollHeight;
 }
 
 every(LOG_POLL_MS, () => {
-  if (ui.hub.online && ui.placeId && (ui.view === "output" || ui.view === "playtest")) readLog(ui.placeId);
+  if (!ui.hub.online || !ui.placeId || (ui.view !== "output" && ui.view !== "playtest")) return;
+  // Without a running daemon the log file cannot grow once read
+  if (!sessionOf(ui.placeId) && logs.get(ui.placeId)?.next !== undefined) return;
+  readLog(ui.placeId);
 });
 
 // ---------- Sidebar and header ----------
@@ -398,6 +415,7 @@ function stopContent() {
   mergesTimer?.stop();
   queueTimer?.stop();
   analysisTimer?.stop();
+  while (contentCleanups.length) contentCleanups.pop()();
   generation++;
 }
 
@@ -606,15 +624,38 @@ function renderLog(target) {
     box));
   liveSign();
   const lines = (logs.get(ui.placeId)?.lines ?? []).filter((l) => l.play === playtest);
-  box.append(...(lines.length ? lines.map(lineNode) : [h("div", { class: "empty" }, t(playtest ? "noPlaytest" : "noLog"))]));
+  if (lines.length) {
+    const frag = document.createDocumentFragment();
+    for (const line of lines) frag.append(lineNode(line));
+    box.append(frag);
+  } else {
+    box.append(h("div", { class: "empty" }, t(playtest ? "noPlaytest" : "noLog")));
+  }
   box.scrollTop = box.scrollHeight;
   readLog(ui.placeId);
 }
 
+const hhmmFormatters = new Map();
+let todayStampAt = 0;
+let todayStamp = "";
 const hhmm = (iso) => {
+  const locale = getLanguage() === "pt" ? "pt-BR" : "en-GB";
+  let fmt = hhmmFormatters.get(locale);
+  if (!fmt) {
+    fmt = {
+      time: new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }),
+      date: new Intl.DateTimeFormat(locale, { day: "2-digit", month: "2-digit" }),
+    };
+    hhmmFormatters.set(locale, fmt);
+  }
+  const now = Date.now();
+  if (now - todayStampAt > 30_000) {
+    todayStampAt = now;
+    todayStamp = new Date(now).toDateString();
+  }
   const d = new Date(iso);
-  const time = d.toLocaleTimeString(getLanguage() === "pt" ? "pt-BR" : "en-GB", { hour: "2-digit", minute: "2-digit" });
-  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString(getLanguage() === "pt" ? "pt-BR" : "en-GB", { day: "2-digit", month: "2-digit" })} ${time}`;
+  const time = fmt.time.format(d);
+  return d.toDateString() === todayStamp ? time : `${fmt.date.format(d)} ${time}`;
 };
 
 /** A script's path as its folder and its file name, for a name read at a glance over a quiet folder */
@@ -643,6 +684,8 @@ async function renderMerges(target) {
   const placeId = ui.placeId;
   const mine = generation;
   let pending = false;
+  let lastKey = "";
+  let hadError = false;
   const fill = async () => {
     // A slow hub must not pile up requests: a tick that finds one out skips its turn
     if (pending) return;
@@ -650,13 +693,20 @@ async function renderMerges(target) {
     let merges;
     try {
       merges = await api.get(`/api/merges?placeId=${placeId}`);
+      hadError = false;
     } catch (error) {
-      if (mine === generation) fail(error);
+      if (mine === generation && !hadError) {
+        hadError = true;
+        fail(error);
+      }
       return;
     } finally {
       pending = false;
     }
     if (mine !== generation) return;
+    const key = JSON.stringify(merges);
+    if (key === lastKey) return;
+    lastKey = key;
     // Unresolved conflicts older than the listed history still need a row to be opened from
     const listed = new Set(merges.entries.map((e) => e.agentVersion).filter(Boolean));
     const rows = [...merges.conflicts.filter((c) => !listed.has(c.agentVersion)), ...merges.entries];
@@ -795,20 +845,34 @@ async function renderAnalysis(target) {
     });
   };
   let pending = false;
+  let queued = false;
+  let hadError = false;
+  let lastProdOff = false;
   let lastPanel = "";
   let lastErrors = "";
-  const fill = async () => {
-    if (pending) return;
+  const fill = async (immediate = false) => {
+    if (pending) {
+      if (immediate) queued = true;
+      return;
+    }
     pending = true;
     let panel;
     let prod;
     try {
       [panel, prod] = await Promise.all([api.get(`/api/analysis?placeId=${placeId}`), api.get(`/api/production-errors?placeId=${placeId}`)]);
+      hadError = false;
     } catch (error) {
-      if (mine === generation) fail(error);
+      if (mine === generation && !hadError) {
+        hadError = true;
+        fail(error);
+      }
       return;
     } finally {
       pending = false;
+      if (queued && mine === generation) {
+        queued = false;
+        fill();
+      }
     }
     if (mine !== generation) return;
     const panelKey = JSON.stringify(panel);
@@ -828,7 +892,8 @@ async function renderAnalysis(target) {
     const errorsKey = JSON.stringify(prod);
     if (errorsKey !== lastErrors) {
       lastErrors = errorsKey;
-      check.disabled = prod.state === "off";
+      lastProdOff = prod.state === "off";
+      check.disabled = lastProdOff;
       dismiss.classList.toggle("hidden", !prod.fresh.length);
       errorsInfo.textContent = prod.state === "off" ? t("errorsOff")
         : prod.state === "problem" ? t("errorsProblemShort")
@@ -847,24 +912,23 @@ async function renderAnalysis(target) {
           : prod.state === "problem" ? [] : [emptyState(t(prod.state === "off" ? "errorsOffText" : "errorsNone"))]));
     }
   };
-  rerun.addEventListener("click", () => api.post("/api/analysis/run", { placeId }).then(fill).catch(fail));
-  dismiss.addEventListener("click", () => api.post("/api/production-errors/dismiss", { placeId }).then(fill).catch(fail));
+  rerun.addEventListener("click", () => api.post("/api/analysis/run", { placeId }).then(() => fill(true)).catch(fail));
+  dismiss.addEventListener("click", () => api.post("/api/production-errors/dismiss", { placeId }).then(() => fill(true)).catch(fail));
   check.addEventListener("click", async () => {
     check.disabled = true;
     try {
       await api.post("/api/production-errors/check", { placeId });
       lastErrors = "";
-      await fill();
+      await fill(true);
     } catch (error) {
       fail(error);
     } finally {
-      check.disabled = false;
+      check.disabled = lastProdOff;
     }
   });
-  const view = await api.get("/api/automation").catch(() => null);
+  const [view] = await Promise.all([api.get("/api/automation").catch(() => null), fill()]);
   if (mine !== generation) return;
   if (view) own.append(...autoRows(view, placeId), h("p", { class: "note" }, t("autoPlaceNote")));
-  await fill();
   if (mine === generation) analysisTimer = every(ANALYSIS_POLL_MS, fill);
 }
 
@@ -902,23 +966,50 @@ async function renderQueue(target) {
   const placeId = ui.placeId;
   const mine = generation;
   let pending = false;
+  let queued = false;
   let armed = false;
+  let armedTimer;
   let unstickArmed = false;
+  let unstickTimer;
   let unsticking = false;
   let lastStuck = null;
-  const fill = async () => {
-    if (pending) return;
+  let lastQueueKey = "";
+  onContentStop(() => {
+    clearTimeout(armedTimer);
+    clearTimeout(unstickTimer);
+  });
+  const fill = async (immediate = false) => {
+    if (pending) {
+      if (immediate) queued = true;
+      return;
+    }
     pending = true;
     let q;
     try {
       q = await api.get(`/api/queue?placeId=${placeId}`);
     } catch (error) {
+      lastQueueKey = "";
       if (mine === generation) body.replaceChildren(h("div", { class: "empty qfail kit-card" }, qslot("bad lg", "alert"), h("span", {}, t("error", { e: error }))));
       return;
     } finally {
       pending = false;
+      if (queued && mine === generation) {
+        queued = false;
+        fill();
+      }
     }
     if (mine !== generation) return;
+
+    const now = Date.now();
+    // Skip tearing down all 6 cards when idle and nothing displayed changed
+    const activeTick = Boolean(q.holder || q.play || q.jobs.length || q.waiters.length || q.publish?.current || stuckOf(q, now));
+    const qKey = activeTick ? "" : JSON.stringify([
+      q, armed, unstickArmed, unsticking,
+      q.publish?.last ? Math.floor((now - q.publish.last.at) / 60_000) : 0,
+      recentOf(q).map((r) => span(now - r.at)),
+    ]);
+    if (qKey && qKey === lastQueueKey) return;
+    lastQueueKey = qKey;
 
     const release = h("button", { class: `btn danger press${armed ? " armed" : ""}` }, armed ? t("queueReleaseSure") : t("queueRelease"));
     release.addEventListener("click", async () => {
@@ -926,14 +1017,19 @@ async function renderQueue(target) {
         armed = true;
         release.textContent = t("queueReleaseSure");
         release.classList.add("armed");
-        setTimeout(() => {
+        clearTimeout(armedTimer);
+        armedTimer = setTimeout(() => {
           armed = false;
+          release.textContent = t("queueRelease");
+          release.classList.remove("armed");
         }, 3000);
         return;
       }
+      clearTimeout(armedTimer);
       armed = false;
       await api.post("/api/queue/force-release", { placeId }).then(() => toast(t("queueReleased"))).catch(fail);
-      fill();
+      lastQueueKey = "";
+      fill(true);
     });
     // Studio refusing every play start (decision 24), or a play Quack did not start up in Studio
     // (a Local Server test): the jobs wait instead of failing, and the button stops the play left
@@ -952,11 +1048,15 @@ async function renderQueue(target) {
           unstickArmed = true;
           unstick.textContent = t("queueUnstickSure");
           unstick.classList.add("armed");
-          setTimeout(() => {
+          clearTimeout(unstickTimer);
+          unstickTimer = setTimeout(() => {
             unstickArmed = false;
+            unstick.textContent = t("queueUnstick");
+            unstick.classList.remove("armed");
           }, 3000);
           return;
         }
+        clearTimeout(unstickTimer);
         unstickArmed = false;
         unsticking = true;
         unstick.disabled = true;
@@ -969,7 +1069,8 @@ async function renderQueue(target) {
           .finally(() => {
             unsticking = false;
           });
-        fill();
+        lastQueueKey = "";
+        fill(true);
       });
       const foreign = stuck.kind === "foreign-play";
       // The one red block of the tab, a loose card of its own under Studio's: everything waits on it
@@ -1145,6 +1246,9 @@ function renderFolder(target) {
     try {
       await api.post("/api/unregister", { placeId: place.placeId });
       ui.placeId = null;
+      logs.delete(place.placeId);
+      contentKey = "";
+      renderMain();
       toast(t("done"));
     } catch (error) {
       fail(error);
@@ -1213,25 +1317,45 @@ function nameField(place) {
 
 /** Line diff by longest common subsequence: [op, aIndex, bIndex] with op "=", "a" or "b" */
 function diffLines(a, b) {
-  const n = a.length;
-  const m = b.length;
-  const width = m + 1;
-  const table = new Uint32Array((n + 1) * width);
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      table[i * width + j] = a[i] === b[j] ? table[(i + 1) * width + j + 1] + 1 : Math.max(table[(i + 1) * width + j], table[i * width + j + 1]);
-    }
+  let start = 0;
+  let endA = a.length;
+  let endB = b.length;
+  // Strip identical prefix and suffix before allocating the DP table
+  while (start < endA && start < endB && a[start] === b[start]) start++;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
   }
+  const n = endA - start;
+  const m = endB - start;
+  if (n * m > DIFF_MAX_CELLS) return null;
   const ops = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) ops.push(["=", i++, j++]);
-    else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) ops.push(["a", i++, -1]);
-    else ops.push(["b", -1, j++]);
+  for (let k = 0; k < start; k++) ops.push(["=", k, k]);
+  if (n > 0 && m > 0) {
+    const width = m + 1;
+    const table = new Uint32Array((n + 1) * width);
+    for (let i = n - 1; i >= 0; i--) {
+      const ai = a[start + i];
+      const row = i * width;
+      const next = row + width;
+      for (let j = m - 1; j >= 0; j--) {
+        table[row + j] = ai === b[start + j] ? table[next + j + 1] + 1 : Math.max(table[next + j], table[row + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (a[start + i] === b[start + j]) ops.push(["=", start + i++, start + j++]);
+      else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) ops.push(["a", start + i++, -1]);
+      else ops.push(["b", -1, start + j++]);
+    }
+    while (i < n) ops.push(["a", start + i++, -1]);
+    while (j < m) ops.push(["b", -1, start + j++]);
+  } else {
+    for (let i = start; i < endA; i++) ops.push(["a", i, -1]);
+    for (let j = start; j < endB; j++) ops.push(["b", -1, j]);
   }
-  while (i < n) ops.push(["a", i++, -1]);
-  while (j < m) ops.push(["b", -1, j++]);
+  for (let i = endA, j = endB; i < a.length; i++, j++) ops.push(["=", i, j]);
   return ops;
 }
 
@@ -1251,12 +1375,12 @@ function diffPanes(current, saved) {
   }
   const a = current.split("\n");
   const b = saved.split("\n");
-  if (a.length * b.length > DIFF_MAX_CELLS) {
+  const ops = diffLines(a, b);
+  if (!ops) {
     a.forEach((line, i) => left.append(codeLine(i + 1, line)));
     b.forEach((line, i) => right.append(codeLine(i + 1, line)));
     return [left, right, t("tooBig")];
   }
-  const ops = diffLines(a, b);
   const changed = ops.map((op) => op[0] !== "=");
   // Nothing differs any more: both whole, so the choice is still made over the text it keeps
   if (!changed.some(Boolean)) {
@@ -1297,15 +1421,17 @@ async function renderConflict(target) {
   // While the hub answers: a kit card where the conflict's card will be
   target.replaceChildren(h("div", { class: "empty cf-wait kit-card" }, "…"));
   let view;
+  let entry;
   try {
-    view = await api.get(`/api/conflict?placeId=${placeId}&id=${encodeURIComponent(id)}`);
+    [view, entry] = await Promise.all([
+      api.get(`/api/conflict?placeId=${placeId}&id=${encodeURIComponent(id)}`),
+      api.get(`/api/merges?placeId=${placeId}`).then((m) => m.entries.find((e) => e.agentVersion === id)).catch(() => undefined),
+    ]);
   } catch (error) {
     if (mine !== generation) return;
     fail(error);
     return show("merges");
   }
-  if (mine !== generation) return;
-  const entry = await api.get(`/api/merges?placeId=${placeId}`).then((m) => m.entries.find((e) => e.agentVersion === id)).catch(() => undefined);
   if (mine !== generation) return;
   const [left, right, note] = diffPanes(view.current, view.saved);
   const resolve = (action) => async () => {
@@ -1529,7 +1655,7 @@ function aiConnectDialog() {
  * Connect to AI in Settings: what each AI folder has, and the button that opens the dialog to
  * choose which of them to set up.
  */
-function mcpCard() {
+function mcpCard(mine) {
   const list = h("div", { class: "set-rows" });
   const button = h("button", { class: "btn light press" }, t("mcpFind"));
   const card = h("div", { class: "card set-group" }, setHead(t("mcpCard"), button), setNote(t("mcpNoteShort"), t("mcpNote")), list);
@@ -1545,6 +1671,7 @@ function mcpCard() {
   const show = (clients) => {
     found = clients;
     ui.mcpClients = clients;
+    ui.mcpClientsAt = Date.now();
     paint(clients);
   };
   // The last answer at once: a redraw of Settings (a toggle, the language) keeps the page's height
@@ -1561,8 +1688,12 @@ function mcpCard() {
       button.disabled = false;
     }
   });
-  // What each AI has, as soon as the card opens: an update shows without a first click
-  invoke("ai_clients", { connect: false }).then((result) => { if (!found && Array.isArray(result?.clients)) show(result.clients); }).catch(() => {});
+  // What each AI has, as soon as the card opens; skip re-spawning node on rapid Settings toggles
+  if (!ui.mcpClients || Date.now() - (ui.mcpClientsAt ?? 0) > 15_000) {
+    invoke("ai_clients", { connect: false }).then((result) => {
+      if (mine === generation && !found && Array.isArray(result?.clients)) show(result.clients);
+    }).catch(() => {});
+  }
   card.append(h("div", { class: "field" }, h("span", { class: "grow" }, t("ruleOther"), h("span", { class: "hint", title: t("ruleNote") }, t("ruleHintShort"))), ruleButton()));
   return card;
 }
@@ -1576,12 +1707,13 @@ function ruleButton() {
   const fetchRule = () => {
     const pending = invoke("ai_rule").then((result) => {
       if (typeof result?.text !== "string") throw new Error(result?.error ?? "no rule");
+      ui.rule = result;
       return result;
     });
     pending.catch(() => {});
     return pending;
   };
-  let ready = fetchRule();
+  let ready = ui.rule ? Promise.resolve(ui.rule) : fetchRule();
   button.addEventListener("click", async () => {
     try {
       const { version, text } = await ready;
@@ -1599,7 +1731,7 @@ function ruleButton() {
  * Open Cloud for upload_asset: the key and the creator, written to open-cloud.env by the shipped
  * `cloud` command. The key field is always empty: a saved key shows only its last 4 characters.
  */
-function cloudCard() {
+function cloudCard(mine) {
   const card = h("div", { class: "card set-group" }, setHead(t("cloudCard")), setNote(t("cloudNoteShort"), t("cloudNote")));
   const status = h("p", { class: "note set-path" }, t("cloudLoading"));
   const keyInput = h("input", { class: "field-input mono set-key", type: "password", autocomplete: "off", spellcheck: "false", placeholder: t("cloudKeyNew"), "aria-label": t("cloudKey") });
@@ -1615,6 +1747,8 @@ function cloudCard() {
   const save = h("button", { class: "btn light press" }, t("cloudSave"));
   const remove = h("button", { class: "btn danger press hidden" }, t("cloudRemove"));
   const show = (s) => {
+    ui.cloudState = s;
+    ui.cloudStateAt = Date.now();
     keyInput.value = "";
     keyInput.placeholder = s.hasKey ? (s.keyEnd ? t("cloudKeySaved", { end: s.keyEnd }) : t("cloudKeySavedShort")) : t("cloudKeyNew");
     kind = s.groupId ? "group" : "user";
@@ -1626,10 +1760,12 @@ function cloudCard() {
   const run = async (args, done) => {
     save.disabled = remove.disabled = true;
     try {
-      show(await invoke("cloud_settings", args));
+      const result = await invoke("cloud_settings", args);
+      if (mine !== generation) return;
+      show(result);
       if (done) toast(t(done));
     } catch (error) {
-      fail(error);
+      if (mine === generation) fail(error);
     } finally {
       save.disabled = remove.disabled = false;
     }
@@ -1643,7 +1779,10 @@ function cloudCard() {
   });
   remove.addEventListener("click", () => run({ key: null, userId: null, groupId: null, clear: true }, "cloudRemoved"));
   paintKind();
-  run({ key: null, userId: null, groupId: null, clear: null });
+  if (ui.cloudState) show(ui.cloudState);
+  if (!ui.cloudState || Date.now() - (ui.cloudStateAt ?? 0) > 15_000) {
+    run({ key: null, userId: null, groupId: null, clear: null });
+  }
   card.append(
     h("div", { class: "field" }, h("span", { class: "grow" }, t("cloudKey")), keyInput),
     h("div", { class: "field" }, h("span", { class: "grow" }, t("cloudCreator")), kinds, idInput),
@@ -1722,8 +1861,14 @@ function kitSeg(...buttons) {
     pill.style.transform = `translateX(${on.offsetLeft}px)`;
     if (!seg.dataset.placed) requestAnimationFrame(() => { seg.dataset.placed = "1"; });
   };
-  new ResizeObserver(place).observe(seg);
-  new MutationObserver(place).observe(seg, { subtree: true, attributes: true, attributeFilter: ["class"] });
+  const ro = new ResizeObserver(place);
+  ro.observe(seg);
+  const mo = new MutationObserver(place);
+  mo.observe(seg, { subtree: true, attributes: true, attributeFilter: ["class"] });
+  onContentStop(() => {
+    ro.disconnect();
+    mo.disconnect();
+  });
   return seg;
 }
 
@@ -1784,16 +1929,19 @@ function searchUnits(section) {
 async function renderSettings(target) {
   const s = state();
   const mine = generation;
+  const aiRefresh = ui.aiRefresh;
+  ui.aiRefresh = false;
+  const adding = ui.registerOpen === true;
+  ui.registerOpen = false;
   const [autostart, daemon, ai, queueSettings, pluginVersion, automation] = await Promise.all([
     invoke("get_autostart").catch(() => false),
     invoke("read_daemon_config"),
-    api.get(`/api/ai${ui.aiRefresh ? "?refresh=1" : ""}`).catch(() => null),
+    api.get(`/api/ai${aiRefresh ? "?refresh=1" : ""}`).catch(() => null),
     api.get("/api/queue/settings").then((r) => r.settings).catch(() => null),
     // The app version that last changed the plugin: not every app update does
     invoke("plugin_version").catch(() => null),
     api.get("/api/automation").catch(() => null),
   ]);
-  ui.aiRefresh = false;
   if (mine !== generation) return;
 
   // A row of a section: its name, a one-line hint under it (the long one in its tooltip), its controls
@@ -1921,10 +2069,10 @@ async function renderSettings(target) {
       setHead(t("registered")),
       games,
       form),
-    connect: mcpCard(),
+    connect: mcpCard(mine),
     ai: aiCard(ai),
     auto: automationSection,
-    cloud: cloudCard(),
+    cloud: cloudCard(mine),
     queue: queueCard(queueSettings),
     daemon: h("div", { class: "card set-group" },
       setHead(t("daemonSettings"), h("span", { class: "pill" }, t("setReadOnly"))),
@@ -1952,10 +2100,11 @@ async function renderSettings(target) {
   const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   const lit = () => {
     const box = list.getBoundingClientRect();
+    const threshold = box.top + 6 * rem();
     const shown = sections.filter(([, node]) => !node.classList.contains("hidden"));
     // The last section whose top came within a few lines of the list's top
     let at = shown[0]?.[0] ?? null;
-    for (const [id, node] of shown) if (node.getBoundingClientRect().top <= box.top + 6 * rem()) at = id;
+    for (const [id, node] of shown) if (node.getBoundingClientRect().top <= threshold) at = id;
     // The section clicked stays lit, on its way and once there, until the reader scrolls on their
     // own: a short one near the end never reaches the top, the list stops scrolling first
     if (clicked && !document.getElementById(`set-${clicked}`)?.classList.contains("hidden")) at = clicked;
@@ -1965,6 +2114,18 @@ async function renderSettings(target) {
       else button.removeAttribute("aria-current");
     }
   };
+  let litRaf = 0;
+  const litSoon = () => {
+    if (litRaf) return;
+    litRaf = requestAnimationFrame(() => {
+      litRaf = 0;
+      if (mine === generation) lit();
+    });
+  };
+  onContentStop(() => {
+    if (litRaf) cancelAnimationFrame(litRaf);
+    litRaf = 0;
+  });
   const go = (id) => {
     const node = document.getElementById(`set-${id}`);
     if (!node) return;
@@ -1978,7 +2139,7 @@ async function renderSettings(target) {
     indexButtons.set(id, button);
     return button;
   }));
-  list.addEventListener("scroll", lit, { passive: true });
+  list.addEventListener("scroll", litSoon, { passive: true });
   // The reader's own scroll (wheel, the bar, keys) hands the index back to the position
   const own = () => {
     clicked = null;
@@ -1989,8 +2150,6 @@ async function renderSettings(target) {
   // add a game (the sidebar's + Add folder, a refused Studio): the form must not be filtered away.
   // That call is used once: the redraws after it keep the reader's place
   const before = target.querySelector(".set-list");
-  const adding = ui.registerOpen === true;
-  ui.registerOpen = false;
   if (!before || adding) ui.setSearch = "";
 
   // The search: rows whose words do not match hide, and so does a section left with none. A match
@@ -2033,8 +2192,11 @@ async function renderSettings(target) {
   });
   list.append(...sections.map(([, node]) => node), empty);
   // Rows that arrive later (the AIs found, the Open Cloud file) go through the search too
-  const late = new MutationObserver(filter);
+  const late = new MutationObserver(() => {
+    if (mine === generation && search.value.trim()) filter();
+  });
   for (const [, node] of sections) late.observe(node, { childList: true, subtree: true, characterData: true });
+  onContentStop(() => late.disconnect());
 
   // A redraw (a switch, the language, a game added) keeps the place in the page and the search
   const scrolled = adding ? 0 : before?.scrollTop ?? 0;
@@ -2223,6 +2385,7 @@ function renderOnboarding(entrance = false) {
       const result = await aiConnectDialog();
       if (!result) return;
       ui.mcpClients = result.clients;
+      ui.mcpClientsAt = Date.now();
       if (result.clients.some((c) => result.only.includes(c.id) && c.connected)) toast(t("mcpRestart"), "info");
     } }, t("obConnectAi"))
     : null;
@@ -2516,14 +2679,27 @@ function renderApproval() {
 }
 
 ui.app = await invoke("app_info").catch(() => ui.app);
-// Listening first: a download finishing between the two would otherwise never show
-await listen("update-ready", (event) => {
-  ui.update = event.payload.version;
-  renderAppUpdate();
+// Listening first: a download finishing between the two would otherwise never show;
+// ai_rule spawns node.exe so it loads in the background without delaying first paint or navigate
+const rulePromise = invoke("ai_rule").then((r) => (typeof r?.version === "string" && typeof r?.text === "string" ? r : null)).catch(() => null);
+await Promise.all([
+  listen("update-ready", (event) => {
+    ui.update = event.payload.version;
+    renderAppUpdate();
+  }),
+  invoke("update_status").then((s) => {
+    if (s?.ready) {
+      ui.update = s.ready;
+      renderAppUpdate();
+    }
+  }).catch(() => {}),
+]);
+await listen("navigate", (event) => {
+  const { placeId, view, id } = event.payload;
+  if (view === "register") return openRegister(state()?.refused.find((r) => r.placeId === id) ?? null);
+  if (placeId) ui.placeId = placeId;
+  show(view ?? (ui.view === "settings" ? "output" : ui.view));
 });
-ui.update = (await invoke("update_status").catch(() => ({}))).ready ?? ui.update;
-// The rule this install ships: its version against the one the user last gave their AI
-ui.rule = await invoke("ai_rule").then((r) => (typeof r?.version === "string" && typeof r?.text === "string" ? r : null)).catch(() => null);
 await start({
   onSettings: (settings) => {
     ui.settings = settings;
@@ -2545,6 +2721,9 @@ await start({
     ui.hub = payload;
     if (payload.online) {
       const s = payload.state;
+      // Drop cached logs for unregistered places so RAM stays bounded
+      const activeIds = new Set(s.places.map((p) => p.placeId));
+      for (const id of logs.keys()) if (!activeIds.has(id)) logs.delete(id);
       // Keep the chosen game while it exists; otherwise the first connected one, then any
       if (!placeOf(ui.placeId)) {
         ui.placeId = (s.sessions.find((x) => x.studioConnected) ?? s.places[0])?.placeId ?? null;
@@ -2558,9 +2737,8 @@ await start({
     maybeOnboard();
   },
 });
-await listen("navigate", (event) => {
-  const { placeId, view, id } = event.payload;
-  if (view === "register") return openRegister(state()?.refused.find((r) => r.placeId === id) ?? null);
-  if (placeId) ui.placeId = placeId;
-  show(view ?? (ui.view === "settings" ? "output" : ui.view));
+rulePromise.then((rule) => {
+  if (!rule) return;
+  ui.rule = rule;
+  renderRuleNotice();
 });

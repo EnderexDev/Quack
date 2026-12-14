@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -54,7 +55,7 @@ export function isAlive(pid: number): boolean {
 export function listeningPorts(pid: number): Promise<number[]> {
   return new Promise((resolve) => {
     if (process.platform === "win32") {
-      execFile("netstat", ["-ano", "-p", "TCP"], { windowsHide: true, timeout: 5000 }, (error, stdout) => {
+      execFile("netstat", ["-ano", "-p", "TCP"], { windowsHide: true, timeout: 5000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
         if (error) return resolve([]);
         const ports = new Set<number>();
         for (const line of stdout.split(/\r?\n/)) {
@@ -92,8 +93,16 @@ export function readHubLock(folder: string): HubLock | undefined {
 
 export function writeHubLock(folder: string, lock: HubLock): void {
   try {
-    fs.mkdirSync(path.dirname(lockFile(folder)), { recursive: true });
-    fs.writeFileSync(lockFile(folder), `${JSON.stringify(lock, null, 2)}\n`, "utf8");
+    const file = lockFile(folder);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(temp, `${JSON.stringify(lock, null, 2)}\n`, "utf8");
+      fs.renameSync(temp, file);
+    } catch {
+      fs.rmSync(temp, { force: true });
+      fs.writeFileSync(file, `${JSON.stringify(lock, null, 2)}\n`, "utf8");
+    }
   } catch {
     // the lock is advisory: a folder we cannot mark still syncs
   }

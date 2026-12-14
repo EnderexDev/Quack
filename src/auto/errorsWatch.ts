@@ -147,6 +147,7 @@ export class ErrorsWatch {
   /** The last failure of a place's example search that was logged: the same one is not logged again */
   private readonly searchFailure = new Map<string, string>();
   private timer?: NodeJS.Timeout;
+  private stopped = false;
   private data: { places: Record<string, PlaceWatch> };
 
   constructor(private readonly options: ErrorsWatchOptions) {
@@ -181,6 +182,7 @@ export class ErrorsWatch {
   }
 
   stop(): void {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
   }
 
@@ -266,10 +268,26 @@ export class ErrorsWatch {
           // out of the 100 most frequent at the baseline, back in now: an old error, not a new one
           const isNew = (e: ProductionError) => !(e.firstSeen && Date.parse(e.firstSeen) < w.baselineAt! - DAY);
           await this.versionsOf(placeId, w.universeId, unknown.filter(isNew), startTime);
+          // Load sourcemap once for the whole batch of new errors instead of per error
+          let treeLoaded = false;
+          let cachedTree: GameTree | undefined;
+          const getTree = () => {
+            if (!treeLoaded) {
+              treeLoaded = true;
+              if (place) {
+                try {
+                  cachedTree = loadTree(place.folder, path.join(place.folder, "sync"), path.join(place.folder, "sourcemap.json"));
+                } catch {
+                  // the instance path is all there is
+                }
+              }
+            }
+            return cachedTree;
+          };
           for (const e of unknown) {
             w.seen.push(e.hash);
             if (!isNew(e)) continue;
-            const at = place ? this.fileOf(place.folder, e) : undefined;
+            const at = place ? this.fileOf(place.folder, e, getTree) : undefined;
             w.fresh.push({ ...e, ...(at ? { at } : {}), foundAt: now, exampleSearch: firstSearchState(e, now) });
             this.options.log(`${place?.name ?? placeId}: new production error ${e.hash}${typeof e.firstSeenPlaceVersion === "number" ? ` (since v${e.firstSeenPlaceVersion})` : ""}${at ? ` at ${at}` : ""}: ${(e.message ?? "").slice(0, 120)}`);
           }
@@ -296,7 +314,7 @@ export class ErrorsWatch {
       // The alert first: saved, and visible in view() and /api/state, before any example search
       this.save();
     }
-    if (searchAfter && !this.searches.has(placeId)) {
+    if (searchAfter && !this.stopped && !this.searches.has(placeId)) {
       const run = this.searchExamples(placeId).finally(() => this.searches.delete(placeId));
       this.searches.set(placeId, run);
     }
@@ -338,11 +356,22 @@ export class ErrorsWatch {
     const name = this.options.places()[placeId]?.name ?? placeId;
     const every = this.options.everyMs ?? 3600_000;
     // An error saved by an older hub has no search state yet: its side and text decide it now
-    for (const e of w.fresh) e.exampleSearch ??= firstSearchState(e, e.foundAt ?? env.now());
+    let mutated = false;
+    for (const e of w.fresh) {
+      if (!e.exampleSearch) {
+        e.exampleSearch = firstSearchState(e, e.foundAt ?? env.now());
+        mutated = true;
+      }
+    }
     // Read ids of errors no longer in `fresh` (dismissed, or by an older hub): dropped
     if (w.exampleReads) {
       const kept = new Set(w.fresh.filter((e) => !e.exampleSearch?.done).map((e) => e.hash));
-      for (const hash of Object.keys(w.exampleReads)) if (!kept.has(hash)) delete w.exampleReads[hash];
+      for (const hash of Object.keys(w.exampleReads)) {
+        if (!kept.has(hash)) {
+          delete w.exampleReads[hash];
+          mutated = true;
+        }
+      }
     }
     const now = env.now();
     const pending = w.fresh
@@ -359,6 +388,7 @@ export class ErrorsWatch {
       return run.run(ctx, args) as Promise<any>;
     };
     for (const e of pending) {
+      if (this.stopped) return;
       const text = searchTextOf(e.message)!;
       const version = typeof e.firstSeenPlaceVersion === "number" && /^\d+$/.test(placeId) ? e.firstSeenPlaceVersion : undefined;
       const query: Record<string, unknown> = {
@@ -396,10 +426,11 @@ export class ErrorsWatch {
         (w.exampleReads ??= {})[e.hash] = reads.slice(-EXAMPLE_READS_MAX);
       }
       if (w.exampleReads && !Object.keys(w.exampleReads).length) delete w.exampleReads;
+      mutated = false;
       this.save();
       if (result.stopped) return;
     }
-    this.save();
+    if (mutated) this.save();
   }
 
   private async universeOf(placeId: string): Promise<string> {
@@ -411,15 +442,19 @@ export class ErrorsWatch {
   }
 
   /** The file and line an error points at, in the place's folder */
-  private fileOf(folder: string, e: ProductionError): string | undefined {
+  private fileOf(folder: string, e: ProductionError, getTree?: () => GameTree | undefined): string | undefined {
     const error = { message: e.message, stacktrace: e.stacktrace };
     // no path in the message or the stack: no tree to load
     if (!productionErrorAt(undefined, undefined, error)) return undefined;
     let tree: GameTree | undefined;
-    try {
-      tree = loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json"));
-    } catch {
-      // the instance path is all there is
+    if (getTree) {
+      tree = getTree();
+    } else {
+      try {
+        tree = loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json"));
+      } catch {
+        // the instance path is all there is
+      }
     }
     return productionErrorAt(tree, folder, error);
   }

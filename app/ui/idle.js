@@ -17,7 +17,14 @@ export function setWindowState(next) {
   if (typeof next.focused === "boolean") focused = next.focused;
   if (typeof next.shown === "boolean") shown = next.shown;
   if (wasIdle !== !focused) for (const fn of idleListeners) fn(!focused);
-  if (!wasShown && shown) for (const poller of [...pollers]) poller.run();
+  if (!wasShown && shown) {
+    for (const poller of [...pollers]) {
+      poller.arm();
+      poller.run();
+    }
+  } else if (wasShown && !shown) {
+    for (const poller of pollers) poller.disarm();
+  }
 }
 
 /** No focus: animations pause */
@@ -31,18 +38,28 @@ export function onIdleChange(fn) {
   return () => idleListeners.delete(fn);
 }
 
-/** setInterval that skips its turns while the window sleeps and runs once when it wakes */
+/** setInterval that stops its timer completely while the window sleeps and runs once when it wakes */
 export function every(ms, fn) {
   const poller = {
+    timer: null,
     run: () => {
       if (shown) fn();
     },
+    arm: () => {
+      if (poller.timer === null && shown) poller.timer = setInterval(poller.run, ms);
+    },
+    disarm: () => {
+      if (poller.timer !== null) {
+        clearInterval(poller.timer);
+        poller.timer = null;
+      }
+    },
     stop: () => {
-      clearInterval(poller.timer);
+      poller.disarm();
       pollers.delete(poller);
     },
   };
-  poller.timer = setInterval(poller.run, ms);
   pollers.add(poller);
+  poller.arm();
   return poller;
 }

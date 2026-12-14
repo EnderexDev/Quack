@@ -105,6 +105,7 @@ export class HubQueues {
   }
 
   tick(): void {
+    if (this.queues.size === 0) return;
     const places = this.options.places();
     for (const [placeId, queue] of this.queues) {
       // Unregistered, or moved to another folder: that queue is no longer the place's

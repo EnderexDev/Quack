@@ -44,7 +44,9 @@ export class TreeManager {
   }
 
   private nodes: Map<string, TreeNode> = new Map();
-  private pathIndex: Map<string, Set<TreeNode>> = new Map(); // pathKey → TreeNodes (same name siblings supported)
+  // Single TreeNode in the common unique-path case; promoted to Set only on same-name siblings
+  // (avoids allocating ~261k Set objects per full snapshot)
+  private pathIndex: Map<string, TreeNode | Set<TreeNode>> = new Map();
   private root: TreeNode | null = null;
   // Quack: nodes whose parent has not arrived yet, by the parent's GUID
   private orphansByParentGuid: Map<string, Map<string, TreeNode>> = new Map();
@@ -88,18 +90,29 @@ export class TreeManager {
 
   private addToPathIndex(node: TreeNode): void {
     const key = this.pathKey(node.path);
-    const bucket = this.pathIndex.get(key) ?? new Set<TreeNode>();
-    bucket.add(node);
-    this.pathIndex.set(key, bucket);
+    const existing = this.pathIndex.get(key);
+    if (!existing) {
+      this.pathIndex.set(key, node);
+    } else if (existing instanceof Set) {
+      existing.add(node);
+    } else if (existing !== node) {
+      this.pathIndex.set(key, new Set([existing, node]));
+    }
   }
 
   private removeFromPathIndex(node: TreeNode): void {
     const key = this.pathKey(node.path);
-    const bucket = this.pathIndex.get(key);
-    if (!bucket) return;
-
-    bucket.delete(node);
-    if (bucket.size === 0) {
+    const existing = this.pathIndex.get(key);
+    if (!existing) return;
+    if (existing instanceof Set) {
+      existing.delete(node);
+      if (existing.size === 0) {
+        this.pathIndex.delete(key);
+      } else if (existing.size === 1) {
+        const only = existing.values().next().value;
+        if (only) this.pathIndex.set(key, only);
+      }
+    } else if (existing === node) {
       this.pathIndex.delete(key);
     }
   }
@@ -162,20 +175,29 @@ export class TreeManager {
       const nextSource =
         instance.source !== undefined ? instance.source : existing.source;
 
-      if (pathChanged) {
+      const structural = pathChanged || nameChanged || parentChanged;
+      if (structural) {
         this.unregisterSubtree(existing);
       }
 
       existing.className = instance.className;
-      existing.name = instance.name;
-      existing.path = instance.path;
-      existing.parentGuid = nextParentGuid;
       existing.source = nextSource;
 
-      if (pathChanged || nameChanged || parentChanged) {
-        this.reparentNode(existing, instance.path, nextParentGuid);
-        this.recalculateChildPaths(existing);
+      if (structural) {
+        // Reparent before overwriting name/path: if reparent refuses a parent loop, the node's
+        // existing path stays consistent with its actual parent in the tree
+        const reparented = this.reparentNode(existing, instance.path, nextParentGuid);
+        if (reparented) {
+          existing.name = instance.name;
+          existing.path = instance.path;
+          existing.parentGuid = nextParentGuid;
+          this.recalculateChildPaths(existing);
+        }
         this.registerSubtree(existing);
+      } else {
+        existing.name = instance.name;
+        existing.path = instance.path;
+        existing.parentGuid = nextParentGuid;
       }
 
       // Quack: a script gets its line from the file writer, with the path on disk
@@ -277,8 +299,6 @@ export class TreeManager {
         node.parentGuid = this.root.guid;
         if (config.debugMode) log.debug(`Assigned root parent for: ${instance.path.join("/")}`);
       } else {
-        // Find parent by matching path
-        const parentPath = instance.path.slice(0, -1);
         const explicitParentGuid = instance.parentGuid ?? null;
         let parent: TreeNode | undefined;
 
@@ -287,10 +307,10 @@ export class TreeManager {
         }
 
         if (!parent) {
-          parent = this.findNodeByPath(parentPath);
+          parent = this.findNodeByPath(instance.path.slice(0, -1));
         }
 
-        if (parent && this.wouldCycle(node, parent)) {
+        if (parent && (parent === node || (node.children.size > 0 && this.wouldCycle(node, parent)))) {
           // Quack: left detached, as a node whose parent is missing
           log.warn(`Tree: the snapshot puts ${this.describe(node)} inside itself; left out`);
         } else if (parent) {
@@ -396,6 +416,13 @@ export class TreeManager {
       this.removeFromPathIndex(current);
       this.nodes.delete(current.guid);
       this.orphansByParentGuid.delete(current.guid);
+      if (current.parentGuid) {
+        const waiting = this.orphansByParentGuid.get(current.parentGuid);
+        if (waiting) {
+          waiting.delete(current.guid);
+          if (waiting.size === 0) this.orphansByParentGuid.delete(current.parentGuid);
+        }
+      }
 
       // Break references to help GC and prevent accidental reuse
       current.children.clear();
@@ -433,8 +460,9 @@ export class TreeManager {
 
   /** Every node at this DataModel path (same-name siblings share one), from the path index */
   public nodesAtPath(path: string[]): TreeNode[] {
-    const bucket = this.pathIndex.get(this.pathKey(path));
-    return bucket ? [...bucket] : [];
+    const entry = this.pathIndex.get(this.pathKey(path));
+    if (!entry) return [];
+    return entry instanceof Set ? [...entry] : [entry];
   }
 
   /**
@@ -457,13 +485,21 @@ export class TreeManager {
    * Find a node by its path
    */
   private findNodeByPath(path: string[]): TreeNode | undefined {
-    const bucket = this.pathIndex.get(this.pathKey(path));
-    if (!bucket || bucket.size === 0) {
+    const entry = this.pathIndex.get(this.pathKey(path));
+    if (!entry) {
       return undefined;
     }
 
-    if (bucket.size === 1) {
-      return bucket.values().next().value;
+    if (!(entry instanceof Set)) {
+      return entry;
+    }
+
+    if (entry.size === 0) {
+      return undefined;
+    }
+
+    if (entry.size === 1) {
+      return entry.values().next().value;
     }
 
     // Ambiguous path (same-name siblings); caller should use parent GUIDs instead
@@ -474,13 +510,13 @@ export class TreeManager {
   }
 
   /**
-   * Re-parent a node based on its path
+   * Re-parent a node based on its path. Returns false when refused due to a parent cycle.
    */
   private reparentNode(
     node: TreeNode,
     path: string[],
     parentGuid?: string | null,
-  ): void {
+  ): boolean {
     // Find new parent (prefer explicit parent GUID when present)
     let parent: TreeNode | undefined;
 
@@ -514,7 +550,16 @@ export class TreeManager {
     // subtree goes round forever. The node stays where it was and Studio sends its whole place
     if (parent && this.wouldCycle(node, parent)) {
       this.refuseCycle(node, parent, path);
-      return;
+      return false;
+    }
+
+    // Remove from old orphan bucket if it was waiting for a previous parent
+    if (node.parentGuid && node.parentGuid !== parentGuid) {
+      const oldWaiting = this.orphansByParentGuid.get(node.parentGuid);
+      if (oldWaiting) {
+        oldWaiting.delete(node.guid);
+        if (oldWaiting.size === 0) this.orphansByParentGuid.delete(node.parentGuid);
+      }
     }
 
     // Remove from old parent
@@ -540,6 +585,7 @@ export class TreeManager {
       }
       log.debug(`Parent not found for re-parenting: ${path.join("/")}`);
     }
+    return true;
   }
 
   /** Quack: a node just arrived; take in the children that came before it */

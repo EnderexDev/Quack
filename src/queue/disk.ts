@@ -109,27 +109,54 @@ export interface Sourcemap {
   ok: boolean;
 }
 
+const sourcemapCache = new Map<string, { stamp: string; value: Sourcemap }>();
+
 export function loadSourcemap(folder: string): Sourcemap {
+  const filePath = path.join(folder, "sourcemap.json");
+  let stamp: string;
+  try {
+    const stat = fs.statSync(filePath);
+    stamp = `${stat.size}:${stat.mtimeMs}`;
+  } catch {
+    sourcemapCache.delete(filePath);
+    return { byFile: new Map(), byInstance: new Map(), ok: false };
+  }
+  const cached = sourcemapCache.get(filePath);
+  if (cached && cached.stamp === stamp) return cached.value;
+
   const byFile = new Map<string, string[]>();
   const byInstance = new Map<string, string>();
   let map: any;
   try {
-    map = JSON.parse(fs.readFileSync(path.join(folder, "sourcemap.json"), "utf8"));
+    map = JSON.parse(fs.readFileSync(filePath, "utf8"));
   } catch {
     return { byFile, byInstance, ok: false };
   }
-  (function walk(node: any, names: string[]) {
-    for (const child of node?.children ?? []) {
-      const p = [...names, String(child.name)];
-      for (const file of child.filePaths ?? []) {
-        const rel = String(file).replace(/\\/g, "/");
-        byFile.set(rel, p);
-        byInstance.set(p.join("."), rel);
+  const stack: string[] = [];
+  (function walk(node: any) {
+    const children = node?.children;
+    if (!children) return;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      stack.push(String(child.name));
+      const files = child.filePaths;
+      if (files && files.length) {
+        const p = stack.slice();
+        const instanceKey = p.join(".");
+        for (let j = 0; j < files.length; j++) {
+          const rel = String(files[j]).replace(/\\/g, "/");
+          byFile.set(rel, p);
+          byInstance.set(instanceKey, rel);
+        }
       }
-      walk(child, p);
+      walk(child);
+      stack.pop();
     }
-  })(map, []);
-  return { byFile, byInstance, ok: true };
+  })(map);
+  const value: Sourcemap = { byFile, byInstance, ok: true };
+  if (sourcemapCache.size >= 16) sourcemapCache.clear();
+  sourcemapCache.set(filePath, { stamp, value });
+  return value;
 }
 
 /**

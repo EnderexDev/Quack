@@ -1,11 +1,12 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { gitCommonDir, projectRoot } from "../analyze/command.js";
+import { gitCommonDir, projectRoot } from "../analyze/locator.js";
 import type { Finding } from "../analyze/analyze.js";
 import { fileKey } from "../analyze/tree.js";
 import type { RegisteredPlace } from "../hub/registry.js";
 import type { AnalysisService } from "./service.js";
-import { hooksRepository, setPrecommitHook, type HookStatus, type PrecommitEntry } from "./precommit.js";
+import { hooksRepository, setPrecommitHook, type HookStatus, type PrecommitEntry } from "./precommitHook.js";
 import { autoEnabled, readAutoSettings, writeAutoSettings, type AutoFeature, type AutoPatch, type AutoSettings } from "./settings.js";
 
 /**
@@ -82,7 +83,8 @@ export function panelCounts(rel: string, folder?: string): boolean {
 
 interface Watched {
   folder: string;
-  watcher?: fs.FSWatcher;
+  rootWatcher?: fs.FSWatcher;
+  syncWatcher?: fs.FSWatcher;
   timer?: NodeJS.Timeout;
   running: boolean;
   dirty: boolean;
@@ -137,19 +139,34 @@ export class HubAutomation {
   /** The registered place a project folder belongs to: its own folder, or the one checkout of the same repository (a worktree) */
   placeOf(root: string): string | undefined {
     const places = Object.entries(this.options.places());
-    const own = places.find(([, p]) => fileKey(path.resolve(p.folder)) === fileKey(root));
+    const rootKey = fileKey(root);
+    const own = places.find(([, p]) => fileKey(path.resolve(p.folder)) === rootKey);
     if (own) return own[0];
-    // a worktree: git answers (synchronously, on the hub's thread) once a minute per folder
-    const kept = this.worktreePlaces.get(fileKey(root));
-    if (kept && Date.now() - kept.at < 60_000) return kept.placeId;
-    const mine = gitCommonDir(root);
-    const same = mine ? places.filter(([, p]) => fs.existsSync(p.folder) && gitCommonDir(p.folder) === mine) : [];
+    const now = Date.now();
+    // a worktree: git answers once a minute per folder
+    const kept = this.worktreePlaces.get(rootKey);
+    if (kept && now - kept.at < 60_000) return kept.placeId;
+    if (this.worktreePlaces.size > 128) {
+      for (const [k, v] of this.worktreePlaces) if (now - v.at >= 60_000) this.worktreePlaces.delete(k);
+    }
+    const commonOf = (dir: string): string | undefined => {
+      const key = fileKey(path.resolve(dir));
+      const c = this.gitCommonCache.get(key);
+      if (c && now - c.at < 60_000) return c.dir;
+      const resolved = fs.existsSync(dir) ? gitCommonDir(dir) : undefined;
+      if (this.gitCommonCache.size > 128) this.gitCommonCache.clear();
+      this.gitCommonCache.set(key, { dir: resolved, at: now });
+      return resolved;
+    };
+    const mine = commonOf(root);
+    const same = mine ? places.filter(([, p]) => commonOf(p.folder) === mine) : [];
     const placeId = same.length === 1 ? same[0][0] : undefined;
-    this.worktreePlaces.set(fileKey(root), { placeId, at: Date.now() });
+    this.worktreePlaces.set(rootKey, { placeId, at: now });
     return placeId;
   }
 
   private readonly worktreePlaces = new Map<string, { placeId: string | undefined; at: number }>();
+  private readonly gitCommonCache = new Map<string, { dir: string | undefined; at: number }>();
 
   /** The review an AI client's hook (or the pre-commit check) asks for, on files of one project */
   async review(files: string[], feature: "review" | "precommit", texts?: Record<string, string>, absent?: string[]): Promise<ReviewAnswer> {
@@ -315,7 +332,14 @@ export class HubAutomation {
     if (!file) return;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, `${JSON.stringify({ folders: Object.fromEntries(this.hookFolders), stale: [...this.staleHooks] }, null, 2)}\n`);
+      const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      try {
+        fs.writeFileSync(temp, `${JSON.stringify({ folders: Object.fromEntries(this.hookFolders), stale: [...this.staleHooks] }, null, 2)}\n`);
+        fs.renameSync(temp, file);
+      } catch (err) {
+        fs.rmSync(temp, { force: true });
+        throw err;
+      }
     } catch (error) {
       this.options.log(`Could not save ${file} (${(error as Error).message})`);
     }
@@ -352,26 +376,60 @@ export class HubAutomation {
       if (!fs.existsSync(path.join(folder, "sync"))) continue;
       const w: Watched = { folder, running: false, dirty: false, stamps: new Map(), state: { state: "waiting", findings: [] } };
       this.watched.set(id, w);
+      const onChange = (rel: string) => {
+        if (!panelCounts(rel, folder)) return;
+        const now = stampOf(path.join(folder, rel));
+        if (now === "gone") {
+          const prev = w.stamps.get(rel);
+          if (prev === undefined) {
+            // Might be a file removed before we ever saw an event for it
+            this.schedule(id, w);
+            return;
+          }
+          w.stamps.delete(rel);
+          this.schedule(id, w);
+          return;
+        }
+        if (w.stamps.get(rel) === now) return;
+        if (w.stamps.size > 10_000) w.stamps.clear();
+        w.stamps.set(rel, now);
+        this.schedule(id, w);
+      };
+      const attachSync = () => {
+        w.syncWatcher?.close();
+        w.syncWatcher = undefined;
+        const syncDir = path.join(folder, "sync");
+        if (!fs.existsSync(syncDir)) return;
+        try {
+          w.syncWatcher = fs.watch(syncDir, { recursive: true }, (_event, name) => {
+            if (!name) return this.schedule(id, w);
+            onChange(path.join("sync", name.toString()));
+          });
+          w.syncWatcher.on("error", (error) => this.options.log(`${place.name ?? id}: the panel's sync watcher stopped (${error.message})`));
+        } catch (error) {
+          this.options.log(`${place.name ?? id}: the panel cannot watch ${syncDir} (${(error as Error).message})`);
+        }
+      };
       try {
-        w.watcher = fs.watch(folder, { recursive: true }, (_event, name) => {
+        // Watch project root non-recursively so .git/, .quack/daemon.log and node_modules/ never overflow ReadDirectoryChangesW
+        w.rootWatcher = fs.watch(folder, { recursive: false }, (_event, name) => {
           if (!name) return this.schedule(id, w);
           const rel = name.toString();
-          if (!panelCounts(rel, folder)) return;
-          const now = stampOf(path.join(folder, rel));
-          if (w.stamps.get(rel) === now) return;
-          w.stamps.set(rel, now);
-          this.schedule(id, w);
+          if (rel === "sync") attachSync();
+          onChange(rel);
         });
-        w.watcher.on("error", (error) => this.options.log(`${place.name ?? id}: the panel's watcher stopped (${error.message})`));
+        w.rootWatcher.on("error", (error) => this.options.log(`${place.name ?? id}: the panel's watcher stopped (${error.message})`));
       } catch (error) {
         this.options.log(`${place.name ?? id}: the panel cannot watch ${folder} (${(error as Error).message})`);
       }
+      attachSync();
       this.schedule(id, w, 0);
     }
   }
 
   private unwatch(w: Watched): void {
-    w.watcher?.close();
+    w.rootWatcher?.close();
+    w.syncWatcher?.close();
     if (w.timer) clearTimeout(w.timer);
     w.state = { state: "off", findings: [] };
   }

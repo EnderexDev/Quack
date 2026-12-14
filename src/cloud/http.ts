@@ -100,12 +100,17 @@ export async function cloudRequest(
     // An error with no status: `network` lets a read-only caller tell it from a refusal (one retry)
     throw new RobloxHttpError(`${request.what}: Roblox did not answer (${scrub(timeout ? "no answer in time" : ((e.cause as Error)?.message ?? e.message))})`, { network: timeout ? "timeout" : "failed" });
   }
-  // A body that fails to arrive (a timeout after the headers) is an error, never an empty answer
+  // A body that fails to arrive (a timeout or reset after the headers) is a network failure, never an empty answer
   let raw: string;
   try {
     raw = await response.text();
   } catch (error) {
-    throw new RobloxError(`${request.what}: Roblox's answer did not arrive whole (${scrub((error as Error).message)})`);
+    const e = error as Error;
+    const timeout = e.name === "TimeoutError";
+    throw new RobloxHttpError(
+      `${request.what}: Roblox's answer did not arrive whole (${scrub(e.message)})`,
+      { network: timeout ? "timeout" : "failed" },
+    );
   }
   const text = scrub(raw);
   // Every refusal carries its status and the limit headers: read before the message is built

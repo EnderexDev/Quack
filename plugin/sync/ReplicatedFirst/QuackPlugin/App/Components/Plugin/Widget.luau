@@ -52,7 +52,15 @@ return function(scope: Scope, props: WidgetProps): DockWidgetPluginGui
 		)
 	)
 
-	if isState(props.Enabled) then props.Enabled:set(widget.Enabled) end
+	if isState(props.Enabled) then
+		props.Enabled:set(widget.Enabled)
+		table.insert(
+			scope,
+			widget:GetPropertyChangedSignal("Enabled"):Connect(function()
+				if peek(props.Enabled) ~= widget.Enabled then props.Enabled:set(widget.Enabled) end
+			end)
+		)
+	end
 
 	if props.Closed then widget:BindToClose(props.Closed) end
 

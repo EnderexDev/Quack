@@ -1,9 +1,12 @@
 // The tray panel: one line per game, open the window, pause everything, quit.
 import { api, h, invoke, listen, nameOf, start, toast } from "./common.js";
-import { applyStatic, t, tn } from "./i18n.js";
+import { applyStatic, getLanguage, t, tn } from "./i18n.js";
+import { isAsleep } from "./idle.js";
 
 let settings = { hubPort: 3826 };
 let last = { online: false };
+let renderedKey = "";
+let dirty = true;
 
 const list = document.getElementById("list");
 const pause = document.getElementById("pause");
@@ -18,7 +21,29 @@ function line(dotClass, name, right, onclick) {
 const message = (dot, heading, text) => h("div", { class: "traymsg" },
   heading ? h("strong", {}, dot ? h("span", { class: `dot ${dot}` }) : null, heading) : null, text);
 
-function render() {
+/** Only the slice of state the tray actually draws */
+function viewKey() {
+  const s = last.state;
+  const connected = s ? new Set(s.sessions.filter((x) => x.studioConnected).map((x) => x.placeId)) : null;
+  return JSON.stringify([
+    settings.hubPort,
+    getLanguage(),
+    last.online,
+    s?.paused ?? false,
+    s?.refused.map((r) => [r.placeId, r.placeName]),
+    s?.places.map((p) => [p.placeId, p.name, p.conflicts, connected.has(p.placeId)]),
+  ]);
+}
+
+function render(force = false) {
+  const key = viewKey();
+  if (!force && key === renderedKey) return;
+  if (!force && isAsleep()) {
+    dirty = true;
+    return;
+  }
+  renderedKey = key;
+  dirty = false;
   applyStatic();
   document.getElementById("port").textContent = t("hubPort", { port: settings.hubPort });
   list.replaceChildren();
@@ -60,9 +85,11 @@ function fit() {
 document.getElementById("open").addEventListener("click", () => show(null, null, null));
 document.getElementById("quit").addEventListener("click", () => invoke("quit"));
 pause.addEventListener("click", async () => {
+  pause.disabled = true;
   try {
     await api.post("/api/pause", { paused: !last.state?.paused });
   } catch (error) {
+    pause.disabled = !last.online;
     toast(t("error", { e: error }), true);
   }
 });
@@ -77,14 +104,13 @@ await start({
     render();
   },
   onState: (payload) => {
-    // Only redraw when something changed: the panel is open while the user aims at it
-    const before = JSON.stringify(last);
     last = payload;
-    if (JSON.stringify(last) !== before) render();
+    render();
   },
 });
 await listen("tray-shown", () => {
   // The last click's focus ring would otherwise greet the next opening
   document.activeElement?.blur();
-  fit();
+  if (dirty) render(true);
+  else fit();
 });

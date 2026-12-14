@@ -12,10 +12,28 @@ export type SnapshotInstance = Omit<InstanceData, "path"> & { path?: string[] };
  */
 export function fillSnapshotPaths(instances: SnapshotInstance[]): { filled: InstanceData[]; dropped: number } {
   const byGuid = new Map<string, SnapshotInstance>();
-  for (const instance of instances) byGuid.set(instance.guid, instance);
+  for (let i = 0; i < instances.length; i++) byGuid.set(instances[i].guid, instances[i]);
   const paths = new Map<string, string[] | null>();
 
   const pathOf = (start: SnapshotInstance): string[] | null => {
+    if (start.path !== undefined) return start.path;
+    const cached = paths.get(start.guid);
+    if (cached !== undefined) return cached;
+
+    // Fast path: root service or parent already resolved (hits >99% of a depth-first snapshot, zero Set/array allocs)
+    const pGuid = start.parentGuid;
+    if (!pGuid || pGuid === "root") {
+      const p = [start.name];
+      paths.set(start.guid, p);
+      return p;
+    }
+    const parentCached = paths.get(pGuid);
+    if (parentCached !== undefined) {
+      const p = parentCached === null ? null : [...parentCached, start.name];
+      paths.set(start.guid, p);
+      return p;
+    }
+
     // Walk up to the first ancestor whose path is known, then come back down: no recursion, so a
     // deep tree cannot overflow the stack, and a parent loop ends as "cannot be placed"
     const chain: SnapshotInstance[] = [];
@@ -48,7 +66,8 @@ export function fillSnapshotPaths(instances: SnapshotInstance[]): { filled: Inst
 
   const filled: InstanceData[] = [];
   let dropped = 0;
-  for (const instance of instances) {
+  for (let i = 0; i < instances.length; i++) {
+    const instance = instances[i];
     const path = pathOf(instance);
     if (path === null) {
       dropped++;

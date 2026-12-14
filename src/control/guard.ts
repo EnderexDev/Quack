@@ -35,6 +35,12 @@ const slashes = (s: string) => s.replace(/\\/g, "/");
 /** The drives that hold Quack's files: this user's Roaming and home (C: on a usual install) */
 const PROTECTED_DRIVES = new Set([ROAMING, HOME].map((p) => /^([A-Za-z]):/.exec(p)?.[1]?.toLowerCase()).filter((d): d is string => !!d));
 
+const FILE_HITS: ReadonlyArray<readonly [string, RegExp, string, string]> = [
+  ["open-cloud", /^\.(?:key|env)(?![a-z0-9])/, KEY_REASON, "quack-vault-file"],
+  ["approval-token", /^\.(?:dpapi|tmp)(?![a-z0-9])/, TOKEN_REASON, "quack-approval-token"],
+];
+const APPROVAL_DIR_RE = /dev\.enderex\.quack(?:\.dev)?\/+$/;
+
 /**
  * A protected file named in one word (a path, an argument): by its name, or by a wildcard
  * after its stem (open-cloud.*, approval-token?dpapi). Every occurrence of a stem counts
@@ -43,14 +49,11 @@ const PROTECTED_DRIVES = new Set([ROAMING, HOME].map((p) => /^([A-Za-z]):/.exec(
 function fileHit(word: string): GuardBlock | undefined {
   const lower = word.toLowerCase();
   const lastGlob = Math.max(lower.lastIndexOf("*"), lower.lastIndexOf("?"), lower.lastIndexOf("["));
-  for (const [stem, exts, reason, id] of [
-    ["open-cloud", /^\.(?:key|env)(?![a-z0-9])/, KEY_REASON, "quack-vault-file"],
-    ["approval-token", /^\.(?:dpapi|tmp)(?![a-z0-9])/, TOKEN_REASON, "quack-approval-token"],
-  ] as const) {
+  for (const [stem, exts, reason, id] of FILE_HITS) {
     for (let at = lower.indexOf(stem); at >= 0; at = lower.indexOf(stem, at + 1)) {
       const end = at + stem.length;
       if (exts.test(lower.slice(end, end + 7)) || lastGlob >= end) return { id, reason };
-      if (stem === "approval-token" && /dev\.enderex\.quack(?:\.dev)?\/+$/.test(lower.slice(Math.max(0, at - 30), at))) return { id, reason };
+      if (stem === "approval-token" && APPROVAL_DIR_RE.test(lower.slice(Math.max(0, at - 30), at))) return { id, reason };
     }
   }
   return undefined;
@@ -373,9 +376,9 @@ export function checkTool(toolName: string, input: Record<string, unknown> | und
     const hit = fileHit(where.replace(/\\/g, "/"));
     if (hit) return hit;
   }
-  // Grep reads every file below where it starts (its path, or the session's folder): never from
+  // Grep and Glob walk below where they start (their path, or the session's folder): never from
   // Quack's data folders or above them, however the path is spelled (Roaming/., a/../Roaming)
-  if (kind === "Grep") {
+  if (kind === "Grep" || kind === "Glob") {
     if (searchRoot(resolveWord(slashes(text(input.path)) || ".", cwd || process.cwd()))) return { id: "quack-data-search", reason: SEARCH_REASON };
   }
   return undefined;

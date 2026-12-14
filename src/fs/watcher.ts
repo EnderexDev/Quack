@@ -60,7 +60,14 @@ export class FileWatcher {
   // What Studio is believed to hold per script: the last content sent or written from Studio
   private lastKnownSource: Map<string, string> = new Map();
   private emptyRecheck: Set<string> = new Set();
+  private emptyRecheckTimers: Set<NodeJS.Timeout> = new Set();
   private static readonly EMPTY_RECHECK_MS = 30;
+  private watchedRoot = "";
+
+  /** True when already actively watching the exact same resolved directory */
+  public isWatching(directory: string): boolean {
+    return (this.watcher !== null || this.nativeWatcher !== null) && this.watchedRoot === path.resolve(directory);
+  }
 
   /**
    * Start watching a directory
@@ -71,6 +78,7 @@ export class FileWatcher {
       this.stop();
     }
     this.exiting = false;
+    this.watchedRoot = path.resolve(directory);
 
     log.info(`Starting file watcher on: ${directory}`);
 
@@ -246,6 +254,8 @@ export class FileWatcher {
   }
 
   private classifyNative(fullPath: string): void {
+    // Ignore Quack's atomic write temp files before hitting statSync or polluting knownFiles
+    if (path.basename(fullPath).includes(".quack-tmp-")) return;
     let stat: fs.Stats | null = null;
     try {
       stat = fs.statSync(fullPath);
@@ -445,10 +455,11 @@ export class FileWatcher {
     }
 
     this.emptyRecheck.add(normalizedPath);
-    setTimeout(
-      () => this.processFileEvent(event, filePath),
-      FileWatcher.EMPTY_RECHECK_MS,
-    );
+    const timer = setTimeout(() => {
+      this.emptyRecheckTimers.delete(timer);
+      this.processFileEvent(event, filePath);
+    }, FileWatcher.EMPTY_RECHECK_MS);
+    this.emptyRecheckTimers.add(timer);
     return true;
   }
 
@@ -621,7 +632,17 @@ export class FileWatcher {
    */
   public suppressNextChange(filePath: string, expectedSource?: string): void {
     const normalizedPath = path.resolve(filePath);
-    const until = Date.now() + 1000; // 1s window to absorb duplicate events
+    const now = Date.now();
+    // Prune stale unconsumed suppressions so full script texts don't accumulate forever
+    if (this.suppressedUntil.size > 512) {
+      for (const [p, exp] of this.suppressedUntil) {
+        if (exp <= now) {
+          this.suppressedUntil.delete(p);
+          this.expectedContents.delete(p);
+        }
+      }
+    }
+    const until = now + 1000; // 1s window to absorb duplicate events
     this.suppressedUntil.set(normalizedPath, until);
 
     if (expectedSource !== undefined) {
@@ -639,6 +660,13 @@ export class FileWatcher {
    */
   public suppressNextEvent(filePath: string, event: FileEventType): void {
     const normalizedPath = path.resolve(filePath);
+    if (this.suppressedEvents.size > 512) {
+      const now = Date.now();
+      for (const [p, map] of this.suppressedEvents) {
+        for (const [ev, exp] of map) if (exp <= now) map.delete(ev);
+        if (map.size === 0) this.suppressedEvents.delete(p);
+      }
+    }
     let eventMap = this.suppressedEvents.get(normalizedPath);
     if (!eventMap) {
       eventMap = new Map();
@@ -689,10 +717,17 @@ export class FileWatcher {
       clearTimeout(timer as NodeJS.Timeout);
       clearImmediate(timer as NodeJS.Immediate);
     }
+    for (const timer of this.emptyRecheckTimers) clearTimeout(timer);
+    this.emptyRecheckTimers.clear();
+    this.emptyRecheck.clear();
     this.debounceTimers.clear();
     this.suppressedUntil.clear();
     this.expectedContents.clear();
     this.suppressedEvents.clear();
+    this.lastKnownSource.clear();
+    this.knownFiles.clear();
+    this.knownDirs.clear();
+    this.watchedRoot = "";
     await closing;
   }
 }

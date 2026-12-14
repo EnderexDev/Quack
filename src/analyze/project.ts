@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { projectFileOf } from "./locator.js";
+export { projectFileOf } from "./locator.js";
 import { RojoSnapshotBuilder } from "../snapshot/rojo/builder.js";
 import { treeFromSourcemap, type GameTree, type SourcemapNode } from "./tree.js";
 
@@ -14,19 +16,6 @@ import { treeFromSourcemap, type GameTree, type SourcemapNode } from "./tree.js"
  * A game Quack syncs has no use for this: its sourcemap is Studio's own tree, every instance
  * included, which no reader of the disk can rebuild.
  */
-
-/** The project file of a folder: default.project.json, or the only *.project.json there */
-export function projectFileOf(root: string): string | null {
-  const preferred = path.join(root, "default.project.json");
-  if (fs.existsSync(preferred)) return preferred;
-  let names: string[];
-  try {
-    names = fs.readdirSync(root).filter((n) => n.endsWith(".project.json"));
-  } catch {
-    return null;
-  }
-  return names.length === 1 ? path.join(root, names[0]) : null;
-}
 
 /** The written tree, with whether code it names is not on disk (`_quack.codeMissing` on the root) */
 type ProjectSourcemap = SourcemapNode & { children: SourcemapNode[]; _quack?: { open?: boolean; codeMissing?: boolean } };

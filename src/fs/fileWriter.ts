@@ -21,12 +21,14 @@ export function writeFileAtomic(filePath: string, text: string): void {
     `.${path.basename(filePath)}.quack-tmp-${randomBytes(6).toString("hex")}`,
   );
   // The rename replaces the file: the temp file is born with the destination's
-  // permissions (POSIX; Windows ignores the mode)
+  // permissions (POSIX; Windows ignores the mode, so skip the extra statSync there)
   let mode: number | undefined;
-  try {
-    mode = fs.statSync(filePath).mode & 0o7777;
-  } catch {
-    mode = undefined; // a new file: default permissions, as writeFileSync would give it
+  if (process.platform !== "win32") {
+    try {
+      mode = fs.statSync(filePath).mode & 0o7777;
+    } catch {
+      mode = undefined; // a new file: default permissions, as writeFileSync would give it
+    }
   }
   try {
     fs.writeFileSync(temp, text, { encoding: "utf-8", flag: "wx", mode: mode ?? 0o666 });
@@ -289,8 +291,14 @@ export class FileWriter {
     try {
       // Quack: the same text with CRLF (git wrote it) counts as unchanged; rewriting it as LF
       // left git showing the file modified with no content change, which blocked the next merge
-      const existed = fs.existsSync(filePath);
-      const before = existed ? fs.readFileSync(filePath, "utf-8") : undefined;
+      let before: string | undefined;
+      let existed = false;
+      try {
+        before = fs.readFileSync(filePath, "utf-8");
+        existed = true;
+      } catch {
+        before = undefined;
+      }
       const unchanged =
         !pathChanged &&
         before !== undefined &&
@@ -653,39 +661,45 @@ export class FileWriter {
   }
 
   /**
-   * Clean up empty directories that do not correspond to active instances
+   * Clean up empty directories that do not correspond to active instances.
+   * Accepts either a precomputed Set of active relative paths or a lazy predicate checked
+   * only for directories that are actually empty on disk (avoids scanning 262k tree nodes).
    */
-  public cleanupEmptyDirectories(activeFolderPaths?: Set<string>): void {
+  public cleanupEmptyDirectories(
+    activeFolderPaths?: Set<string> | ((relPath: string, dirPath: string) => boolean),
+  ): void {
     this.cleanupEmptyDirsRecursive(this.baseDir, activeFolderPaths);
   }
 
   private cleanupEmptyDirsRecursive(
     dirPath: string,
-    activeFolderPaths?: Set<string>,
+    activeFolderPaths?: Set<string> | ((relPath: string, dirPath: string) => boolean),
   ): boolean {
-    if (!fs.existsSync(dirPath)) {
-      return false;
-    }
-
     try {
       const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      let remaining = entries.length;
 
       // Recursively check subdirectories
       for (const entry of entries) {
         if (entry.isDirectory()) {
           const subPath = path.join(dirPath, entry.name);
-          this.cleanupEmptyDirsRecursive(subPath, activeFolderPaths);
+          if (this.cleanupEmptyDirsRecursive(subPath, activeFolderPaths)) {
+            remaining--;
+          }
         }
       }
 
-      // Check if directory is now empty
-      const updatedEntries = fs.readdirSync(dirPath);
-      if (updatedEntries.length === 0 && dirPath !== this.baseDir) {
+      // Remove directory if empty (without a redundant second readdirSync)
+      if (remaining === 0 && dirPath !== this.baseDir) {
         if (activeFolderPaths) {
           const relPath = path
             .relative(this.baseDir, dirPath)
             .replace(/\\/g, "/");
-          if (activeFolderPaths.has(relPath)) {
+          const isActive =
+            typeof activeFolderPaths === "function"
+              ? activeFolderPaths(relPath, dirPath)
+              : activeFolderPaths.has(relPath);
+          if (isActive) {
             return false; // Preserve folder instance in Roblox DataModel
           }
         }
@@ -700,7 +714,7 @@ export class FileWriter {
         }
       }
     } catch {
-      // Ignore read errors
+      // Ignore read errors (including ENOENT)
     }
 
     return false;

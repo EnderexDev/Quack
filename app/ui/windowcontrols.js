@@ -131,8 +131,11 @@ export function windowLayer() {
     Object.assign(drag.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
     Object.assign(controls.style, { left: `${c.left}px`, top: `${c.top}px` });
   };
+  let wasOpen = null;
   const update = () => {
     const open = !!document.querySelector("body > .overlay");
+    if (open === wasOpen) return;
+    wasOpen = open;
     layer.classList.toggle("hidden", !open);
     // The covered buttons leave the tab order while their copies are shown: each window button
     // is reached once by Tab, with a dialog open or not

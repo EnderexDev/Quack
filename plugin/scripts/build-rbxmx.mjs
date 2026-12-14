@@ -112,7 +112,7 @@ function childrenOf(dir) {
   for (const s of [...scripts.values()].sort((a, b) => a.name.localeCompare(b.name))) {
     out.push(scriptItem(s, path.join(dir, s.name)));
   }
-  for (const e of entries) {
+  for (const e of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
     if (!e.isDirectory() || scripts.has(e.name)) continue;
     out.push(item("Folder", e.name, [], childrenOf(path.join(dir, e.name))));
   }

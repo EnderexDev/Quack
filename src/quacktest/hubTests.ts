@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { projectRoot } from "../analyze/command.js";
+import { projectRoot } from "../analyze/locator.js";
 import { fileKey } from "../analyze/tree.js";
 import type { AnalysisService } from "../auto/service.js";
 import type { AutoFeature } from "../auto/settings.js";
 import type { RegisteredPlace } from "../hub/registry.js";
-import { executeTests } from "./execute.js";
+import { executeTestsCore } from "./executeCore.js";
 import { StandbyPool } from "./pool.js";
 import { findSpecs, pruneTrees } from "./project.js";
 import type { TestReport } from "./report.js";
@@ -56,7 +56,7 @@ export class HubTests {
   }
 
   private executeNow(root: string, files?: string[], filter?: string[], testTimeout?: number): Promise<TestReport> {
-    return executeTests({
+    return executeTestsCore({
       root,
       ...(files?.length ? { files } : {}),
       ...(filter?.length ? { filter } : {}),

@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadProject, type AnalyzeReport, type LiveCandidate, type LiveKeys } from "./analyze.js";
 import { liveKeysCode, parseLiveAnswer } from "./live.js";
-import { projectFileOf, treeFromProject } from "./project.js";
+import { borrowedSourcemap, gitCommonDir, projectRoot } from "./locator.js";
+import { treeFromProject } from "./project.js";
 import { fileKey } from "./tree.js";
+
+export { borrowedSourcemap, gitCommonDir, projectRoot } from "./locator.js";
 
 /**
  * `quack analyze`: the static check from a terminal, an AI (the MCP tool) or a review hook. It
@@ -33,23 +35,6 @@ export interface LivePlay {
   playing(placeId: string): Promise<boolean>;
   /** Runs Luau in the play's server: what it returned, or its error */
   evalServer(placeId: string, code: string, timeoutMs: number): Promise<{ ok: boolean; values?: string[]; error?: string }>;
-}
-
-/** The folder holding sync/, or a Rojo project file, walking up from `from` */
-export function projectRoot(from: string): string | null {
-  let dir = path.resolve(from);
-  try {
-    if (fs.statSync(dir).isFile()) dir = path.dirname(dir);
-  } catch {
-    dir = path.dirname(dir);
-  }
-  for (;;) {
-    if (fs.existsSync(path.join(dir, "sync")) && fs.statSync(path.join(dir, "sync")).isDirectory()) return dir;
-    if (projectFileOf(dir)) return dir;
-    const up = path.dirname(dir);
-    if (up === dir) return null;
-    dir = up;
-  }
 }
 
 function scriptsIn(dir: string): string[] {
@@ -106,23 +91,6 @@ export async function runAnalyze(req: AnalyzeRequest): Promise<number> {
   if (live && !("keys" in live)) report.stats.live = { modules: 0, note: live.note };
   req.out(req.json ? JSON.stringify(report, null, 2) : reportText(report));
   return report.findings.length ? 1 : 0;
-}
-
-export function gitCommonDir(dir: string): string | undefined {
-  try {
-    const out = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return fileKey(out);
-  } catch {
-    return undefined;
-  }
-}
-
-/** The sourcemap of the one registered place folder in the same repository as `root` */
-export async function borrowedSourcemap(root: string, placeFolders: () => Promise<string[]>): Promise<string | undefined> {
-  const mine = gitCommonDir(root);
-  if (!mine) return undefined;
-  const folders = (await placeFolders()).filter((f) => fileKey(f) !== fileKey(root) && fs.existsSync(path.join(f, "sourcemap.json")) && gitCommonDir(f) === mine);
-  return folders.length === 1 ? path.join(folders[0], "sourcemap.json") : undefined;
 }
 
 /** The place whose play holds this project's modules: its own folder, or the synced checkout of the same repository (a worktree) */

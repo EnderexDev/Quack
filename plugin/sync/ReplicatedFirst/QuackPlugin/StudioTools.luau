@@ -44,13 +44,24 @@ local MAX_OUTPUT_LINES = 1000
 
 local lastFrame = os.clock()
 local watchingFrames = false
+local renderConnection: RBXScriptConnection? = nil
 
 function StudioTools.watchRendering()
 	if watchingFrames then return end
-	watchingFrames = pcall(function()
-		RunService.RenderStepped:Connect(function() lastFrame = os.clock() end)
+	local ok, conn = pcall(function()
+		return RunService.RenderStepped:Connect(function() lastFrame = os.clock() end)
 	end)
+	watchingFrames = ok
+	renderConnection = if ok then conn else nil
 	lastFrame = os.clock()
+end
+
+function StudioTools.stopWatchingRendering()
+	if renderConnection then
+		renderConnection:Disconnect()
+		renderConnection = nil
+	end
+	watchingFrames = false
 end
 
 local function notRendering(): string?
@@ -305,7 +316,19 @@ for i = 1, 64 do
 	B64[i - 1] = string.byte(BASE64, i)
 end
 
+local encodingService: any = nil
+local encodingServiceChecked = false
+
 local function base64(data: buffer): string
+	if not encodingServiceChecked then
+		encodingServiceChecked = true
+		local ok, svc = pcall(function() return (game :: any):GetService("EncodingService") end)
+		if ok and svc then encodingService = svc end
+	end
+	if encodingService then
+		local ok, encoded = pcall(function() return encodingService:Base64Encode(data) end)
+		if ok and typeof(encoded) == "buffer" then return buffer.tostring(encoded) end
+	end
 	local len = buffer.len(data)
 	local triples = len // 3
 	local rest = len - triples * 3
@@ -450,25 +473,28 @@ local function captureBurst(args: { [string]: any }): { [string]: any }
 	local counting = RunService.RenderStepped:Connect(function() drawn += 1 end)
 	local started = os.clock()
 	local nextAt = started
-	while os.clock() - started < seconds do
-		local now = os.clock()
-		-- More than a second of captures still out: the window stopped drawing
-		if now >= nextAt and waiting <= fps then
-			local frame: { at: number, contentId: string? } = { at = math.floor((now - started) * 1000) }
-			table.insert(frames, frame)
-			waiting += 1
-			CaptureService:CaptureScreenshot(function(id)
-				frame.contentId = tostring(id)
-				waiting -= 1
-			end)
-			nextAt += 1 / fps
-			-- Behind (a long frame): no burst to catch up, the gap shows in the frame times
-			if nextAt < now then nextAt = now end
+	local loopOk, loopErr = pcall(function()
+		while os.clock() - started < seconds do
+			local now = os.clock()
+			-- More than a second of captures still out: the window stopped drawing
+			if now >= nextAt and waiting <= fps then
+				local frame: { at: number, contentId: string? } = { at = math.floor((now - started) * 1000) }
+				table.insert(frames, frame)
+				waiting += 1
+				CaptureService:CaptureScreenshot(function(id)
+					frame.contentId = tostring(id)
+					waiting -= 1
+				end)
+				nextAt += 1 / fps
+				-- Behind (a long frame): no burst to catch up, the gap shows in the frame times
+				if nextAt < now then nextAt = now end
+			end
+			task.wait()
 		end
-		task.wait()
-	end
+	end)
 	local elapsed = os.clock() - started
 	counting:Disconnect()
+	if not loopOk then error(loopErr, 0) end
 	local deadline = os.clock() + 10
 	while waiting > 0 and os.clock() < deadline do
 		task.wait(0.03)
@@ -679,70 +705,71 @@ local function click(args: { [string]: any }): { [string]: any }
 		button.Activated:Connect(function() fired.activated = true end),
 		button.MouseButton1Click:Connect(function() fired.click = true end),
 	}
-	if not virtualInput then
-		local ok, made = pcall(function() return (UserInputService :: any):CreateVirtualInput() end)
-		if not ok or not made then error(`UserInputService:CreateVirtualInput() is not available here: {made}`, 0) end
-		virtualInput = made
-	end
 	local used = method
 	local sendError: string? = nil
-	if method ~= "select" then
-		used = "input"
-		-- Where the engine saw the press, in GUI space: a press anywhere but the button's center
-		-- hit something else, and selecting the button afterwards would hide that
-		-- (under the device simulator the press arrives as Touch: measured 08/11/26)
-		local landed: Vector2? = nil
-		local watching = UserInputService.InputBegan:Connect(function(input)
-			local kind = input.UserInputType
-			if (kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch) and not landed then
-				landed = Vector2.new(input.Position.X, input.Position.Y)
-				result.landedAs = kind.Name
-			end
-		end)
-		local ok, err = pcall(function()
-			virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, true)
-			task.wait(0.05)
-			virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, false)
-		end)
-		if not ok then sendError = tostring(err) end
-		firedWithin(fired, 0.5)
-		watching:Disconnect()
-		if landed then
-			local at = landed :: Vector2
-			result.landed = { x = math.round(at.X), y = math.round(at.Y) }
-			if not (fired.activated or fired.click) and (at - center).Magnitude > 2 then
-				for _, connection in connections do
-					connection:Disconnect()
+	local clickOk, clickErr = pcall(function()
+		if not virtualInput then
+			local ok, made = pcall(function() return (UserInputService :: any):CreateVirtualInput() end)
+			if not ok or not made then error(`UserInputService:CreateVirtualInput() is not available here: {made}`, 0) end
+			virtualInput = made
+		end
+		if method ~= "select" then
+			used = "input"
+			-- Where the engine saw the press, in GUI space: a press anywhere but the button's center
+			-- hit something else, and selecting the button afterwards would hide that
+			-- (under the device simulator the press arrives as Touch: measured 08/11/26)
+			local landed: Vector2? = nil
+			local watching = UserInputService.InputBegan:Connect(function(input)
+				local kind = input.UserInputType
+				if (kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch) and not landed then
+					landed = Vector2.new(input.Position.X, input.Position.Y)
+					result.landedAs = kind.Name
 				end
-				error(
-					`{button:GetFullName()}: the virtual click at ({result.x}, {result.y}) landed at ({math.round(at.X)}, {math.round(at.Y)}) in GUI space, not on the button's center ({math.round(center.X)}, {math.round(center.Y)}), so it may have clicked something else; not retried with select`,
-					0
-				)
+			end)
+			local ok, err = pcall(function()
+				virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, true)
+				task.wait(0.05)
+				virtualInput:SendMouseButton(point, Enum.UserInputType.MouseButton1, false)
+			end)
+			if not ok then sendError = tostring(err) end
+			local waitOk, waitErr = pcall(firedWithin, fired, 0.5)
+			watching:Disconnect()
+			if not waitOk then error(waitErr, 0) end
+			if landed then
+				local at = landed :: Vector2
+				result.landed = { x = math.round(at.X), y = math.round(at.Y) }
+				if not (fired.activated or fired.click) and (at - center).Magnitude > 2 then
+					error(
+						`{button:GetFullName()}: the virtual click at ({result.x}, {result.y}) landed at ({math.round(at.X)}, {math.round(at.Y)}) in GUI space, not on the button's center ({math.round(center.X)}, {math.round(center.Y)}), so it may have clicked something else; not retried with select`,
+						0
+					)
+				end
 			end
 		end
-	end
-	-- Selecting it and pressing Return, as a gamepad does: the house rule's measured way
-	if method == "select" or (method == "auto" and not (fired.activated or fired.click)) then
-		used = "select"
-		local wasSelectable = button.Selectable
-		local previous = GuiService.SelectedObject
-		local ok, err = pcall(function()
-			button.Selectable = true
-			GuiService.SelectedObject = button
-			virtualInput:SendKey(true, Enum.KeyCode.Return)
-			task.wait(0.05)
-			virtualInput:SendKey(false, Enum.KeyCode.Return)
-		end)
-		if not ok then sendError = tostring(err) end
-		firedWithin(fired, 0.5)
-		pcall(function()
-			GuiService.SelectedObject = if previous and previous.Parent and previous ~= button then previous else nil
-			button.Selectable = wasSelectable
-		end)
-	end
+		-- Selecting it and pressing Return, as a gamepad does: the house rule's measured way
+		if method == "select" or (method == "auto" and not (fired.activated or fired.click)) then
+			used = "select"
+			local wasSelectable = button.Selectable
+			local previous = GuiService.SelectedObject
+			local ok, err = pcall(function()
+				button.Selectable = true
+				GuiService.SelectedObject = button
+				virtualInput:SendKey(true, Enum.KeyCode.Return)
+				task.wait(0.05)
+				virtualInput:SendKey(false, Enum.KeyCode.Return)
+			end)
+			if not ok then sendError = tostring(err) end
+			firedWithin(fired, 0.5)
+			pcall(function()
+				GuiService.SelectedObject = if previous and previous.Parent and previous ~= button then previous else nil
+				button.Selectable = wasSelectable
+			end)
+		end
+	end)
 	for _, connection in connections do
 		connection:Disconnect()
 	end
+	if not clickOk then error(clickErr, 0) end
 	if not (fired.activated or fired.click) then
 		local tried = if method == "auto" then "a virtual mouse click and then selecting it with Return" else `method {method}`
 		error(`{button:GetFullName()} did not fire Activated or MouseButton1Click after {tried}{if sendError then ` ({sendError})` else ""}`, 0)
@@ -832,7 +859,7 @@ local function inspectGui(args: { [string]: any }): { [string]: any }
 	local showHidden = args.hidden == true
 	local playerGui = player and player:FindFirstChildOfClass("PlayerGui")
 	local origin, screen = Vector2.zero, Vector2.zero
-	if playerGui and root:IsDescendantOf(playerGui) or root == playerGui then
+	if playerGui and (root:IsDescendantOf(playerGui) or root == playerGui) then
 		origin, screen = screenOrigin(playerGui :: Instance)
 	end
 	local nodes = {}
@@ -1246,8 +1273,12 @@ local function logpoint(args: { [string]: any }): { [string]: any }
 	local service = debuggerService()
 	if action == "list" then
 		local out = {}
-		for _, entry in logpoints do
-			if entry.script.Parent then table.insert(out, { path = entry.path, line = entry.line, message = entry.message, condition = entry.condition }) end
+		for key, entry in logpoints do
+			if entry.script.Parent then
+				table.insert(out, { path = entry.path, line = entry.line, message = entry.message, condition = entry.condition })
+			else
+				logpoints[key] = nil
+			end
 		end
 		table.sort(out, function(a, b) return if a.path == b.path then a.line < b.line else a.path < b.path end)
 		return { logpoints = out }
@@ -1560,7 +1591,13 @@ end
 -- attribute in 296 evals; the official server's inspect_instance had 7 calls. The property names
 -- come from the vendored rbx-dom database, the defaults from a fresh instance of the class.
 
-local rbxDatabase = require("./Vendor/rbx_dom_lua/database")
+local rbxDatabase: any = nil
+local function getRbxDatabase(): any
+	if rbxDatabase == nil then
+		rbxDatabase = require("./Vendor/rbx_dom_lua/database")
+	end
+	return rbxDatabase
+end
 
 local function short(n: number): string
 	if n ~= n then return "nan" end
@@ -1611,10 +1648,11 @@ end
 
 --- Readable property names of a class (and its ancestors), minus deprecated and hidden ones unless asked
 local function propertyNames(className: string, includeHidden: boolean): { string }
+	local db = getRbxDatabase()
 	local names, seen = {}, {}
 	local current: string? = className
 	while current do
-		local info = rbxDatabase.Classes[current]
+		local info = db.Classes[current]
 		if not info then break end
 		for name, data in info.Properties do
 			if seen[name] then continue end
@@ -1653,19 +1691,22 @@ local function inspectInstance(args: { [string]: any }): { [string]: any }
 	end
 	local properties = {}
 	local unread = 0
-	for _, name in propertyNames(target.ClassName, args.hidden == true) do
-		local ok, value = pcall(function() return (target :: any)[name] end)
-		if not ok then
-			unread += 1
-			continue
+	local readOk, readErr = pcall(function()
+		for _, name in propertyNames(target.ClassName, args.hidden == true) do
+			local ok, value = pcall(function() return (target :: any)[name] end)
+			if not ok then
+				unread += 1
+				continue
+			end
+			if fresh and name ~= "Name" then
+				local okDefault, default = pcall(function() return (fresh :: any)[name] end)
+				if okDefault and sameValue(value, default) then continue end
+			end
+			table.insert(properties, { name = name, value = describe(value), type = typeof(value) })
 		end
-		if fresh and name ~= "Name" then
-			local okDefault, default = pcall(function() return (fresh :: any)[name] end)
-			if okDefault and sameValue(value, default) then continue end
-		end
-		table.insert(properties, { name = name, value = describe(value), type = typeof(value) })
-	end
+	end)
 	if fresh then fresh:Destroy() end
+	if not readOk then error(readErr, 0) end
 	local attributes = {}
 	for name, value in target:GetAttributes() do
 		table.insert(attributes, { name = name, value = describe(value), type = typeof(value) })
@@ -2598,8 +2639,15 @@ local function boundsOf(targets: { Instance }): (Vector3?, Vector3?)
 			add(CFrame.new(target.WorldPosition), Vector3.one)
 		else
 			-- A folder or a service: what it holds
+			local sliceStart = os.clock()
+			local seen = 0
 			for _, d in target:GetDescendants() do
 				if d:IsA("BasePart") then add(d.CFrame, d.Size) end
+				seen += 1
+				if seen % 512 == 0 and os.clock() - sliceStart >= 0.02 then
+					task.wait()
+					sliceStart = os.clock()
+				end
 			end
 		end
 	end
@@ -3019,11 +3067,16 @@ local function microProfiler(args: { [string]: any }): { [string]: any }
 		iter:RewindTo(first, frameMax)
 		local steps = 0
 		local truncated = false
+		local stepSlice = os.clock()
 		while iter:Step() do
 			steps += 1
 			if steps > maxSteps then
 				truncated = true
 				break
+			end
+			if steps % 4096 == 0 and os.clock() - stepSlice >= 0.02 then
+				task.wait()
+				stepSlice = os.clock()
 			end
 			if state:IsThreadFrameEnd() then
 				local exitTs = state:Timestamp()
@@ -3406,9 +3459,10 @@ local function findLive(args: { [string]: any }): { [string]: any }
 	local tag = if type(args.tag) == "string" and args.tag ~= "" then args.tag else nil
 	-- A class the API database does not know is matched by ClassName only, and named in the answer
 	local unknownClasses: { string } = {}
-	if classes then
+	local dbClasses = if classes then getRbxDatabase().Classes else nil
+	if classes and dbClasses then
 		for _, c in classes do
-			if not rbxDatabase.Classes[c] then table.insert(unknownClasses, c) end
+			if not dbClasses[c] then table.insert(unknownClasses, c) end
 		end
 	end
 	local limit = math.clamp(math.floor(tonumber(args.limit) or 50), 1, 5000)
@@ -3420,7 +3474,7 @@ local function findLive(args: { [string]: any }): { [string]: any }
 		if classes then
 			local hit = false
 			for _, c in classes do
-				local byName = exact or rbxDatabase.Classes[c] == nil
+				local byName = exact or (dbClasses ~= nil and dbClasses[c] == nil)
 				if (byName and instance.ClassName == c) or (not byName and instance:IsA(c)) then
 					hit = true
 					break
@@ -3438,10 +3492,15 @@ local function findLive(args: { [string]: any }): { [string]: any }
 
 	local hits: { Instance } = {}
 	local scanned = 0
+	local scanSlice = os.clock()
 	local function visit(list: { Instance })
 		for _, instance in list do
 			scanned += 1
 			if matches(instance) then table.insert(hits, instance) end
+			if scanned % 2048 == 0 and os.clock() - scanSlice >= 0.02 then
+				task.wait()
+				scanSlice = os.clock()
+			end
 		end
 	end
 	if tag then

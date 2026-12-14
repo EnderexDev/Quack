@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadProject, type AnalyzeReport, type Finding, type ParseCache } from "../analyze/analyze.js";
-import { borrowedSourcemap } from "../analyze/command.js";
+import { borrowedSourcemap } from "../analyze/locator.js";
 import { treeFromProject } from "../analyze/project.js";
 import { fileKey, loadTree, type GameTree } from "../analyze/tree.js";
 import { findSpecs } from "../quacktest/project.js";

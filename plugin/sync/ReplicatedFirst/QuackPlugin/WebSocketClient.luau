@@ -101,9 +101,21 @@ function WebSocketClient:connect()
 	local client = result :: WebStreamClient
 	self.client = client
 
-	-- The socket opens asynchronously, wait for it to open or fail before reporting success
+	-- The socket opens asynchronously, wait for it to open or fail before reporting success.
+	-- Bind MessageReceived before waiting so frames sent immediately upon open are never missed.
 	local opened: boolean? = nil
 	local openedConnection = client.Opened:Connect(function() opened = true end)
+	table.insert(
+		self.clientConnections,
+		client.MessageReceived:Connect(function(message)
+			if self.client ~= client then return end
+			local parseSuccess, parseResult = pcall(function() self:handleMessage(message) end)
+			if not parseSuccess then
+				warn("[Quack]: Error handling message:", parseResult)
+				warn("[Quack]: Raw message was:", message)
+			end
+		end)
+	)
 	table.insert(
 		self.clientConnections,
 		client.Error:Connect(function(statusCode, errorMessage)
@@ -119,11 +131,18 @@ function WebSocketClient:connect()
 		end)
 	)
 
+	if client.ConnectionState == Enum.WebStreamClientState.Open then opened = true end
+
 	local deadline = os.clock() + (self.config.connectTimeout or DEFAULT_CONNECT_TIMEOUT)
-	while opened == nil and os.clock() < deadline do
+	while opened == nil and self.client == client and os.clock() < deadline do
 		task.wait()
 	end
 	openedConnection:Disconnect()
+
+	if self.client ~= client then
+		pcall(client.Close, client)
+		return false
+	end
 
 	if not opened then
 		self:closeClient()
@@ -132,17 +151,6 @@ function WebSocketClient:connect()
 	end
 
 	self.connected = true
-
-	table.insert(
-		self.clientConnections,
-		client.MessageReceived:Connect(function(message)
-			local parseSuccess, parseResult = pcall(function() self:handleMessage(message) end)
-			if not parseSuccess then
-				warn("[Quack]: Error handling message:", parseResult)
-				warn("[Quack]: Raw message was:", message)
-			end
-		end)
-	)
 
 	-- Notify connection established
 	self:debugPrint("Connected to", self.url)
@@ -165,7 +173,9 @@ function WebSocketClient:handleMessage(message)
 	self = self :: WebSocketClient
 	if not message or message == "" then return end
 
-	self:debugPrint("Received message:", string.sub(message, 1, 100))
+	if self.config.debugMode and not self.config.silentMode then
+		self:debugPrint("Received message:", string.sub(message, 1, 100))
+	end
 
 	local success, result = pcall(function() return HttpService:JSONDecode(message) end)
 
@@ -186,7 +196,9 @@ function WebSocketClient:send(message)
 		return false
 	end
 
-	self:debugPrint("Sending:", string.sub(message, 1, 200))
+	if self.config.debugMode and not self.config.silentMode then
+		self:debugPrint("Sending:", string.sub(message, 1, 200))
+	end
 
 	local success, result = pcall(function() self.client:Send(message) end)
 
@@ -214,12 +226,13 @@ end
 function WebSocketClient:disconnect()
 	self = self :: WebSocketClient
 
-	if not self.connected or not self.client then return end
+	local wasConnected = self.connected
+	if not wasConnected and not self.client then return end
 
 	self.connected = false
 	self:closeClient()
 
-	if self.messageHandlers.disconnect then self.messageHandlers.disconnect() end
+	if wasConnected and self.messageHandlers.disconnect then self.messageHandlers.disconnect() end
 end
 
 return WebSocketClient

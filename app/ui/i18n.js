@@ -782,6 +782,7 @@ const STRINGS = {
 };
 
 let language = "en";
+let lastStaticLang = null;
 
 export function setLanguage(lang) {
   language = STRINGS[lang] ? lang : "en";
@@ -804,6 +805,8 @@ export function tn(key, n) {
 
 /** Static text in the markup: data-t="key" */
 export function applyStatic(root = document) {
+  if (root === document && lastStaticLang === language) return;
+  if (root === document) lastStaticLang = language;
   for (const node of root.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
 }
 

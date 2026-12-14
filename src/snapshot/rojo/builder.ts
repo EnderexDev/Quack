@@ -18,6 +18,24 @@ const REF_ID_ATTRIBUTE = "Rojo_Id";
 // Prefix of the attribute a pointer uses, e.g. `Rojo_Target_PrimaryPart`.
 const REF_POINTER_PREFIX = "Rojo_Target_";
 
+const INIT_CANDIDATES = [
+  "init.lua",
+  "init.luau",
+  "init.server.lua",
+  "init.server.luau",
+  "init.client.lua",
+  "init.client.luau",
+  "init.module.lua",
+  "init.module.luau",
+] as const;
+const INIT_CANDIDATE_SET = new Set<string>(INIT_CANDIDATES);
+const LUA_KEYWORDS = new Set([
+  "and", "break", "do", "else", "elseif", "end", "false", "for", "function",
+  "if", "in", "local", "nil", "not", "or", "repeat", "return", "then",
+  "true", "until", "while", "const", "export",
+]);
+const PATH_COLLATOR = new Intl.Collator();
+
 /**
  * Reads a ref id, which may be written as a bare string or in the fully
  * qualified form. Rojo accepts `BinaryString` here as well as `String`.
@@ -208,7 +226,7 @@ export class RojoSnapshotBuilder {
         const { className, scriptName } = classifyScriptFileName(
           path.basename(absRoot),
         );
-        const source = await fs.readFile(absRoot, "utf-8");
+        const source = this.treeMode ? undefined : await fs.readFile(absRoot, "utf-8");
 
         // If the root is a file, it becomes the single instance emitted at the destPrefix (or root if no prefix).
         const destPath =
@@ -245,9 +263,11 @@ export class RojoSnapshotBuilder {
     }
 
     // Replace @self requires in all emitted sources
-    for (const instance of results) {
-      if (instance.source) {
-        instance.source = replaceSelfRequires(instance.name, instance.source);
+    if (!this.treeMode) {
+      for (const instance of results) {
+        if (instance.source) {
+          instance.source = replaceSelfRequires(instance.name, instance.source);
+        }
       }
     }
 
@@ -255,12 +275,14 @@ export class RojoSnapshotBuilder {
     this.linkRefProperties(results);
 
     // Stable ordering: shallow-first, then lexical for determinism
-    results.sort((a, b) => {
-      if (a.path.length !== b.path.length) {
-        return a.path.length - b.path.length;
+    const keyed = results.map((instance) => ({ instance, key: instance.path.join("/") }));
+    keyed.sort((a, b) => {
+      if (a.instance.path.length !== b.instance.path.length) {
+        return a.instance.path.length - b.instance.path.length;
       }
-      return a.path.join("/").localeCompare(b.path.join("/"));
+      return PATH_COLLATOR.compare(a.key, b.key);
     });
+    for (let i = 0; i < keyed.length; i++) results[i] = keyed[i].instance;
 
     log.debug(`Instances emitted in Rojo compatibility build:`);
     for (const instance of results) {
@@ -437,14 +459,14 @@ export class RojoSnapshotBuilder {
           return;
         } else if (isScriptFileName(fileName)) {
           const { className } = classifyScriptFileName(fileName);
-          const source = await fs.readFile(absPath, "utf-8");
+          const source = this.treeMode ? undefined : await fs.readFile(absPath, "utf-8");
           this.moduleContainers.add(currentPath.join("/"));
           const script: InstanceData = {
             guid: this.makeGuid(),
             className,
             name,
             path: [...currentPath],
-            source,
+            ...(source !== undefined ? { source } : {}),
           };
           this.noteFile(script, absPath);
           results.push(script);
@@ -564,7 +586,7 @@ export class RojoSnapshotBuilder {
 
     let initScript: {
       fileName: string;
-      source: string;
+      source?: string;
       className?: ScriptClassName;
       /** The file it was read from */
       file?: string;
@@ -647,7 +669,7 @@ export class RojoSnapshotBuilder {
         // a binary model may hold scripts the reader does not see
         this.missingTargets++;
       } else {
-        const source = await fs.readFile(absPath, "utf-8");
+        const source = this.treeMode ? undefined : await fs.readFile(absPath, "utf-8");
         initScript = { fileName, source, file: absPath };
       }
     }
@@ -780,16 +802,22 @@ export class RojoSnapshotBuilder {
     if (this.isIgnored(dirPath)) return;
 
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
-    const initCandidates = this.getInitCandidates();
 
-    // If this directory has an init, the directory becomes that script; children attach under it
-    const initEntry = entries.find(
-      (e) => e.isFile() && initCandidates.includes(e.name),
-    );
-
-    const initModelEntry = entries.find(
-      (e) => e.isFile() && e.name === "init.model.json",
-    );
+    // Pre-index sibling scripts and model files once per directory (avoids O(entries^2) scans)
+    let initEntry: typeof entries[number] | undefined;
+    let initModelEntry: typeof entries[number] | undefined;
+    const scriptByName = new Map<string, typeof entries[number]>();
+    const modelFiles = new Set<string>();
+    for (const e of entries) {
+      if (!e.isFile()) continue;
+      if (!initEntry && INIT_CANDIDATE_SET.has(e.name)) initEntry = e;
+      if (e.name === "init.model.json") initModelEntry = e;
+      else if (e.name.endsWith(".model.json")) modelFiles.add(e.name);
+      else if (isScriptFileName(e.name)) {
+        const { scriptName } = classifyScriptFileName(e.name);
+        if (!scriptByName.has(scriptName)) scriptByName.set(scriptName, e);
+      }
+    }
 
     const handledEntries = new Set<string>();
     const key = destPath.join("/");
@@ -811,12 +839,11 @@ export class RojoSnapshotBuilder {
             const scriptClass = classifyScriptFileName(
               initEntry.name,
             ).className;
-            const source = await fs.readFile(
-              path.join(dirPath, initEntry.name),
-              "utf-8",
-            );
+            const source = this.treeMode
+              ? undefined
+              : await fs.readFile(path.join(dirPath, initEntry.name), "utf-8");
             rootInstance.className = scriptClass;
-            rootInstance.source = source;
+            if (source !== undefined) rootInstance.source = source;
             this.noteFile(rootInstance, path.join(dirPath, initEntry.name));
           }
           results.push(...modelInstances);
@@ -828,16 +855,15 @@ export class RojoSnapshotBuilder {
         this.moduleContainers.add(key);
         this.ensureFolder(destPath.slice(0, -1), results);
         const scriptClass = classifyScriptFileName(initEntry.name).className;
-        const source = await fs.readFile(
-          path.join(dirPath, initEntry.name),
-          "utf-8",
-        );
+        const source = this.treeMode
+          ? undefined
+          : await fs.readFile(path.join(dirPath, initEntry.name), "utf-8");
         const initInstance: InstanceData = {
           guid: this.makeGuid(),
           className: scriptClass,
           name: destPath[destPath.length - 1] ?? path.basename(dirPath),
           path: [...destPath],
-          source,
+          ...(source !== undefined ? { source } : {}),
         };
         this.noteFile(initInstance, path.join(dirPath, initEntry.name));
         results.push(initInstance);
@@ -908,23 +934,20 @@ export class RojoSnapshotBuilder {
         ]);
         if (modelInstances.length > 0) {
           const rootInstance = modelInstances[0];
-          const companionScript = entries.find(
-            (e) =>
-              e.isFile() &&
-              isScriptFileName(e.name) &&
-              classifyScriptFileName(e.name).scriptName === baseName,
-          );
+          const companionScript = scriptByName.get(baseName);
           if (companionScript) {
             handledEntries.add(companionScript.name);
             const scriptClass = classifyScriptFileName(
               companionScript.name,
             ).className;
-            const source = await fs.readFile(
-              path.join(dirPath, companionScript.name),
-              "utf-8",
-            );
+            const source = this.treeMode
+              ? undefined
+              : await fs.readFile(
+                  path.join(dirPath, companionScript.name),
+                  "utf-8",
+                );
             rootInstance.className = scriptClass;
-            rootInstance.source = source;
+            if (source !== undefined) rootInstance.source = source;
             this.noteFile(rootInstance, path.join(dirPath, companionScript.name));
           }
           results.push(...modelInstances);
@@ -943,7 +966,7 @@ export class RojoSnapshotBuilder {
       }
 
       // Skip init files here (handled earlier)
-      if (initCandidates.includes(entry.name)) {
+      if (INIT_CANDIDATE_SET.has(entry.name)) {
         continue;
       }
 
@@ -953,13 +976,7 @@ export class RojoSnapshotBuilder {
           continue;
         }
         // A same-named script wins; the JSON is that script's data sibling
-        const hasScriptSibling = entries.some(
-          (e) =>
-            e.isFile() &&
-            isScriptFileName(e.name) &&
-            classifyScriptFileName(e.name).scriptName === baseName,
-        );
-        if (hasScriptSibling) {
+        if (scriptByName.has(baseName)) {
           continue;
         }
         if (this.isOccupied([...destPath, baseName])) {
@@ -1013,19 +1030,17 @@ export class RojoSnapshotBuilder {
           continue;
         }
         // A same-named model file emits this instance and pairs the script itself
-        const hasModelSibling = entries.some(
-          (e) =>
-            e.isFile() &&
-            e.name === `${scriptName}.model.json` &&
-            !this.isIgnored(path.join(dirPath, e.name)),
-        );
-        if (hasModelSibling) {
+        const modelFileName = `${scriptName}.model.json`;
+        if (
+          modelFiles.has(modelFileName) &&
+          !this.isIgnored(path.join(dirPath, modelFileName))
+        ) {
           continue;
         }
         if (this.isOccupied([...destPath, scriptName])) {
           continue;
         }
-        const source = await fs.readFile(fullPath, "utf-8");
+        const source = this.treeMode ? undefined : await fs.readFile(fullPath, "utf-8");
         this.moduleContainers.add([...destPath, scriptName].join("/"));
         this.ensureFolder(destPath, results);
         const script: InstanceData = {
@@ -1033,7 +1048,7 @@ export class RojoSnapshotBuilder {
           className,
           name: scriptName,
           path: [...destPath, scriptName],
-          source,
+          ...(source !== undefined ? { source } : {}),
         };
         this.noteFile(script, fullPath);
         results.push(script);
@@ -1230,32 +1245,16 @@ export class RojoSnapshotBuilder {
    */
   private async findInit(
     dirPath: string,
-  ): Promise<{ fileName: string; source: string } | null> {
-    const candidates = this.getInitCandidates();
-
-    for (const candidate of candidates) {
+  ): Promise<{ fileName: string; source?: string } | null> {
+    for (const candidate of INIT_CANDIDATES) {
       const full = path.join(dirPath, candidate);
       if (await this.exists(full)) {
-        const source = await fs.readFile(full, "utf-8");
+        const source = this.treeMode ? undefined : await fs.readFile(full, "utf-8");
         return { fileName: candidate, source };
       }
     }
 
     return null;
-  }
-
-  /**
-   * Returns a list of potential init script filenames.
-   */
-  private getInitCandidates(): string[] {
-    const bases = ["init", "init.server", "init.client", "init.module"];
-
-    const variants: string[] = [];
-    for (const base of bases) {
-      variants.push(`${base}.lua`, `${base}.luau`);
-    }
-
-    return [...new Set(variants)];
   }
 
   /**
@@ -1339,32 +1338,7 @@ ${indentStr}}`;
 
   private isLuaIdentifier(value: string): boolean {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return false;
-    const keywords = new Set([
-      "and",
-      "break",
-      "do",
-      "else",
-      "elseif",
-      "end",
-      "false",
-      "for",
-      "function",
-      "if",
-      "in",
-      "local",
-      "nil",
-      "not",
-      "or",
-      "repeat",
-      "return",
-      "then",
-      "true",
-      "until",
-      "while",
-      "const",
-      "export",
-    ]);
-    return !keywords.has(value);
+    return !LUA_KEYWORDS.has(value);
   }
 
   private async exists(target: string): Promise<boolean> {

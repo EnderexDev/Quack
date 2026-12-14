@@ -1,8 +1,12 @@
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { TreeNode } from "../fs/treeManager.js";
-import { FileMapping } from "../fs/fileWriter.js";
+import { FileMapping, writeFileAtomic } from "../fs/fileWriter.js";
 import { log } from "../util/log.js";
+
+/** Hoisted collator: same locale ordering as String.prototype.localeCompare, ~10x faster on 261k nodes */
+const collator = new Intl.Collator();
 
 /**
  * Rojo-compatible sourcemap tree structure
@@ -27,6 +31,8 @@ interface SourcemapRoot {
  */
 export class SourcemapGenerator {
   private placeId?: number;
+  /** Remember the last written file's hash and stat so identical writes never re-read 60 MB from disk */
+  private lastWritten?: { path: string; hash: string; size: number; mtimeMs: number };
 
   constructor() {}
 
@@ -41,14 +47,16 @@ export class SourcemapGenerator {
   }
 
   private sortTreeNodes(nodes: Iterable<TreeNode>): TreeNode[] {
-    return Array.from(nodes).sort((a, b) => {
-      const nameCompare = a.name.localeCompare(b.name);
+    const arr = Array.from(nodes);
+    if (arr.length <= 1) return arr;
+    return arr.sort((a, b) => {
+      const nameCompare = collator.compare(a.name, b.name);
       if (nameCompare !== 0) return nameCompare;
 
-      const classCompare = a.className.localeCompare(b.className);
+      const classCompare = collator.compare(a.className, b.className);
       if (classCompare !== 0) return classCompare;
 
-      return a.guid.localeCompare(b.guid);
+      return collator.compare(a.guid, b.guid);
     });
   }
 
@@ -88,13 +96,14 @@ export class SourcemapGenerator {
 
     const visited = new Set<string>();
     const children: SourcemapNode[] = [];
+    const cwd = process.cwd();
 
     for (const serviceNode of serviceNodes) {
       const built = this.buildNodeFromTree(
         serviceNode,
         fileMappings,
         visited,
-        process.cwd(),
+        cwd,
       );
       if (built) {
         children.push(built);
@@ -130,16 +139,44 @@ export class SourcemapGenerator {
       }
 
       const json = JSON.stringify(sourcemap, null, 2);
+      const resolved = path.resolve(outputPath);
+      const hash = createHash("sha256").update(json).digest("hex");
 
-      // Skip identical writes so luau-lsp isn't triggered to reindex for nothing
+      // Skip identical writes so luau-lsp isn't triggered to reindex for nothing:
+      // fast path checks our cached hash + file stat without reading 60 MB back into RAM
+      let existingStat: fs.Stats | undefined;
+      try {
+        existingStat = fs.statSync(resolved);
+      } catch {
+        existingStat = undefined;
+      }
       if (
-        fs.existsSync(outputPath) &&
-        fs.readFileSync(outputPath, "utf-8") === json
+        existingStat &&
+        this.lastWritten &&
+        this.lastWritten.path === resolved &&
+        this.lastWritten.hash === hash &&
+        this.lastWritten.size === existingStat.size &&
+        this.lastWritten.mtimeMs === existingStat.mtimeMs
       ) {
         return;
       }
+      if (
+        existingStat &&
+        existingStat.size === Buffer.byteLength(json, "utf-8") &&
+        fs.readFileSync(resolved, "utf-8") === json
+      ) {
+        this.lastWritten = { path: resolved, hash, size: existingStat.size, mtimeMs: existingStat.mtimeMs };
+        return;
+      }
 
-      fs.writeFileSync(outputPath, json, "utf-8");
+      // Atomic write so luau-lsp, analysis worker, and queue never read a half-written sourcemap
+      writeFileAtomic(resolved, json);
+      try {
+        const st = fs.statSync(resolved);
+        this.lastWritten = { path: resolved, hash, size: st.size, mtimeMs: st.mtimeMs };
+      } catch {
+        this.lastWritten = undefined;
+      }
       log.debug(`Sourcemap written to: ${outputPath}`);
     } catch (error) {
       log.error("Failed to write sourcemap:", error);
@@ -175,17 +212,18 @@ export class SourcemapGenerator {
       result.filePaths = [relativePath.replace(/\\/g, "/")];
     }
 
-    const sortedChildren = this.sortTreeNodes(node.children.values());
-    const children: SourcemapNode[] = [];
-    for (const child of sortedChildren) {
-      const built = this.buildNodeFromTree(child, fileMappings, visited, cwd);
-      if (built) {
-        children.push(built);
+    if (node.children.size > 0) {
+      const sortedChildren = this.sortTreeNodes(node.children.values());
+      const children: SourcemapNode[] = [];
+      for (const child of sortedChildren) {
+        const built = this.buildNodeFromTree(child, fileMappings, visited, cwd);
+        if (built) {
+          children.push(built);
+        }
       }
-    }
-
-    if (children.length > 0) {
-      result.children = children;
+      if (children.length > 0) {
+        result.children = children;
+      }
     }
 
     return result;

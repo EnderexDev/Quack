@@ -16,6 +16,8 @@ export interface TreeNode {
   file?: string;
   /** Its children are not all known (a project node Rojo lets keep unknown instances, a $path not on disk, a binary model) */
   open?: boolean;
+  /** Lazily built child lookup index for large containers (>8 children) */
+  _childIndex?: Map<string, { first: TreeNode; count: number }>;
 }
 
 export interface GameTree {
@@ -28,7 +30,11 @@ export interface GameTree {
   sourcemap?: string;
   /** Code the project names is not on disk (a package not installed): what fires or listens there is unseen */
   codeMissing?: boolean;
+  /** Lazily cached set of every instance name in this tree */
+  _allNames?: Set<string>;
 }
+
+const EMPTY_CHILDREN: TreeNode[] = Object.freeze([]) as unknown as TreeNode[];
 
 /** Windows paths compare without case */
 export const fileKey = (file: string) => {
@@ -36,8 +42,45 @@ export const fileKey = (file: string) => {
   return process.platform === "win32" ? abs.toLowerCase() : abs;
 };
 
+function childIndexOf(node: TreeNode): Map<string, { first: TreeNode; count: number }> {
+  let idx = node._childIndex;
+  if (!idx) {
+    idx = new Map();
+    for (const c of node.children) {
+      const existing = idx.get(c.name);
+      if (existing) existing.count++;
+      else idx.set(c.name, { first: c, count: 1 });
+    }
+    node._childIndex = idx;
+  }
+  return idx;
+}
+
 export function childNamed(node: TreeNode, name: string): TreeNode | undefined {
+  if (node.children.length > 8) return childIndexOf(node).get(name)?.first;
   return node.children.find((c) => c.name === name);
+}
+
+/** Number of direct children of `node` named `name` (O(1) on large containers via lazy index) */
+export function childCount(node: TreeNode, name: string): number {
+  if (node.children.length > 8) return childIndexOf(node).get(name)?.count ?? 0;
+  let count = 0;
+  for (const c of node.children) if (c.name === name) count++;
+  return count;
+}
+
+/** Every instance name present in the tree, cached on the GameTree for warm runs */
+export function treeNames(tree: GameTree): ReadonlySet<string> {
+  if (tree._allNames) return tree._allNames;
+  const names = new Set<string>();
+  const stack: TreeNode[] = [tree.root];
+  while (stack.length) {
+    const n = stack.pop()!;
+    names.add(n.name);
+    for (let i = 0; i < n.children.length; i++) stack.push(n.children[i]);
+  }
+  tree._allNames = names;
+  return names;
 }
 
 export const isScript = (node: TreeNode) => node.className === "ModuleScript" || node.className === "Script" || node.className === "LocalScript";
@@ -54,14 +97,18 @@ export interface SourcemapNode {
 export function treeFromSourcemap(json: SourcemapNode, root: string): GameTree {
   const byFile = new Map<string, TreeNode>();
   const build = (n: SourcemapNode, parent?: TreeNode): TreeNode => {
-    const node: TreeNode = { name: n.name, className: n.className, parent, children: [] };
+    const rawChildren = n.children;
+    const children = rawChildren && rawChildren.length > 0 ? new Array<TreeNode>(rawChildren.length) : EMPTY_CHILDREN;
+    const node: TreeNode = { name: n.name, className: n.className, parent, children };
     if (n._quack?.open === true) node.open = true;
     const script = n.filePaths?.find((f) => /\.luau?$/i.test(f));
     if (script) {
       node.file = path.resolve(root, script);
       byFile.set(fileKey(node.file), node);
     }
-    for (const c of n.children ?? []) node.children.push(build(c, node));
+    if (rawChildren && rawChildren.length > 0) {
+      for (let i = 0; i < rawChildren.length; i++) children[i] = build(rawChildren[i], node);
+    }
     return node;
   };
   // `quack sourcemap` marks a project whose code is not all on disk (a package not installed, a binary model)
@@ -129,11 +176,14 @@ export function addSyncFile(tree: GameTree, syncDir: string, file: string): void
     if (!next) {
       next = { name, className: parent === tree.root ? name : "Folder", parent, children: [] };
       parent.children.push(next);
+      parent._childIndex = undefined;
     }
     parent = next;
   }
   const node: TreeNode = { ...script, parent, children: [], file: path.resolve(file) };
   parent.children.push(node);
+  parent._childIndex = undefined;
+  tree._allNames = undefined;
   tree.byFile.set(fileKey(file), node);
 }
 

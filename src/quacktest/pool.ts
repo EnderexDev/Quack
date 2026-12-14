@@ -107,16 +107,19 @@ export class StandbyPool {
       old.proc.kill();
     }
     const proc = new LuneProcess(engine, tree);
-    proc.ready.catch((error: Error) => {
-      if (this.kept.get(id)?.proc === proc) this.kept.delete(id);
-      this.options.log?.(`Quack Test: a ready process for ${root} failed (${error.message})`);
-    });
     const timer = setTimeout(() => {
       if (this.kept.get(id)?.proc !== proc) return;
       this.kept.delete(id);
       proc.kill();
     }, Math.max(0, expires - Date.now()));
     timer.unref();
+    proc.ready.catch((error: Error) => {
+      if (this.kept.get(id)?.proc === proc) {
+        clearTimeout(timer);
+        this.kept.delete(id);
+      }
+      this.options.log?.(`Quack Test: a ready process for ${root} failed (${error.message})`);
+    });
     this.kept.set(id, { proc, root, key, timer, expires, ...(refresh ? { refresh } : {}) });
     const max = this.options.max ?? 3;
     while (this.kept.size > max) {

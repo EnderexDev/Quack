@@ -27,6 +27,7 @@ const describe = (t: Token) => (t.kind === "eof" ? "<eof>" : `'${t.value}'`);
 class Parser {
   private lexer: Lexer;
   private buf: Token[] = [];
+  private head = 0;
   /** The last token taken, for the end of a node */
   private prevEnd = 0;
   /** Whether each function being parsed takes `...` (the chunk itself does) */
@@ -41,8 +42,9 @@ class Parser {
   // ---- tokens
 
   private peek(k = 0): Token {
-    while (this.buf.length <= k) this.buf.push(this.lexer.next());
-    return this.buf[k];
+    const need = this.head + k;
+    while (this.buf.length <= need) this.buf.push(this.lexer.next());
+    return this.buf[need];
   }
 
   private get tok(): Token {
@@ -51,7 +53,11 @@ class Parser {
 
   private take(): Token {
     const t = this.peek(0);
-    this.buf.shift();
+    this.head++;
+    if (this.head >= this.buf.length) {
+      this.buf.length = 0;
+      this.head = 0;
+    }
     this.prevEnd = t.end;
     return t;
   }
@@ -423,7 +429,8 @@ class Parser {
     let e: Expr;
     if (t.kind === "number") {
       this.take();
-      e = { kind: "Number", raw: t.value, value: Number(t.value.replace(/_/g, "")), start, end: t.end };
+      const numText = t.value.includes("_") ? t.value.replace(/_/g, "") : t.value;
+      e = { kind: "Number", raw: t.value, value: Number(numText), start, end: t.end };
     } else if (t.kind === "string") {
       this.take();
       e = { kind: "String", raw: t.value, ...stringOf(t.value), start, end: t.end };
@@ -757,6 +764,22 @@ export function stringValue(raw: string): string {
 
 /** A string token's value read as UTF-8, and as its bytes (one char each) to compare with */
 export function stringOf(raw: string): { value: string; bytes: string } {
+  // Fast path: plain quoted ASCII string with no escapes (overwhelming majority of string literals)
+  if (raw.charCodeAt(0) !== 91) {
+    const end = raw.length - 1;
+    let asciiPlain = true;
+    for (let i = 1; i < end; i++) {
+      const c = raw.charCodeAt(i);
+      if (c === 92 || c > 0x7f) {
+        asciiPlain = false;
+        break;
+      }
+    }
+    if (asciiPlain) {
+      const body = raw.slice(1, end);
+      return { value: body, bytes: body };
+    }
+  }
   const b = stringBytes(raw);
   return { value: b.toString("utf8"), bytes: b.toString("latin1") };
 }

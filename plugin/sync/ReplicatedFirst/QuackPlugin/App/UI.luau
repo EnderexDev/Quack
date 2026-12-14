@@ -10,6 +10,7 @@ local Config = require("../Config")
 local Enums = require("../Enums")
 
 local fusion = require("../Packages/fusion")
+local RobloxExternal = require("../Packages/.lpm/elttob_fusion/src/RobloxExternal")
 local Theme = require("./Theme")
 local Assets = require("./Assets")
 local Notifications = require("./Components/Notifications")
@@ -80,6 +81,7 @@ type QuackUI = {
 	rebuildServiceSet: () -> (),
 
 	isSyncEnabled: boolean,
+	_unloading: boolean,
 
 	quackWidget: DockWidgetPluginGui,
 	notify: Notifications.Notify,
@@ -102,6 +104,10 @@ type QuackUI = {
 	listTypeValue: fusion.Value<string>,
 
 	wsUrlRef: fusion.Value<TextBox?>,
+	wsUrlValue: fusion.Value<string>,
+	lastNotice: fusion.Value<string>,
+	placeEnabled: fusion.Value<boolean>,
+	placeName: fusion.Value<string>,
 	heartbeat: fusion.Value<number>,
 	batchIdleRef: fusion.Value<TextBox?>,
 	scriptDebounceRef: fusion.Value<TextBox?>,
@@ -122,6 +128,9 @@ type QuackUI = {
 	UpdateTrash: (QuackUI, { TrashRow }) -> (),
 	UpdateSyncState: (QuackUI, boolean) -> (),
 	UpdateHandshakeState: (QuackUI, boolean) -> (),
+	UpdatePlaceIgnored: (QuackUI, boolean) -> (),
+	UpdateWsUrl: (QuackUI, string) -> (),
+	UpdatePlaceName: (QuackUI, string) -> (),
 	UpdateConfig: (QuackUI) -> (),
 	SetSettingsScope: (QuackUI, any) -> (),
 	Notify: (QuackUI, string, number?, { Notifications.Action }?) -> (),
@@ -679,21 +688,9 @@ local function buildContent(self, scope: Scope, helpers)
 		}
 	end
 
-	-- game.Name is the place's internal name ("Place1"); the name people know comes from Roblox,
-	-- fetched once, with the internal one shown until it answers
-	local placeName = scope:Value(
-		if game.PlaceId == 0 then `{game.Name} (not saved to Roblox)` else `{game.Name} · {game.PlaceId}`
-	)
-	if game.PlaceId ~= 0 then
-		task.spawn(function()
-			local ok, info = pcall(function()
-				return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
-			end)
-			if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
-				placeName:set(`{info.Name} · {game.PlaceId}`)
-			end
-		end)
-	end
+	-- game.Name is the place's internal name ("Place1"); SyncSession fetches the public name once
+	-- from MarketplaceService and updates self.placeName via UpdatePlaceName
+	local placeName = self.placeName
 
 	local statusCard = scope:Box {
 		Size = UDim2.fromScale(1, 0),
@@ -1004,10 +1001,15 @@ function UI.new(plugin, callbacks, settingsScope, helpers): QuackUI
 
 	-- Track sync enabled state locally
 	self.isSyncEnabled = false
+	self._unloading = false
 
 	local scope = fusion.scoped(fusion, Components)
 	self.scope = scope
-	plugin.Unloading:Once(function() fusion.doCleanup(scope) end)
+	plugin.Unloading:Once(function()
+		self._unloading = true
+		fusion.doCleanup(scope)
+		pcall(RobloxExternal.stopScheduler)
+	end)
 
 	self.icon = scope:Value(self.LOGO)
 	self.isOpen = scope:Value(Config.AUTO_OPEN_MODAL and true or false)
@@ -1029,6 +1031,9 @@ function UI.new(plugin, callbacks, settingsScope, helpers): QuackUI
 	self.wsUrlValue = scope:Value(Config.WS_URL)
 	self.lastNotice = scope:Value("")
 	self.placeEnabled = scope:Value(not helpers.isPlaceIgnored())
+	self.placeName = scope:Value(
+		if game.PlaceId == 0 then `{game.Name} (not saved to Roblox)` else `{game.Name} · {game.PlaceId}`
+	)
 	self.heartbeat = scope:Value(Config.HEARTBEAT_INTERVAL)
 	self.batchIdleRef = scope:Value(nil)
 	self.scriptDebounceRef = scope:Value(nil)
@@ -1095,16 +1100,21 @@ end
 
 function UI:GetSyncState() return self.isSyncEnabled end
 
-function UI:UpdateTrash(rows: { TrashRow }) self.trashRows:set(rows) end
+function UI:UpdateTrash(rows: { TrashRow })
+	if self._unloading then return end
+	self.trashRows:set(rows)
+end
 
 function UI:UpdateSyncState(enabled: boolean)
 	self.isSyncEnabled = enabled
+	if self._unloading then return end
 	self.syncEnabled:set(enabled)
 	self.icon:set(if enabled then self.LOGO_SYNCED else self.LOGO)
 	if not enabled then self.handshakeComplete:set(false) end
 end
 
 function UI:UpdateHandshakeState(complete: boolean)
+	if self._unloading then return end
 	self.handshakeComplete:set(complete)
 	-- A refusal or setup notice from before the connect no longer applies
 	if complete then self.lastNotice:set("") end
@@ -1114,11 +1124,23 @@ end
 	Shows a pop-up notification for `timeout` seconds with optional `actions` buttons, unless notifications are disabled.
 ]=]
 function UI:UpdatePlaceIgnored(ignored: boolean)
+	if self._unloading then return end
 	self.placeEnabled:set(not ignored)
 	self.lastNotice:set(if ignored then "Syncing is off for this place." else "")
 end
 
+function UI:UpdateWsUrl(url: string)
+	if self._unloading then return end
+	self.wsUrlValue:set(url)
+end
+
+function UI:UpdatePlaceName(name: string)
+	if self._unloading or name == "" then return end
+	self.placeName:set(if game.PlaceId == 0 then name else `{name} · {game.PlaceId}`)
+end
+
 function UI:Notify(text: string, timeout: number?, actions: { Notifications.Action }?)
+	if self._unloading then return end
 	-- Quack: the status card keeps the last notice even with pop-ups off
 	self.lastNotice:set(text)
 	if not Config.NOTIFICATIONS then return end
@@ -1127,11 +1149,13 @@ end
 
 function UI:SetSettingsScope(scope)
 	self.settingsScope = scope
+	if self._unloading then return end
 	self.settingsScopeValue:set(if scope == Enums.scope.GLOBAL then "Global" else "Project")
 end
 
 function UI:UpdateConfig()
 	self = self :: QuackUI
+	if self._unloading then return end
 
 	self.autoConnect:set(Config.AUTO_CONNECT)
 	self.debugMode:set(Config.DEBUG_MODE)

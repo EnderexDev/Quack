@@ -55,6 +55,8 @@ export type Trash = typeof(setmetatable(
 		entries: { Entry },
 		nextId: number,
 		onChanged: (kept: Entry?) -> (),
+		timers: { [thread]: boolean },
+		destroyed: boolean,
 	},
 	Trash
 ))
@@ -70,8 +72,31 @@ function Trash.new(onChanged: (kept: Entry?) -> ()): Trash
 		entries = {},
 		nextId = 0,
 		onChanged = onChanged,
+		timers = {},
+		destroyed = false,
 	}, Trash)
 	return self
+end
+
+local function destroyCopy(entry: Entry)
+	if entry.copy and entry.copy.Parent == nil then
+		pcall(function() (entry.copy :: Instance):Destroy() end)
+	end
+	entry.copy = nil
+end
+
+function Trash.destroy(self: Trash)
+	self.destroyed = true
+	for thread in self.timers do
+		pcall(task.cancel, thread)
+	end
+	table.clear(self.timers)
+	for _, entry in self.entries do
+		destroyCopy(entry)
+	end
+	table.clear(self.entries)
+	table.clear(self.pending)
+	table.clear(self.recentAdds)
 end
 
 --- Notes where an instance is now; call it whenever a tracked one appears or moves
@@ -126,11 +151,17 @@ function Trash.pathOf(self: Trash, instance: Instance): { string }
 	-- would go A, B, A... forever. A repeat means the path is not known (restore then refuses)
 	local seen: { [Instance]: boolean } = {}
 	local current: Instance? = instance
+	local len = 0
 	while current and current ~= game do
 		if seen[current] then return {} end
 		seen[current] = true
-		table.insert(names, 1, current.Name)
+		len += 1
+		names[len] = current.Name
 		current = current.Parent or self.parentOf[current]
+	end
+	for i = 1, len // 2 do
+		local j = len - i + 1
+		names[i], names[j] = names[j], names[i]
 	end
 	return names
 end
@@ -256,17 +287,25 @@ function Trash.flush(self: Trash)
 		-- Announced once it is clear it left: not back by Ctrl+Z, not moved (removed and added
 		-- again elsewhere) in the meantime. The list shows it from now on either way.
 		-- Only the id is held by these delays: a copy the caps drop is let go at once
-		task.delay(Trash.MOVED_SECONDS, function()
+		local announceThread: thread
+		announceThread = task.delay(Trash.MOVED_SECONDS, function()
+			self.timers[announceThread] = nil
+			if self.destroyed then return end
 			self:prune()
 			local found = self:find(id)
 			if found and not self:reappeared(found) then self.onChanged(found) end
 		end)
-		task.delay(Trash.KEEP_SECONDS + 1, function()
+		self.timers[announceThread] = true
+		local expireThread: thread
+		expireThread = task.delay(Trash.KEEP_SECONDS + 1, function()
+			self.timers[expireThread] = nil
+			if self.destroyed then return end
 			if self:find(id) then
 				self:prune()
 				self.onChanged(nil)
 			end
 		end)
+		self.timers[expireThread] = true
 	end
 	if kept then
 		self:prune()
@@ -284,8 +323,14 @@ function Trash.prune(self: Trash)
 	local keptInstances = 0
 	local entries = {}
 	for _, entry in self.entries do
-		if now - entry.at > Trash.KEEP_SECONDS or isBack(entry) then continue end
-		if #entries >= Trash.MAX_ENTRIES or keptInstances + entry.count > Trash.MAX_KEPT_INSTANCES then continue end
+		if now - entry.at > Trash.KEEP_SECONDS or isBack(entry) then
+			destroyCopy(entry)
+			continue
+		end
+		if #entries >= Trash.MAX_ENTRIES or keptInstances + entry.count > Trash.MAX_KEPT_INSTANCES then
+			destroyCopy(entry)
+			continue
+		end
 		keptInstances += entry.count
 		table.insert(entries, entry)
 	end
@@ -348,9 +393,13 @@ function Trash.restore(self: Trash, id: number): (boolean, string)
 		-- A destroyed original refuses a new Parent; a whole one keeps its identity
 		local reparented = #entry.original:GetChildren() > 0
 			and pcall(function() entry.original.Parent = parent end)
-		if reparented then return entry.original end
+		if reparented then
+			destroyCopy(entry)
+			return entry.original
+		end
 		local copy = entry.copy :: Instance
 		copy.Parent = parent
+		entry.copy = nil
 		return copy
 	end)
 	if recording then

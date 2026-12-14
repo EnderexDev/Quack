@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadProject, type AnalyzeOptions } from "../analyze/analyze.js";
-import { borrowedSourcemap } from "../analyze/command.js";
+import { borrowedSourcemap } from "../analyze/locator.js";
 import { treeFromProject } from "../analyze/project.js";
 import { fileKey } from "../analyze/tree.js";
 import { findSpecs, SETUP_FILE, TESTS_DIR, type SpecFile } from "./project.js";
@@ -59,7 +59,12 @@ export function reached(root: string, specs: SpecFile[], files: string[], requir
   for (const [from, deps] of requires) {
     for (const dep of deps) {
       const key = fileKey(dep);
-      requiredBy.set(key, [...(requiredBy.get(key) ?? []), from]);
+      let list = requiredBy.get(key);
+      if (!list) {
+        list = [];
+        requiredBy.set(key, list);
+      }
+      list.push(from);
     }
   }
   const seen = new Set<string>();
@@ -81,14 +86,20 @@ export function requiresOf(root: string, options: AnalyzeOptions): Map<string, s
   const project = loadProject(root, { ...options, extraFiles: tests });
   const requires = project.requires();
   for (const file of tests) {
-    let text: string;
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch {
-      continue;
+    let text = project.sourceOf?.(file);
+    if (text === undefined) {
+      try {
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
     }
+    const extra = stringRequires(file, text);
+    if (!extra.length) continue;
     const key = fileKey(file);
-    requires.set(key, [...(requires.get(key) ?? []), ...stringRequires(file, text)]);
+    const existing = requires.get(key);
+    if (existing) existing.push(...extra);
+    else requires.set(key, extra);
   }
   return requires;
 }

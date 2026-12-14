@@ -93,12 +93,16 @@ function askHub(port: number, files: string[], timeoutMs: number): Promise<any> 
 }
 
 /** Quack Test: the specs the edited files reach, run in the hub */
-function askTests(port: number, files: string[], timeoutMs: number): Promise<any> {
-  return post(port, "/api/test", { files, feature: "edit" }, timeoutMs);
+function askTests(port: number, files: string[], timeoutMs: number, signal?: AbortSignal): Promise<any> {
+  return post(port, "/api/test", { files, feature: "edit" }, timeoutMs, signal);
 }
 
-function post(port: number, pathname: string, payload: object, timeoutMs: number): Promise<any> {
+function post(port: number, pathname: string, payload: object, timeoutMs: number, signal?: AbortSignal): Promise<any> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("aborted"));
+      return;
+    }
     const body = JSON.stringify(payload);
     const req = http.request(
       { host: "127.0.0.1", port, method: "POST", path: pathname, timeout: timeoutMs, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } },
@@ -106,6 +110,7 @@ function post(port: number, pathname: string, payload: object, timeoutMs: number
         const chunks: Buffer[] = [];
         res.on("data", (c: Buffer) => chunks.push(c));
         res.on("end", () => {
+          cleanup();
           try {
             if (res.statusCode !== 200) throw new Error(`hub answered ${res.statusCode}`);
             resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
@@ -113,11 +118,20 @@ function post(port: number, pathname: string, payload: object, timeoutMs: number
             reject(error);
           }
         });
-        res.on("error", reject);
+        res.on("error", (err) => {
+          cleanup();
+          reject(err);
+        });
       },
     );
+    const onAbort = () => req.destroy(new Error("aborted"));
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+    signal?.addEventListener("abort", onAbort, { once: true });
     req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", reject);
+    req.on("error", (err) => {
+      cleanup();
+      reject(err);
+    });
     req.end(body);
   });
 }
@@ -129,7 +143,7 @@ function post(port: number, pathname: string, payload: object, timeoutMs: number
  */
 export async function reviewAnswer(
   stdin: string,
-  options: { client: ReviewClient; port: number; timeoutMs?: number; ask?: typeof askHub; askTests?: typeof askTests; testsWaitMs?: number },
+  options: { client: ReviewClient; port: number; timeoutMs?: number; ask?: typeof askHub; askTests?: (port: number, files: string[], timeoutMs: number, signal?: AbortSignal) => Promise<any>; testsWaitMs?: number },
 ): Promise<string> {
   const empty = reviewOutput(options.client, "");
   try {
@@ -140,12 +154,24 @@ export async function reviewAnswer(
     // longer than this, and the run goes on in the hub
     const testsWait = options.testsWaitMs ?? TESTS_WAIT_MS;
     let late = false;
+    const testsAbort = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    const testsPromise = (options.askTests ?? askTests)(options.port, files, timeout, testsAbort.signal)
+      .catch(() => null)
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    const waitPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        late = true;
+        testsAbort.abort();
+        resolve(null);
+      }, testsWait);
+      timer.unref();
+    });
     const [analysis, tests] = await Promise.all([
       (options.ask ?? askHub)(options.port, files, timeout).catch(() => null),
-      Promise.race([
-        (options.askTests ?? askTests)(options.port, files, timeout).catch(() => null),
-        new Promise<null>((resolve) => setTimeout(() => ((late = true), resolve(null)), testsWait).unref()),
-      ]),
+      Promise.race([testsPromise, waitPromise]),
     ]);
     const testsPart = tests && !tests.disabled && Array.isArray(tests.reports) ? editText(tests.reports) : late ? `Quack Test was still running the specs this edit reaches after ${Math.round(testsWait / 1000)} s: \`quack test\` runs them and waits.` : "";
     const parts = [analysis && !analysis.disabled ? reviewText(analysis) : "", testsPart].filter(Boolean);

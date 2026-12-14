@@ -11,7 +11,6 @@ SyncSession.__index = SyncSession
 
 -- Services
 local HttpService = game:GetService("HttpService")
-local RunService = game:GetService("RunService")
 local ScriptEditorService = game:GetService("ScriptEditorService")
 
 -- Modules
@@ -38,7 +37,8 @@ export type SyncSession = {
 	wsClient: WebSocketClient.WebSocketClient?,
 	trackedInstances: { [Instance]: string },
 	guidMap: { [string]: Instance },
-	usedGuids: { [string]: boolean },
+	trackedScripts: { [string]: Instance },
+	instanceConnections: { [Instance]: { RBXScriptConnection } },
 	lastHeartbeat: number,
 	lastSyncedSource: { [string]: string },
 	lastInstanceUpdate: { [string]: { key: string, t: number } },
@@ -61,7 +61,8 @@ export type SyncSession = {
 
 	-- Methods
 	startSync: (self: SyncSession, suppressInfo: boolean?) -> (),
-	stopSync: (self: SyncSession, dontRelayDisconnect: boolean?) -> (),
+	stopSync: (self: SyncSession, dontRelayDisconnect: boolean?, silent: boolean?) -> (),
+	destroy: (self: SyncSession) -> (),
 	openLink: (self: SyncSession) -> boolean,
 	goOffline: (self: SyncSession) -> (),
 	reloadSourcemap: (self: SyncSession) -> (),
@@ -86,6 +87,7 @@ export type SyncSession = {
 	-- watchdog mid-wait, can disconnect it too
 	_autoConnectHandshakeConn: RBXScriptConnection?,
 	_handshakeBindable: BindableEvent?,
+	_disconnectBindable: BindableEvent?,
 	_suppressAutoConnectLogs: boolean?,
 	_sessionId: string?,
 	_placeName: string?,
@@ -111,7 +113,11 @@ export type SyncSession = {
 	_playSwap: { [string]: { { branch: string, place: string, at: number } } },
 	-- True while sendFullSnapshot walks the place: changes wait in the queues until it is sent
 	_snapshotInProgress: boolean?,
+	_omitPaths: boolean?,
 	_batchFlushThread: thread?,
+	_batchLastQueuedAt: number,
+	_heartbeatThread: thread?,
+	_offlineThread: thread?,
 }
 
 -- Constants
@@ -198,6 +204,7 @@ function SyncSession:rebuildServiceSet() QuackService.rebuildServiceSet(self.ser
 
 function SyncSession:setUI(ui)
 	self.ui = ui
+	if self._placeName and ui and ui.UpdatePlaceName then ui:UpdatePlaceName(self._placeName) end
 	self:refreshTrash()
 end
 
@@ -242,6 +249,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			local ok, info = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end)
 			if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
 				self._placeName = info.Name
+				if self.ui and self.ui.UpdatePlaceName then self.ui:UpdatePlaceName(info.Name) end
 			end
 		end)
 	end
@@ -250,7 +258,8 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 	self.wsClient = nil
 	self.trackedInstances = {}
 	self.guidMap = {}
-	self.usedGuids = {}
+	self.trackedScripts = {}
+	self.instanceConnections = {}
 	self.lastHeartbeat = 0
 	-- Quack: verify_sync finds each script by the guid the daemon knows it by
 	StudioTools.setGuidResolver(function(guid: string): Instance? return self.guidMap[guid] end)
@@ -289,6 +298,11 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 	-- Auto-connect helpers
 	self._autoConnectThread = nil
 	self._handshakeBindable = Instance.new("BindableEvent")
+	self._disconnectBindable = Instance.new("BindableEvent")
+	self._batchLastQueuedAt = 0
+	self._omitPaths = false
+	self._heartbeatThread = nil
+	self._offlineThread = nil
 
 	self:rebuildServiceSet()
 
@@ -517,18 +531,25 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 	local function scheduleBatchFlush()
 		if not self.batchingEnabled then return end
+		self._batchLastQueuedAt = os.clock()
+		-- Quack: reuse one sleeping thread across rapid bursts instead of spawning & canceling a
+		-- task.delay for every single change (e.g. pasting 2,000 parts in one frame).
+		if self._batchFlushThread then return end
 
-		self.batchFlushToken += 1
 		local token = self.batchFlushToken
-
-		-- Quack: one pending flush at a time. Each change used to leave its own delayed task alive
-		-- until it fired (2000 new parts = 2000 tasks); the previous one is cancelled instead.
-		if self._batchFlushThread then
-			pcall(task.cancel, self._batchFlushThread)
-		end
-		self._batchFlushThread = task.delay(safeGetNumber(self.config.BATCH_IDLE_WINDOW, 0.1), function()
+		self._batchFlushThread = task.spawn(function()
+			while true do
+				local idleWindow = safeGetNumber(self.config.BATCH_IDLE_WINDOW, 0.1)
+				local remaining = idleWindow - (os.clock() - self._batchLastQueuedAt)
+				if remaining <= 0 then break end
+				task.wait(remaining)
+				if not self.syncEnabled or not self.batchingEnabled or token ~= self.batchFlushToken then
+					self._batchFlushThread = nil
+					return
+				end
+			end
 			self._batchFlushThread = nil
-			if token ~= self.batchFlushToken then return end
+			if not self.syncEnabled or not self.batchingEnabled or token ~= self.batchFlushToken then return end
 			flushOutboundQueues()
 		end)
 	end
@@ -544,6 +565,26 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		scheduleBatchFlush()
 	end
 
+	local function scheduleScriptDebounce(guid: string, token: number)
+		self.scriptChangeDebounceThreadByGuid[guid] = task.delay(
+			safeGetNumber(self.config.SCRIPT_CHANGE_DEBOUNCE, 0.35),
+			function()
+				self.scriptChangeDebounceThreadByGuid[guid] = nil
+				if not self.syncEnabled then return end
+				if self.scriptChangeDebounceTokenByGuid[guid] ~= token then return end
+				if not self.pendingScriptChanges[guid] then return end
+				if self.suppressOutbound then
+					-- An unrelated operation briefly held outbound off; reschedule instead of dropping the edit
+					scheduleScriptDebounce(guid, token)
+					return
+				end
+
+				self.pendingScriptChangeReady[guid] = true
+				scheduleBatchFlush()
+			end
+		)
+	end
+
 	local function queueScriptChange(payload)
 		if self.suppressOutbound or not self.syncEnabled then return end
 		if not payload or not payload.guid then return end
@@ -557,15 +598,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		-- Quack: one pending debounce per script; fast typing used to leave one task per keystroke
 		local previous = self.scriptChangeDebounceThreadByGuid[payload.guid]
 		if previous then pcall(task.cancel, previous) end
-		self.scriptChangeDebounceThreadByGuid[payload.guid] = task.delay(safeGetNumber(self.config.SCRIPT_CHANGE_DEBOUNCE, 0.35), function()
-			self.scriptChangeDebounceThreadByGuid[payload.guid] = nil
-			if not self.syncEnabled or self.suppressOutbound then return end
-			if self.scriptChangeDebounceTokenByGuid[payload.guid] ~= token then return end
-			if not self.pendingScriptChanges[payload.guid] then return end
-
-			self.pendingScriptChangeReady[payload.guid] = true
-			scheduleBatchFlush()
-		end)
+		scheduleScriptDebounce(payload.guid, token)
 	end
 
 	local function queueDeletion(guid: string)
@@ -600,7 +633,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			instance,
 			self.trackedInstances,
 			self.guidMap,
-			self.usedGuids,
+			nil,
 			self.lastInstanceUpdate
 		)
 		if not data then return end
@@ -608,6 +641,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		local guid = data.guid
 		self.trackedInstances[instance] = guid
 		self.guidMap[guid] = instance
+		if QuackService.isScript(instance) then self.trackedScripts[guid] = instance end
 
 		queueInstanceUpdate(data, isReply)
 	end
@@ -621,7 +655,8 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 	local function onScriptChanged(changedScript: Script | LocalScript | ModuleScript)
 		if self.suppressOutbound or not shouldSync(changedScript) then return end
 
-		local guid = QuackService.getOrCreateGUID(changedScript, self.trackedInstances, self.guidMap, self.usedGuids)
+		local guid = QuackService.getOrCreateGUID(changedScript, self.trackedInstances, self.guidMap, nil)
+		self.trackedScripts[guid] = changedScript
 		local source = ScriptEditorService:GetEditorSource(changedScript)
 
 		-- Quack: text equal to what Studio and the daemon last agreed on is an echo (a patch landing)
@@ -747,20 +782,51 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		end
 	end
 
+	local function detachListeners(instance: Instance)
+		self.listenerAttachedInstances[instance] = nil
+		local conns = self.instanceConnections[instance]
+		if conns then
+			self.instanceConnections[instance] = nil
+			for _, conn in ipairs(conns) do
+				conn:Disconnect()
+			end
+		end
+	end
+
+	local function clearGuidState(guid: string)
+		self.guidMap[guid] = nil
+		self.trackedScripts[guid] = nil
+		-- Moved out and straight back within the 50 ms dedup window: the update that brings it
+		-- back has the same path as the one before the delete and was dropped as a duplicate
+		self.lastInstanceUpdate[guid] = nil
+		self.lastSyncedSource[guid] = nil
+		self._recentScriptSends[guid] = nil
+		self._playSwap[guid] = nil
+		self.pendingInstanceUpdates[guid] = nil
+		self.pendingScriptChanges[guid] = nil
+		self.pendingScriptChangeReady[guid] = nil
+		self.scriptChangeDebounceTokenByGuid[guid] = nil
+		local thread = self.scriptChangeDebounceThreadByGuid[guid]
+		if thread then
+			self.scriptChangeDebounceThreadByGuid[guid] = nil
+			pcall(task.cancel, thread)
+		end
+	end
+
 	local function onInstanceRemoved(instance)
 		if self.suppressOutbound then return end
-		if not self.trackedInstances[instance] then return end
+		if not self.trackedInstances[instance] then
+			detachListeners(instance)
+			return
+		end
 
 		local guid = self.trackedInstances[instance]
 		if not guid then guid = instance:GetDebugId(16) end
 		if not guid then return end
 
 		self.trackedInstances[instance] = nil
-		self.guidMap[guid] = nil
-		self.usedGuids[guid] = nil
-		-- Moved out and straight back within the 50 ms dedup window: the update that brings it
-		-- back has the same path as the one before the delete and was dropped as a duplicate
-		self.lastInstanceUpdate[guid] = nil
+		detachListeners(instance)
+		clearGuidState(guid)
 
 		queueDeletion(guid)
 	end
@@ -777,15 +843,11 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 	]=]
 	local function forgetDescendants(instance: Instance)
 		for _, item in instance:GetDescendants() do
+			detachListeners(item)
 			local guid = self.trackedInstances[item]
 			if not guid then continue end
 			self.trackedInstances[item] = nil
-			self.guidMap[guid] = nil
-			self.usedGuids[guid] = nil
-			self.lastInstanceUpdate[guid] = nil
-			self.pendingInstanceUpdates[guid] = nil
-			self.pendingScriptChanges[guid] = nil
-			self.pendingScriptChangeReady[guid] = nil
+			clearGuidState(guid)
 		end
 	end
 
@@ -808,11 +870,8 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		forgetDescendants(instance)
 		local guid = self.trackedInstances[instance] or instance:GetDebugId(16)
 		self.trackedInstances[instance] = nil
-		self.guidMap[guid] = nil
-		self.usedGuids[guid] = nil
-		self.lastInstanceUpdate[guid] = nil
-		self.pendingScriptChanges[guid] = nil
-		self.pendingScriptChangeReady[guid] = nil
+		detachListeners(instance)
+		clearGuidState(guid)
 		queueDeletion(guid)
 	end
 
@@ -845,23 +904,23 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		if self.listenerAttachedInstances[instance] then return end
 		self.listenerAttachedInstances[instance] = true
 
-		local nameConnnection = instance:GetPropertyChangedSignal("Name"):Connect(function()
+		local nameConnection = instance:GetPropertyChangedSignal("Name"):Connect(function()
 			if not shouldIncludeInSnapshot(instance) then return end
 			sendInstanceUpdateDedup(instance)
 		end)
-		table.insert(self.connections, nameConnnection)
 
 		local parentConnection = instance:GetPropertyChangedSignal("Parent"):Connect(function()
 			onParentChanged(instance)
 		end)
-		table.insert(self.connections, parentConnection)
 
 		if QuackService.isScript(instance) then
 			local sourceConnection = (instance :: Script):GetPropertyChangedSignal("Source"):Connect(function()
 				if not self.syncEnabled or not shouldIncludeInSnapshot(instance) then return end
 				onScriptChanged(instance :: Script)
 			end)
-			table.insert(self.connections, sourceConnection)
+			self.instanceConnections[instance] = { nameConnection, parentConnection, sourceConnection }
+		else
+			self.instanceConnections[instance] = { nameConnection, parentConnection }
 		end
 	end
 
@@ -888,12 +947,18 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			instance,
 			self.trackedInstances,
 			self.guidMap,
-			self.usedGuids,
+			nil,
 			self.lastInstanceUpdate
 		)
 		if data then
 			self.trackedInstances[instance] = data.guid
 			self.guidMap[data.guid] = instance
+			if QuackService.isScript(instance) then
+				self.trackedScripts[data.guid] = instance
+				if data.source ~= nil and self.lastSyncedSource[data.guid] == nil then
+					self.lastSyncedSource[data.guid] = data.source
+				end
+			end
 			self.pendingInstanceUpdates[data.guid] = data
 			-- Back after a delete still waiting to go out, which the flush would send after this
 			self.pendingDeletes[data.guid] = nil
@@ -1003,6 +1068,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		-- A daemon that rebuilds each path from the parent's asks for none: 25 of the 64 MB a
 		-- 261k-instance place sent (measured 20/10/26). Older daemons do not ask and get them
 		local omitPaths = options and options.omitPaths == true
+		self._omitPaths = omitPaths
 		local includeAncestorsOfScripts: { [Instance]: boolean } = {}
 
 		if scriptsAndDescendantsOnly then
@@ -1019,7 +1085,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 		self.trackedInstances = {}
 		self.guidMap = {}
-		self.usedGuids = {}
+		self.trackedScripts = {}
 		self._snapshotInProgress = true
 		table.clear(leftSyncedArea)
 
@@ -1035,15 +1101,17 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		local itemChangedConnection = game.ItemChanged:Connect(function(_, property)
 			if property == "Name" or property == "Parent" then structureChanged = true end
 		end)
-		local queue = {}
+		local queue: { [number]: any } = {}
+		local queueTail = 0
 		for _, service in ipairs(game:GetChildren()) do
 			if shouldIncludeInSnapshot(service) then
-				table.insert(queue, {
+				queueTail += 1
+				queue[queueTail] = {
 					instance = service,
 					hasScriptAncestor = false,
 					fullName = service:GetFullName(),
-					path = { service.Name },
-				})
+					path = if omitPaths then nil else { service.Name },
+				}
 			end
 		end
 
@@ -1058,7 +1126,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			end
 		end
 		local index = 1
-		while index <= #queue do
+		while index <= queueTail do
 			if not self.syncEnabled then
 				itemChangedConnection:Disconnect()
 				self._snapshotInProgress = false
@@ -1067,6 +1135,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			end
 
 			local queued = queue[index]
+			queue[index] = nil
 			local instance = queued.instance
 			index += 1
 
@@ -1080,7 +1149,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 					continue
 				end
 				queued.fullName = instance:GetFullName()
-				queued.path = QuackService.getInstancePath(instance) or queued.path
+				if not omitPaths then queued.path = QuackService.getInstancePath(instance) or queued.path end
 				local scriptAbove = false
 				local ancestor = instance.Parent
 				while ancestor and ancestor ~= game do
@@ -1102,18 +1171,19 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			end
 
 			if includeByMode then
-				local data = QuackService.instanceToData(instance, self.trackedInstances, self.guidMap, self.usedGuids, {
+				local data = QuackService.instanceToData(instance, self.trackedInstances, self.guidMap, nil, {
 					includeProperties = includeProperties,
 					path = queued.path,
+					omitPath = omitPaths,
 				})
 				if data then
-					if omitPaths then data.path = nil end
 					table.insert(instances, data)
 
 					self.trackedInstances[instance] = data.guid
 					self.guidMap[data.guid] = instance
 
 					if isScript then
+						self.trackedScripts[data.guid] = instance
 						scriptCount += 1
 					end
 				end
@@ -1122,14 +1192,18 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			for _, child in ipairs(instance:GetChildren()) do
 				local childFullName = queued.fullName .. "." .. child.Name
 				if not QuackService.isChildExcluded(child, childFullName, instance) then
-					local childPath = table.clone(queued.path)
-					table.insert(childPath, child.Name)
-					table.insert(queue, {
+					local childPath = nil
+					if not omitPaths and queued.path then
+						childPath = table.clone(queued.path)
+						table.insert(childPath, child.Name)
+					end
+					queueTail += 1
+					queue[queueTail] = {
 						instance = child,
 						hasScriptAncestor = hasScriptAncestor or isScript,
 						fullName = childFullName,
 						path = childPath,
-					})
+					}
 				end
 				-- Also between children: one folder with tens of thousands of them would otherwise
 				-- hold Studio for the whole list
@@ -1139,10 +1213,15 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			yieldIfSliceDone()
 		end
 		itemChangedConnection:Disconnect()
+		queue = {}
 
 		local sent = sendMessage("fullSnapshot", { data = instances, placeId = game.PlaceId })
 		if not sent then
-			-- Full snapshot encoding failed; find and exclude the problematic instance(s)
+			if not (self.wsClient and self.wsClient.connected) then
+				self._snapshotInProgress = false
+				return
+			end
+			-- Full snapshot encoding failed while connected; find and exclude the problematic instance(s)
 			self:infoPrint("Full snapshot encoding failed! Scanning for non-encodable instances...")
 			local filteredInstances = {}
 			for _, instanceData in ipairs(instances) do
@@ -1265,11 +1344,16 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 		local oldGuid = self.trackedInstances[existing]
 		self.trackedInstances[existing] = nil
+		detachListeners(existing)
 		pcall(function() existing:Destroy() end)
 		if oldGuid then
 			self.trackedInstances[instance] = oldGuid
 			self.guidMap[oldGuid] = instance
-			self.usedGuids[oldGuid] = true
+			if QuackService.isScript(instance) then
+				self.trackedScripts[oldGuid] = instance
+			else
+				self.trackedScripts[oldGuid] = nil
+			end
 		end
 
 		return instance, nil
@@ -1403,8 +1487,9 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 							instance,
 							self.trackedInstances,
 							self.guidMap,
-							self.usedGuids
+							nil
 						)
+						self.trackedScripts[createdGuid] = instance
 						self.lastSyncedSource[createdGuid] = message.source
 						-- A script made in this call (not one already there) has no tab anywhere yet
 						QuackService.setScriptSource(instance :: Script, message.source, { fresh = instance ~= existing })
@@ -1428,92 +1513,94 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			self:debugPrint("Delete instance requested from filesystem")
 			setOutboundSuppressed(true)
 
-			local targetInst: Instance? = nil
+			local deleteOk, deleteErr = pcall(function()
+				local targetInst: Instance? = nil
 
-			if type(message.guid) == "string" and message.guid ~= "" then targetInst = self.guidMap[message.guid] end
+				if type(message.guid) == "string" and message.guid ~= "" then targetInst = self.guidMap[message.guid] end
 
-			if not targetInst and type(message.path) == "table" and #message.path > 0 then
-				local current: Instance = game
-				local resolvedFully = true
-				for index, segment in ipairs(message.path) do
-					if type(segment) ~= "string" then
-						resolvedFully = false
-						break
+				if not targetInst and type(message.path) == "table" and #message.path > 0 then
+					local current: Instance = game
+					local resolvedFully = true
+					for index, segment in ipairs(message.path) do
+						if type(segment) ~= "string" then
+							resolvedFully = false
+							break
+						end
+						local nextNode: Instance? = nil
+						if index == 1 then
+							local okService, service = pcall(function() return game:GetService(segment) end)
+							if okService and service then nextNode = service end
+						end
+						if not nextNode then nextNode = current:FindFirstChild(segment) end
+						if not nextNode then
+							resolvedFully = false
+							break
+						end
+						current = nextNode
 					end
-					local nextNode: Instance? = nil
-					if index == 1 then
-						local okService, service = pcall(function() return game:GetService(segment) end)
-						if okService and service then nextNode = service end
-					end
-					if not nextNode then nextNode = current:FindFirstChild(segment) end
-					if not nextNode then
-						resolvedFully = false
-						break
-					end
-					current = nextNode
+					-- Only delete when the ENTIRE path resolves to the intended leaf.
+					-- If the leaf is gone (e.g. a rename produced a stale delete-by-path),
+					-- we must NOT fall back to destroying the nearest ancestor folder.
+					if resolvedFully and current ~= game then targetInst = current end
 				end
-				-- Only delete when the ENTIRE path resolves to the intended leaf.
-				-- If the leaf is gone (e.g. a rename produced a stale delete-by-path),
-				-- we must NOT fall back to destroying the nearest ancestor folder.
-				if resolvedFully and current ~= game then targetInst = current end
-			end
 
-			-- A delete by path (no guid) comes from a folder or file gone from disk that the daemon's
-			-- tree did not know. A container holding Parts, Models or GUIs was never on disk, so a
-			-- folder going away cannot mean it (Workspace.Worlds.0 of the Anime Astral copy, 06/11/26)
-			-- Breadth first with GetChildren, stopping at the first one: a world holds tens of
-			-- thousands of Parts, and GetDescendants would list them all before the first check
-			local unfiled: Instance? = nil
-			if targetInst and not self.guidMap[message.guid or ""] and not targetInst:IsA("LuaSourceContainer") then
-				local queue = { targetInst }
-				local head = 1
-				while head <= #queue and not unfiled do
-					local current = queue[head]
-					head += 1
-					if not current:IsA("Folder") and not current:IsA("LuaSourceContainer") then
-						unfiled = current
-					else
-						for _, child in ipairs(current:GetChildren()) do
-							table.insert(queue, child)
+				-- A delete by path (no guid) comes from a folder or file gone from disk that the daemon's
+				-- tree did not know. A container holding Parts, Models or GUIs was never on disk, so a
+				-- folder going away cannot mean it (Workspace.Worlds.0 of the Anime Astral copy, 06/11/26)
+				-- Breadth first with GetChildren, stopping at the first one: a world holds tens of
+				-- thousands of Parts, and GetDescendants would list them all before the first check
+				local unfiled: Instance? = nil
+				if targetInst and not self.guidMap[message.guid or ""] and not targetInst:IsA("LuaSourceContainer") then
+					local queue = { targetInst }
+					local head = 1
+					while head <= #queue and not unfiled do
+						local current = queue[head]
+						head += 1
+						if not current:IsA("Folder") and not current:IsA("LuaSourceContainer") then
+							unfiled = current
+						else
+							for _, child in ipairs(current:GetChildren()) do
+								table.insert(queue, child)
+							end
 						end
 					end
 				end
-			end
 
-			if unfiled and targetInst then
-				warn(
-					`[Quack]: Kept {targetInst:GetFullName()}: its folder left the disk, but it holds instances with no file ({unfiled:GetFullName()}). Delete it in Studio if that was meant.`
-				)
-			elseif targetInst and not QuackService.isProtectedRobloxContainer(targetInst) then
-				local name = targetInst.Name
+				if unfiled and targetInst then
+					warn(
+						`[Quack]: Kept {targetInst:GetFullName()}: its folder left the disk, but it holds instances with no file ({unfiled:GetFullName()}). Delete it in Studio if that was meant.`
+					)
+				elseif targetInst and not QuackService.isProtectedRobloxContainer(targetInst) then
+					local name = targetInst.Name
 
-				-- Clear tracking state for the whole subtree before destroying it.
-				-- Outbound suppression is active here, so onInstanceRemoved (which
-				-- normally does this cleanup) won't run for any descendant, leaving
-				-- ghost entries pointing at now-destroyed instances otherwise.
-				local function clearTracking(inst: Instance)
-					local instGuid = self.trackedInstances[inst]
-					if instGuid then
-						self.trackedInstances[inst] = nil
-						self.guidMap[instGuid] = nil
-						self.usedGuids[instGuid] = nil
+					-- Clear tracking state for the whole subtree before destroying it.
+					-- Outbound suppression is active here, so onInstanceRemoved (which
+					-- normally does this cleanup) won't run for any descendant, leaving
+					-- ghost entries pointing at now-destroyed instances otherwise.
+					local function clearTracking(inst: Instance)
+						local instGuid = self.trackedInstances[inst]
+						if instGuid then
+							self.trackedInstances[inst] = nil
+							clearGuidState(instGuid)
+						end
+						detachListeners(inst)
 					end
-					self.listenerAttachedInstances[inst] = nil
-				end
-				clearTracking(targetInst)
-				for _, descendant in ipairs(targetInst:GetDescendants()) do
-					clearTracking(descendant)
-				end
+					clearTracking(targetInst)
+					for _, descendant in ipairs(targetInst:GetDescendants()) do
+						clearTracking(descendant)
+					end
 
-				pcall(function() targetInst:Destroy() end)
-				self:infoPrint(`Deleted instance from filesystem: {name}`)
-			elseif targetInst then -- The target instance is protected
-				warn("[Quack]: Refused to delete protected container:", targetInst:GetFullName())
-			else
-				warn("[Quack]: Delete requested from filesystem but the target was not found")
-			end
+					pcall(function() targetInst:Destroy() end)
+					self:infoPrint(`Deleted instance from filesystem: {name}`)
+				elseif targetInst then -- The target instance is protected
+					warn("[Quack]: Refused to delete protected container:", targetInst:GetFullName())
+				else
+					warn("[Quack]: Delete requested from filesystem but the target was not found")
+				end
+			end)
 
 			setOutboundSuppressed(false)
+			if not deleteOk then warn("[Quack]: Failed to delete instance from filesystem:", deleteErr) end
 		elseif message.type == "moveInstance" then
 			self:debugPrint("Move instance requested from filesystem:", message.guid, message.name)
 			setOutboundSuppressed(true)
@@ -1590,8 +1677,8 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 					end
 				end
 				-- An edit made in Studio while the swap held (outbound was off) still goes out
-				for _, instance in pairs(self.guidMap) do
-					if QuackService.isScript(instance) then onScriptChanged(instance :: Script) end
+				for _, instance in pairs(self.trackedScripts) do
+					if instance.Parent then onScriptChanged(instance :: Script) end
 				end
 				local reply: { [string]: any } = { type = "playOverlayResult", id = message.id }
 				for key, value in pairs(result) do
@@ -1630,6 +1717,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 				for guid, instance in pairs(appliedGuidMap) do
 					self.guidMap[guid] = instance
 					self.trackedInstances[instance] = guid
+					if QuackService.isScript(instance) then self.trackedScripts[guid] = instance end
 					attachListeners(instance)
 				end
 				self:infoPrint(`Build snapshot applied ({created} created, {updated} updated)`)
@@ -1673,6 +1761,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 					for guid, instance in pairs(appliedGuidMap) do
 						self.guidMap[guid] = instance
 						self.trackedInstances[instance] = guid
+						if QuackService.isScript(instance) then self.trackedScripts[guid] = instance end
 						attachListeners(instance)
 					end
 					self:infoPrint(
@@ -1859,26 +1948,47 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		return self.handshakeComplete
 	end
 
-	function self:reloadSourcemap() sendFullSnapshot() end
+	function self:reloadSourcemap()
+		if self._snapshotInProgress or not self.syncEnabled then return end
+		sendFullSnapshot({
+			includeProperties = false,
+			scriptsAndDescendantsOnly = false,
+			omitPaths = self._omitPaths == true,
+		})
+	end
 
 	--- Listeners for the whole place, once per session: a reconnect that resumes keeps them
 	local function startTracking()
 		if self._tracking then return end
 		self._tracking = true
 
-		-- Per-instance listeners, deferred so the handshake ack can finish processing first
+		-- Per-instance listeners, deferred and time-sliced so large places never hitch Studio
 		task.defer(function()
 			local ok, err = pcall(function()
+				local SLICE_SECONDS = 0.015
+				local sliceStart = os.clock()
 				local function setupListeners(parent)
+					if not self.syncEnabled then return end
 					for _, child in ipairs(parent:GetChildren()) do
-						attachListeners(child)
-						setupListeners(child)
+						if not self.syncEnabled then return end
+						if shouldIncludeInSnapshot(child) then
+							attachListeners(child)
+							setupListeners(child)
+						end
+						if os.clock() - sliceStart >= SLICE_SECONDS then
+							task.wait()
+							sliceStart = os.clock()
+						end
 					end
 				end
 
 				for _, service in ipairs(game:GetChildren()) do
-					setupListeners(service)
-					task.wait()
+					if not self.syncEnabled then return end
+					if shouldIncludeInSnapshot(service) then setupListeners(service) end
+					if os.clock() - sliceStart >= SLICE_SECONDS then
+						task.wait()
+						sliceStart = os.clock()
+					end
 				end
 			end)
 			if not ok then
@@ -1979,11 +2089,20 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 		client:on("disconnect", function()
 			if self.wsClient ~= client or not self.syncEnabled then return end
+			-- Already offline: let the 20 s reconnect loop keep retrying instead of aborting the session
+			if self._offline then
+				self.wsClient = nil
+				return
+			end
 			-- The daemon closes right after sending a push/build; let the snapshot finish applying first
 			while self.suppressOutbound do
 				task.wait()
 			end
 			if self.wsClient ~= client or not self.syncEnabled then return end
+			if self._offline then
+				self.wsClient = nil
+				return
+			end
 			-- A synced session that loses its link keeps tracking, queues what changes, and
 			-- reconnects asking to resume: a daemon restart then needs no snapshot of the place
 			if self._tracking and self.handshakeComplete and self.config.AUTO_CONNECT then
@@ -2013,6 +2132,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		self._offline = true
 		self._offlineSince = os.clock()
 		self.handshakeComplete = false
+		if self._disconnectBindable then pcall(function() self._disconnectBindable:Fire() end) end
 		-- A socket that failed to send may still be half open: closed here, without its handlers
 		local old = self.wsClient
 		self.wsClient = nil
@@ -2020,21 +2140,31 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			table.clear(old.messageHandlers)
 			old:disconnect()
 		end
+		if self._offlineThread and self._offlineThread ~= coroutine.running() then
+			pcall(task.cancel, self._offlineThread)
+		end
 		self:debugPrint("Lost the link to Quack; reconnecting and keeping the changes queued")
-		task.spawn(function()
+		self._offlineThread = task.spawn(function()
 			local OFFLINE_SECONDS = 20
+			local retryDelay = 0.1
 			while self._offline and self.syncEnabled and os.clock() - (self._offlineSince or 0) < OFFLINE_SECONDS do
 				if not self.wsClient and self:openLink() then
+					retryDelay = 0.1
 					-- Wait for its handshake (accepted, refused, or moved by a redirect)
 					local deadline = os.clock() + 12
 					while self._offline and self.syncEnabled and self.wsClient and os.clock() < deadline do
 						task.wait(0.05)
 					end
-					if not self._offline then return end
+					if not self._offline then
+						self._offlineThread = nil
+						return
+					end
 				else
-					task.wait(0.1)
+					task.wait(retryDelay)
+					retryDelay = math.min(retryDelay * 1.5, 0.5)
 				end
 			end
+			self._offlineThread = nil
 			if self._offline and self.syncEnabled then
 				self._offline = false
 				if not self._suppressAutoConnectLogs then self:infoPrint("Disconnected from Quack") end
@@ -2071,54 +2201,69 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			return
 		end
 
-		local heartbeatConnection = RunService.Heartbeat:Connect(function(dt)
-			if self.syncEnabled then
+		self.lastHeartbeat = os.time()
+		self._heartbeatThread = task.spawn(function()
+			while self.syncEnabled do
+				local interval = safeGetNumber(self.config.HEARTBEAT_INTERVAL, 30)
+				if not self.batchingEnabled then
+					task.wait(INITIAL_BATCH_INTERVAL)
+					if not self.syncEnabled then break end
+					flushOutboundQueues()
+				else
+					local remaining = interval - (os.time() - self.lastHeartbeat)
+					task.wait(math.max(0.5, remaining))
+				end
+				if not self.syncEnabled then break end
 				local now = os.time()
 				-- Offline, the reconnect loop owns the link; the queues keep filling meanwhile
-				if not self._offline and now - self.lastHeartbeat > safeGetNumber(self.config.HEARTBEAT_INTERVAL, 30) then
+				if not self._offline and now - self.lastHeartbeat >= interval then
 					if not sendMessage("ping", {}) then
 						-- Synced: keep tracking and reconnect with the queue, as for a closed socket
 						if self._tracking and self.handshakeComplete and self.config.AUTO_CONNECT then
 							self:goOffline()
-							return
+							continue
 						end
 						warn("[Quack]: Lost the connection to Quack")
+						self._heartbeatThread = nil
 						self:stopSync()
 						return
 					end
 					self.lastHeartbeat = now
 				end
-
-				if self.batchingEnabled then
-					-- Batch flush uses an idle timer; heartbeat just keeps the client alive
-				else
-					self.batchAccumulator += dt
-					if self.batchAccumulator >= INITIAL_BATCH_INTERVAL then
-						self.batchAccumulator -= INITIAL_BATCH_INTERVAL
-						flushOutboundQueues()
-					end
-				end
 			end
+			self._heartbeatThread = nil
 		end)
-		table.insert(self.connections, heartbeatConnection)
 
 		if not self._suppressAutoConnectLogs then self:infoPrint("Sync enabled") end
 	end
 
-	function self:stopSync(dontRelayDisconnect: boolean?)
+	function self:stopSync(dontRelayDisconnect: boolean?, silent: boolean?)
 		if not self.syncEnabled then return end
 
 		if not dontRelayDisconnect then sendMessage("clientDisconnect", {}) end
 
-		local suppress = self._suppressAutoConnectLogs == true
+		local suppress = self._suppressAutoConnectLogs == true or silent == true
 		if not suppress then self:infoPrint("Stopping sync...") end
-		if self.handshakeComplete or self._offline then self:notify("Disconnected from Quack") end
+		if not silent and (self.handshakeComplete or self._offline) then self:notify("Disconnected from Quack") end
 		self.syncEnabled = false
 		self.handshakeComplete = false
 		self._tracking = false
 		self._offline = false
 		self._offlineSince = nil
+		outboundSupressDepth = 0
+		self.suppressOutbound = false
+		if self._heartbeatThread and self._heartbeatThread ~= coroutine.running() then
+			pcall(task.cancel, self._heartbeatThread)
+		end
+		self._heartbeatThread = nil
+		if self._offlineThread and self._offlineThread ~= coroutine.running() then
+			pcall(task.cancel, self._offlineThread)
+		end
+		self._offlineThread = nil
 		table.clear(self._recentScriptSends)
+		table.clear(self._playSwap)
+		table.clear(self.lastSyncedSource)
+		table.clear(self.lastInstanceUpdate)
 
 		if self.ui then self.ui:UpdateHandshakeState(false) end
 		if self.ui then self.ui:UpdateSyncState(false) end
@@ -2128,8 +2273,15 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 		self.trackedInstances = {}
 		self.guidMap = {}
+		self.trackedScripts = {}
 		self.batchAccumulator = 0
 		table.clear(self.listenerAttachedInstances)
+		for _, conns in pairs(self.instanceConnections) do
+			for _, conn in ipairs(conns) do
+				conn:Disconnect()
+			end
+		end
+		table.clear(self.instanceConnections)
 		table.clear(self.pendingInstanceUpdates)
 		table.clear(self.pendingScriptChanges)
 		table.clear(self.pendingScriptChangeReady)
@@ -2138,6 +2290,13 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		table.clear(self.scriptChangeDebounceThreadByGuid)
 		if self._batchFlushThread then pcall(task.cancel, self._batchFlushThread); self._batchFlushThread = nil end
 		table.clear(self.pendingDeletes)
+		table.clear(addedQueue)
+		addedHead = 1
+		addedTail = 0
+		addedWorkerRunning = false
+		table.clear(queuedForAdd)
+		table.clear(expandWhenAdded)
+		table.clear(leftSyncedArea)
 
 		self.batchingEnabled = false
 		self.batchFlushToken += 1
@@ -2146,11 +2305,27 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			conn:Disconnect()
 		end
 		self.connections = {}
+		if self._disconnectBindable then pcall(function() self._disconnectBindable:Fire() end) end
 
 		-- Preserve current suppress state for deciding whether to print "Sync stopped"
-		local wasSuppressed = self._suppressAutoConnectLogs == true
+		local wasSuppressed = self._suppressAutoConnectLogs == true or silent == true
 		self._suppressAutoConnectLogs = false
 		if not wasSuppressed then self:infoPrint("Sync stopped") end
+	end
+
+	function self:destroy()
+		self:stopAutoConnect()
+		self:stopSync(false, true)
+		self.trash:destroy()
+		StudioTools.stopWatchingRendering()
+		if self._handshakeBindable then
+			self._handshakeBindable:Destroy()
+			self._handshakeBindable = nil
+		end
+		if self._disconnectBindable then
+			self._disconnectBindable:Destroy()
+			self._disconnectBindable = nil
+		end
 	end
 
 	function self:onSettingsScopeChanged(newScope: string)
@@ -2216,10 +2391,14 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 				if self.handshakeComplete then
 					attempts = 0
 					self:debugPrint("AutoConnect: connection succeeded")
-					-- Idle while connected; checked often so a drop is retried at once
-					repeat
-						task.wait(0.25)
-					until not self.handshakeComplete or not self.config.AUTO_CONNECT
+					-- Sleep event-driven until disconnect/offline instead of polling 4x/sec
+					while self.handshakeComplete and self.config.AUTO_CONNECT do
+						if self._disconnectBindable then
+							self._disconnectBindable.Event:Wait()
+						else
+							task.wait(0.25)
+						end
+					end
 					lostAt = os.clock()
 				else
 					local fast = lostAt ~= nil and os.clock() - lostAt < FAST_RETRY_SECONDS
@@ -2254,7 +2433,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			self._autoConnectHandshakeConn:Disconnect()
 			self._autoConnectHandshakeConn = nil
 		end
-		if not ok then warn("AutoConnect: failed to cancel thread:", err) end
+		if not ok then warn("[Quack]: AutoConnect: failed to cancel thread:", err) end
 	end
 
 	return self :: SyncSession

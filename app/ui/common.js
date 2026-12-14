@@ -18,16 +18,28 @@ async function readWindow(focused) {
     // the window is closing
   }
 }
+let blurTimer;
+let resizeTimer;
 onIdleChange((idle) => document.body.classList.toggle("idle", idle));
 document.body.classList.add("idle");
-await win.onFocusChanged(({ payload }) => {
-  readWindow(payload);
-  // A hide or minimize right after the blur may not show yet in the first read
-  setTimeout(() => readWindow(), 400);
-});
-// Minimized without a focus change (Win+D over another app) arrives as a resize
-await win.onResized(() => readWindow());
-await readWindow();
+const [appInfo] = await Promise.all([
+  invoke("app_info").catch(() => ({})),
+  win.onFocusChanged(({ payload }) => {
+    readWindow(payload);
+    // A hide or minimize right after the blur may not show yet in the first read
+    clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => readWindow(), 400);
+  }),
+  // Minimized without a focus change (Win+D over another app) arrives as a resize; coalesced so drag-resize doesn't flood IPC
+  win.onResized(() => {
+    if (resizeTimer) return;
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      readWindow();
+    }, 60);
+  }),
+  readWindow(),
+]);
 
 export const api = {
   get: (path) => invoke("hub_get", { path }),
@@ -37,7 +49,6 @@ export { invoke, listen };
 
 // Dev wears green instead of yellow (html.dev in base.css). Both windows start hidden, so the
 // class is on before anything shows.
-const appInfo = await invoke("app_info").catch(() => ({}));
 document.documentElement.classList.toggle("dev", appInfo.flavor === "dev");
 
 /** Element builder: h("div", { class: "x", onclick }, "text", child) */
@@ -89,14 +100,23 @@ export function toast(text, bad = false, ms = bad === true || bad === "error" ? 
 
 /** Settings first (for the language), then every hub-state the app polls */
 export async function start({ onSettings, onState }) {
+  let received = false;
   const settings = await invoke("get_settings");
   setLanguage(settings.language);
   onSettings(settings);
-  await listen("settings", (event) => {
-    setLanguage(event.payload.language);
-    onSettings(event.payload);
-  });
-  await listen("hub-state", (event) => onState(event.payload));
+  await Promise.all([
+    listen("settings", (event) => {
+      setLanguage(event.payload.language);
+      onSettings(event.payload);
+    }),
+    listen("hub-state", (event) => {
+      received = true;
+      onState(event.payload);
+    }),
+  ]);
+  // Seed from the app's cached state so opening a window never waits up to 1 s on "Hub offline"
+  const cached = await invoke("get_hub_state").catch(() => null);
+  if (cached && !received) onState(cached);
 }
 
 /** A place's display name */

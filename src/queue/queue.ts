@@ -287,7 +287,7 @@ export class PlaceQueue {
     this.name = options.name;
     this.port = options.port;
     this.now = options.now ?? Date.now;
-    this.sleep = options.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.sleep = options.sleep ?? ((ms) => this.cancellableSleep(ms));
     this.alive = options.alive ?? pidAlive;
     this.log = options.log ?? (() => {});
     this.t = { ...DEFAULT_TIMINGS, ...options.timings };
@@ -414,7 +414,58 @@ export class PlaceQueue {
     }
     if (at - this.lastPrune > 3600_000) {
       this.lastPrune = at;
-      this.prune();
+      void this.pruneAsync();
+    }
+  }
+
+  private readonly sleepResolvers = new Set<{ timer: NodeJS.Timeout; resolve: () => void }>();
+
+  private cancellableSleep(ms: number): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    return new Promise((resolve) => {
+      const entry = {
+        timer: setTimeout(() => {
+          this.sleepResolvers.delete(entry);
+          resolve();
+        }, ms),
+        resolve,
+      };
+      entry.timer.unref?.();
+      this.sleepResolvers.add(entry);
+    });
+  }
+
+  /** Non-blocking prune for the periodic hourly sweep so thousands of verdict files never freeze the hub */
+  private async pruneAsync(): Promise<void> {
+    const days = this.settings().historyDays;
+    if (!days) return;
+    const cutoff = this.now() - days * 86_400_000;
+    const oldestDay = day(cutoff);
+    try {
+      const histDir = path.join(this.dir, "history");
+      for (const name of await fs.promises.readdir(histDir)) {
+        const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name);
+        if (m && m[1] < oldestDay) await fs.promises.rm(path.join(histDir, name), { force: true }).catch(() => {});
+      }
+    } catch {
+      // no history yet
+    }
+    try {
+      const results = path.join(this.dir, "results");
+      const names = await fs.promises.readdir(results);
+      for (let i = 0; i < names.length; i++) {
+        if (this.stopped) return;
+        const file = path.join(results, names[i]);
+        try {
+          const st = await fs.promises.stat(file);
+          if (st.mtimeMs < cutoff) await fs.promises.rm(file, { force: true }).catch(() => {});
+        } catch {
+          // gone
+        }
+        if ((i & 63) === 63) await new Promise<void>((r) => setImmediate(r));
+      }
+    } catch {
+      // no verdicts yet
     }
   }
 
@@ -524,14 +575,16 @@ export class PlaceQueue {
     const ended = this.lock.tick();
     if (ended) this.log(`queue: the Studio lock ended (${ended})`);
     this.publishes.tick();
+    let droppedAny = false;
     for (const job of [...this.jobs.values()]) {
       if (job.state !== "pending" || !job.client.pid || this.alive(job.client.pid)) continue;
       this.jobs.delete(job.id);
-      this.save();
+      droppedAny = true;
       this.history({ kind: "dropped", id: job.id, name: job.name, client: job.client, why: "its client is gone" });
       this.writeVerdict({ id: job.id, name: job.name, client: job.client, pass: false, dropped: "its client's process ended before it ran", ms: 0, queuedMs: this.now() - job.submittedAt, finishedAt: this.now() });
       this.log(`queue: ${job.name} dropped, its client ${job.client.name ?? job.client.id} is gone`);
     }
+    if (droppedAny) this.save();
     if (this.stuck && this.pendingSummary().count === 0) this.endStuck("no job waits");
     if (this.hasWork()) this.kick();
   }
@@ -685,6 +738,11 @@ export class PlaceQueue {
    */
   stop(): void {
     this.stopped = true;
+    for (const entry of this.sleepResolvers) {
+      clearTimeout(entry.timer);
+      entry.resolve();
+    }
+    this.sleepResolvers.clear();
     this.save();
   }
 

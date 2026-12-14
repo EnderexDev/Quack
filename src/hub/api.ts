@@ -202,7 +202,9 @@ export function syncDirOf(folder: string): string {
   try {
     const root = process.platform === "win32"
       ? (process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"))
-      : (process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"));
+      : process.platform === "darwin"
+        ? path.join(os.homedir(), "Library", "Application Support")
+        : (process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"));
     const config = JSON.parse(fs.readFileSync(path.join(root, "quack", "config.json"), "utf8"));
     if (typeof config?.syncDir === "string" && config.syncDir.trim()) syncDir = config.syncDir;
   } catch {

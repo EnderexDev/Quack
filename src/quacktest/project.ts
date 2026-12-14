@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { borrowedSourcemap } from "../analyze/command.js";
-import { projectFileOf, sourcemapFromProject } from "../analyze/project.js";
+import { borrowedSourcemap, projectFileOf } from "../analyze/locator.js";
+import { sourcemapFromProject } from "../analyze/project.js";
 import { scriptOfFile, treeFromSyncFolder, type SourcemapNode, type TreeNode } from "../analyze/tree.js";
 import { cacheDir } from "./lune.js";
 
@@ -205,7 +205,12 @@ function toSourcemap(node: TreeNode, root: string): SourcemapNode {
  * worktree borrows the sourcemap of the one in its repository. Null with the reason when there
  * is none to run against.
  */
-export async function treeSource(root: string, placeFolders?: () => Promise<string[]>): Promise<{ tree: TreeSource; present?: PresentScript[] } | { error: string }> {
+export async function treeSource(
+  root: string,
+  placeFolders?: () => Promise<string[]>,
+  options?: { includePresent?: boolean },
+): Promise<{ tree: TreeSource; present?: PresentScript[] } | { error: string }> {
+  const includePresent = options?.includePresent !== false;
   const sync = path.join(root, "sync");
   if (fs.existsSync(sync)) {
     let sourcemap: string | undefined = path.join(root, "sourcemap.json");
@@ -228,7 +233,7 @@ export async function treeSource(root: string, placeFolders?: () => Promise<stri
       if ((cache && fs.existsSync(cache)) || wholeJson(sourcemap)) {
         return {
           tree: { kind: "sourcemap", source: sourcemap, ...(cache ? { cache } : {}), stamp, label: borrowed ? `tree from ${sourcemap}` : "tree from the sourcemap" },
-          present: presentScripts(root),
+          ...(includePresent ? { present: presentScripts(root) } : {}),
         };
       }
     }

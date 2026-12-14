@@ -164,14 +164,14 @@
    after the kit, would put its darker well and smaller corners back) */
 .log-panel.kit-card { padding: 0; background: var(--kit-panel-bg); border-radius: var(--kit-r-panel); }
 .log-panel .panel-top { padding: 0.875rem 0.875rem 0.5rem 1.125rem; }
-.log { flex: 1; overflow: auto; padding: 0.125rem 1.125rem 0.875rem; font-size: 0.75rem; line-height: 1.75; user-select: text; }
+.log { flex: 1; overflow: auto; padding: 0.125rem 1.125rem 0.875rem; font-size: 0.75rem; line-height: 1.75; user-select: text; contain: content; }
 .log .ln { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-soft); }
 .log .t { color: var(--faint); } .log .msg { color: var(--text-soft); }
 .log .ok { color: var(--live); } .log .chg { color: var(--warn); } .log .del { color: var(--bad); }
 .log .info { color: var(--sky); } .log .warn, .log .ln.warn .msg { color: var(--warn); } .log .err, .log .ln.err .msg { color: var(--bad-soft); }
 /* A script updated (~) or deleted (−) is logged yellow or red like a warning or an error; it is
    routine, so only its mark is coloured */
-.log .ln.warn:has(> .chg) .msg, .log .ln.err:has(> .del) .msg { color: var(--text-soft); }
+.log .ln.routine .msg { color: var(--text-soft); }
 .log .sep { color: var(--faint); }
 .log .src { color: var(--faint); }
 .offline { margin: auto; text-align: center; display: flex; flex-direction: column; gap: 0.875rem; align-items: center; max-width: 27.5rem; color: var(--muted); }

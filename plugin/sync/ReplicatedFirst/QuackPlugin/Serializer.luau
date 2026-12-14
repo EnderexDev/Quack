@@ -16,11 +16,33 @@ local Serializer = {}
 local CollectionService = game:GetService("CollectionService")
 local HttpService = game:GetService("HttpService")
 
-local rbxDom = require("./Vendor/rbx_dom_lua")
-local database = require("./Vendor/rbx_dom_lua/database")
 local Config = require("./Config")
 
-local EncodedValue = rbxDom.EncodedValue
+-- Lazy-loaded on first use (~1.88 MB reflection database): avoids parsing it on Studio startup
+-- and on every F5 Server/Client playtest when no property serialization runs.
+local rbxDom: any = nil
+local database: any = nil
+local EncodedValue: any = nil
+local podTypeNames: { [string]: boolean }? = nil
+
+local function ensureRbxDom()
+	if rbxDom then return end
+	rbxDom = require("./Vendor/rbx_dom_lua")
+	database = require("./Vendor/rbx_dom_lua/database")
+	EncodedValue = rbxDom.EncodedValue
+	local names: { [string]: boolean } = {
+		Enum = true,
+		EnumItem = true,
+		Vector2int16 = true,
+	}
+	for _, classInfo in database.Classes do
+		for _, propertyData in classInfo.Properties do
+			local valueType = propertyData.DataType.Value
+			if valueType then names[valueType] = true end
+		end
+	end
+	podTypeNames = names
+end
 
 --[=[
 	rbx-dom resolves instance references inside its Rust DOM, so rbx_dom_lua's Ref
@@ -48,24 +70,6 @@ local COLLECTABLE_SCRIPTABILITY: { [string]: boolean } = {
 	Read = true,
 	Custom = true,
 }
-
--- Every rbx-dom type name the database refers to. Used to tell a fully qualified
--- record, `{ Vector3 = { 4, 1.2, 2 } }`, from an ambiguous payload that happens
--- to be a table, such as a Font's `{ family = ..., weight = ... }`.
--- Seeded with the encoder's types that no property declares: Enum and EnumItem
--- cover enum properties and enum-valued attributes, Vector2int16 has an encoder
--- but no declaring property.
-local POD_TYPE_NAMES: { [string]: boolean } = {
-	Enum = true,
-	EnumItem = true,
-	Vector2int16 = true,
-}
-for _, classInfo in database.Classes do
-	for _, propertyData in classInfo.Properties do
-		local valueType = propertyData.DataType.Value
-		if valueType then POD_TYPE_NAMES[valueType] = true end
-	end
-end
 
 --[=[
 	A property descriptor from rbx_dom_lua. The vendored module is untyped, so
@@ -108,13 +112,19 @@ end
 local function getInstancePathSegments(instance: Instance): { string }?
 	local path = {}
 	local current: Instance? = instance
+	local len = 0
 
 	while current and current ~= game do
-		table.insert(path, 1, current.Name)
+		len += 1
+		path[len] = current.Name
 		current = current.Parent
 	end
 
 	if current ~= game then return nil end
+	for i = 1, len // 2 do
+		local j = len - i + 1
+		path[i], path[j] = path[j], path[i]
+	end
 	return path
 end
 
@@ -149,6 +159,7 @@ end
 	@return { string } - Sorted property names
 ]=]
 local function buildSerializingPropertyNames(className: string): { string }
+	ensureRbxDom()
 	local names = {}
 	local seen: { [string]: boolean } = {}
 	local current: string? = className
@@ -192,6 +203,7 @@ end
 	@return { [string]: PropertyDescriptor } - Property name to its descriptor
 ]=]
 local function getSerializingDescriptors(className: string): { [string]: PropertyDescriptor }
+	ensureRbxDom()
 	local cached = serializingDescriptorsByClass[className]
 	if cached then return cached end
 
@@ -214,6 +226,7 @@ end
 	@return PropertyDescriptor? - The descriptor, or nil when the property is unknown
 ]=]
 local function getWritableDescriptor(className: string, propertyName: string): PropertyDescriptor?
+	ensureRbxDom()
 	local cached = writableDescriptorsByClass[className]
 	if not cached then
 		cached = {}
@@ -244,6 +257,7 @@ end
 	@return any - The normalized pod value
 ]=]
 local function normalizeDefaultPod(pod: any, dataType: string): any
+	ensureRbxDom()
 	local decodeCalled, decodeOk, value = pcall(EncodedValue.decode, pod)
 	if not decodeCalled or not decodeOk or value == nil then return pod end
 
@@ -258,6 +272,7 @@ end
 	@return { [string]: any } - Property name to normalized pod default
 ]=]
 local function getDefaultsForClass(className: string): { [string]: any }
+	ensureRbxDom()
 	local cached = defaultsByClass[className]
 	if cached then return cached end
 
@@ -606,6 +621,7 @@ end
 ]=]
 function Serializer.serializeValue(value: any, options: SerializeOptions?): any
 	if typeof(value) == "Instance" then return encodeInstanceRef(value, options) end
+	ensureRbxDom()
 
 	local called, ok, encoded = pcall(EncodedValue.encodeNaive, value)
 	if called and ok then return encoded end
@@ -628,6 +644,7 @@ function Serializer.deserializeValue(value: any, options: DeserializeOptions?): 
 
 	if next(value) == REF_TYPE then return resolveInstanceRef(value[REF_TYPE], options) end
 
+	ensureRbxDom()
 	local called, ok, decoded = pcall(EncodedValue.decode, value)
 	if called and ok then return decoded end
 	return nil
@@ -719,8 +736,9 @@ local function decodePropertyValue(encoded: any, dataType: string, options: Dese
 	-- some constructors accept a wrong-shaped payload instead of failing.
 	-- PhysicalProperties.new(nil, ...) yields a density of 0.0001 rather than
 	-- raising, so a capitalised payload would decode to silent garbage.
+	ensureRbxDom()
 	local tag = next(encoded)
-	if type(tag) == "string" and POD_TYPE_NAMES[tag] then
+	if type(tag) == "string" and (podTypeNames :: { [string]: boolean })[tag] then
 		local called, ok, resolved = pcall(EncodedValue.decode, { [tag] = coercePodPayload(encoded[tag], tag) })
 		if called and ok then return resolved end
 	end
@@ -791,7 +809,9 @@ function Serializer.collectSerializedProperties(instance: Instance, options: Ser
 		if default == nil or not serializedValuesEqual(encoded, default) then properties[propertyName] = encoded end
 	end
 
-	debugPrint(`Collected properties for {instance:GetFullName()}: {HttpService:JSONEncode(properties)}`)
+	if Config.DEBUG_MODE and not Config.SILENT_MODE then
+		debugPrint(`Collected properties for {instance:GetFullName()}: {HttpService:JSONEncode(properties)}`)
+	end
 
 	return properties
 end
@@ -838,9 +858,12 @@ end
 	@return { [string]: any } - Attribute name to pod value
 ]=]
 function Serializer.collectSerializedAttributes(instance: Instance): { [string]: any }
+	local rawAttributes = instance:GetAttributes()
+	if next(rawAttributes) == nil then return {} end
+	ensureRbxDom()
 	local attributes = {}
 
-	for key, value in instance:GetAttributes() do
+	for key, value in rawAttributes do
 		local called, ok, encoded = pcall(EncodedValue.encodeNaive, value)
 		if called and ok then attributes[key] = encoded end
 	end

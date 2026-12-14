@@ -29,7 +29,7 @@ local OutputRelay = {}
 	@return A function that sends one more JSON message on the same socket (Quack: the check
 	of a `quackdev play`), queued until the socket opens
 ]=]
-function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): (message: { [string]: any }) -> ()
+function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): ((message: { [string]: any }) -> (), () -> ())
 	-- Quack: the place goes along so the hub can route the output to that game's session
 	local url = WebSocketClient.normalizeUrl(wsUrl):gsub("/+$", "") .. "/studio-output?placeId=" .. tostring(game.PlaceId)
 	local ok, result = pcall(
@@ -41,21 +41,32 @@ function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): (message: { [s
 	)
 	if not ok then
 		warn(`[Quack]: Playtest output relay could not connect to {url}: {result}`)
-		return function() end
+		return function() end, function() end
 	end
 
 	local client = result :: WebStreamClient
 	local source = if RunService:IsServer() then "server" else "client"
 	local pending: { string } = {}
 	local isOpen = false
+	local stopped = false
 	local messageConnection: RBXScriptConnection
 	local requestConnection: RBXScriptConnection? = nil
+	local openedConnection: RBXScriptConnection? = nil
+	local closedConnection: RBXScriptConnection? = nil
+	local errorConnection: RBXScriptConnection? = nil
 
 	local function stop()
+		if stopped then return end
+		stopped = true
 		isOpen = false
-		messageConnection:Disconnect()
-		if requestConnection then requestConnection:Disconnect() end
+		if messageConnection then messageConnection:Disconnect() end
+		if requestConnection then requestConnection:Disconnect(); requestConnection = nil end
+		if openedConnection then openedConnection:Disconnect(); openedConnection = nil end
+		if closedConnection then closedConnection:Disconnect(); closedConnection = nil end
+		if errorConnection then errorConnection:Disconnect(); errorConnection = nil end
 		table.clear(pending)
+		pcall(client.Close, client)
+		StudioTools.stopWatchingRendering()
 	end
 
 	-- Sends are pcall'd: an uncaught send error would be logged, relayed, and fail again.
@@ -72,7 +83,7 @@ function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): (message: { [s
 	end
 
 	local function flush()
-		if isOpen then return end
+		if isOpen or stopped then return end
 		isOpen = true
 		local named = playerName()
 		send(HttpService:JSONEncode({ type = "peerHello", source = source, log = logToDaemon == true, player = named }))
@@ -80,27 +91,31 @@ function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): (message: { [s
 			-- A LocalPlayer that comes after the hello is named on its own
 			task.spawn(function()
 				local deadline = os.clock() + 30
-				while not Players.LocalPlayer and os.clock() < deadline do
+				while not stopped and not Players.LocalPlayer and os.clock() < deadline do
 					task.wait(0.1)
 				end
+				if stopped then return end
 				local name = playerName()
 				if name and isOpen then send(HttpService:JSONEncode({ type = "peerPlayer", player = name })) end
 			end)
 		end
 		for _, encoded in pending do
+			if not isOpen then break end
 			send(encoded)
 		end
 		table.clear(pending)
 	end
 
 	local function relay(message: string, messageType: Enum.MessageType, timestamp: number)
-		local encoded = HttpService:JSONEncode({
+		if stopped then return end
+		local encOk, encoded = pcall(HttpService.JSONEncode, HttpService, {
 			type = "studioOutput",
 			message = message,
 			messageType = messageType.Name,
 			source = source,
 			timestamp = timestamp, -- Taken when logged so buffered messages keep their real time
 		})
+		if not encOk then return end
 
 		if isOpen then
 			send(encoded)
@@ -141,23 +156,27 @@ function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): (message: { [s
 		end)
 	end)
 
-	client.Opened:Connect(flush)
-	client.Closed:Connect(stop)
-	client.Error:Connect(function(statusCode: number, errorMessage: string)
-		if not messageConnection.Connected then return end
+	openedConnection = client.Opened:Connect(flush)
+	closedConnection = client.Closed:Connect(stop)
+	errorConnection = client.Error:Connect(function(statusCode: number, errorMessage: string)
+		if stopped or not messageConnection.Connected then return end
 		stop() -- Disconnects the log listener first so this warning isn't relayed
 		warn(`[Quack]: Playtest output relay stopped ({statusCode}): {errorMessage}`)
 	end)
 	if client.ConnectionState == Enum.WebStreamClientState.Open then flush() end
 
-	return function(message: { [string]: any })
-		local encoded = HttpService:JSONEncode(message)
+	local function sendPayload(message: { [string]: any })
+		if stopped then return end
+		local encOk, encoded = pcall(HttpService.JSONEncode, HttpService, message)
+		if not encOk then return end
 		if isOpen then
 			send(encoded)
 		elseif messageConnection.Connected then
+			if #pending >= MAX_PENDING_MESSAGES then table.remove(pending, 1) end
 			table.insert(pending, encoded)
 		end
 	end
+	return sendPayload, stop
 end
 
 return OutputRelay

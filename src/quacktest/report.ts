@@ -1,4 +1,4 @@
-import { classMembers } from "../analyze/analyze.js";
+import { classMembers } from "../analyze/robloxMembers.js";
 import { list, type RawFailure, type RawResult } from "./runner.js";
 import type { TestReport, TestRow, TestStatus } from "./text.js";
 

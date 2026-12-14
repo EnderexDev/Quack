@@ -53,7 +53,21 @@ const flags = (value: unknown): Partial<Record<AutoFeature, boolean>> => {
   return out;
 };
 
+const settingsCache = new Map<string, { stamp: string; value: AutoSettings }>();
+
+function statStamp(file: string): string {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  } catch {
+    return "missing";
+  }
+}
+
 export function readAutoSettings(file: string): AutoSettings {
+  const stamp = statStamp(file);
+  const cached = settingsCache.get(file);
+  if (cached && cached.stamp === stamp) return cached.value;
   const raw = readRaw(file);
   const places: AutoSettings["places"] = {};
   if (raw.places && typeof raw.places === "object") {
@@ -62,7 +76,10 @@ export function readAutoSettings(file: string): AutoSettings {
       if (/^\d+$/.test(id) && Object.keys(set).length) places[id] = set;
     }
   }
-  return { global: { ...AUTO_DEFAULTS, ...flags(raw.global) }, places };
+  const value: AutoSettings = { global: { ...AUTO_DEFAULTS, ...flags(raw.global) }, places };
+  if (settingsCache.size > 32) settingsCache.clear();
+  settingsCache.set(file, { stamp, value });
+  return value;
 }
 
 /** Whether a feature runs for a place (none: a project no registered place holds) */
@@ -98,5 +115,6 @@ export function writeAutoSettings(file: string, patch: AutoPatch): AutoSettings 
   const temp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(temp, `${JSON.stringify(raw, null, 2)}\n`);
   fs.renameSync(temp, file);
+  settingsCache.delete(file);
   return readAutoSettings(file);
 }

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -177,15 +178,26 @@ function ensureUserConfigExists(configPath: string): void {
 }
 
 function addMissingFields(target: Partial<QuackConfig>): void {
+  let missing = false;
+  for (const key of Object.keys(defaultConfig) as (keyof QuackConfig)[]) {
+    if (target[key] === undefined) {
+      missing = true;
+      break;
+    }
+  }
   Object.assign(target, { ...defaultConfig, ...target });
+  if (!missing) return;
 
   try {
     const configPath = getUserConfigPath();
-    fs.writeFileSync(
-      configPath,
-      `${JSON.stringify(target, null, 2)}\n`,
-      "utf8",
-    );
+    const tmp = `${configPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(tmp, `${JSON.stringify(target, null, 2)}\n`, "utf8");
+      fs.renameSync(tmp, configPath);
+    } catch {
+      fs.rmSync(tmp, { force: true });
+      fs.writeFileSync(configPath, `${JSON.stringify(target, null, 2)}\n`, "utf8");
+    }
   } catch (error) {
     log.warn("Failed to add missing fields to the Quack user config:", error);
   }

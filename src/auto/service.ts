@@ -22,7 +22,9 @@ export function defaultWorkerFile(): string {
   return BUNDLED ? path.join(here, "analysis-worker.mjs") : path.join(here, "worker.js");
 }
 
-interface Waiting {
+interface Queued {
+  message: object;
+  timeoutMs: number;
   resolve: (value: any) => void;
   reject: (error: Error) => void;
 }
@@ -30,7 +32,8 @@ interface Waiting {
 export class AnalysisService {
   private worker?: Worker;
   private nextId = 1;
-  private readonly waiting = new Map<number, Waiting>();
+  private active?: { id: number; timer: NodeJS.Timeout; resolve: (value: any) => void; reject: (error: Error) => void };
+  private readonly queue: Queued[] = [];
   private idleTimer?: NodeJS.Timeout;
   private stopped = false;
 
@@ -63,28 +66,31 @@ export class AnalysisService {
 
   private send(message: object, timeoutMs: number): Promise<any> {
     if (this.stopped) return Promise.reject(new Error("the hub is stopping"));
+    return new Promise((resolve, reject) => {
+      this.queue.push({ message, timeoutMs, resolve, reject });
+      this.pump();
+    });
+  }
+
+  /** Dispatch one request at a time so each timeout counts only its own run time, never queue wait */
+  private pump(): void {
+    if (this.active || this.stopped) return;
+    const next = this.queue.shift();
+    if (!next) {
+      this.touch();
+      return;
+    }
     const worker = this.ensure();
     const id = this.nextId++;
     this.touch();
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        // a run that never ends would hold every later one: the worker starts over
-        this.waiting.delete(id);
-        reject(new Error(`the analysis took over ${Math.round(timeoutMs / 1000)} s`));
-        this.terminate("a run timed out");
-      }, timeoutMs);
-      this.waiting.set(id, {
-        resolve: (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        reject: (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      });
-      worker.postMessage({ id, ...message });
-    });
+    const timer = setTimeout(() => {
+      if (this.active?.id !== id) return;
+      this.active = undefined;
+      next.reject(new Error(`the analysis took over ${Math.round(next.timeoutMs / 1000)} s`));
+      this.terminate("a run timed out");
+    }, next.timeoutMs);
+    this.active = { id, timer, resolve: next.resolve, reject: next.reject };
+    worker.postMessage({ id, ...next.message });
   }
 
   private ensure(): Worker {
@@ -92,12 +98,13 @@ export class AnalysisService {
     const worker = new Worker(this.options.workerFile ?? defaultWorkerFile());
     worker.unref();
     worker.on("message", (m: { id: number; ok: boolean; answer?: unknown; error?: string }) => {
-      const w = this.waiting.get(m.id);
-      if (!w) return;
-      this.waiting.delete(m.id);
-      if (m.ok) w.resolve(m.answer);
-      else w.reject(new Error(m.error ?? "the analysis failed"));
-      this.touch();
+      const a = this.active;
+      if (!a || a.id !== m.id) return;
+      clearTimeout(a.timer);
+      this.active = undefined;
+      if (m.ok) a.resolve(m.answer);
+      else a.reject(new Error(m.error ?? "the analysis failed"));
+      this.pump();
     });
     worker.on("error", (error) => {
       this.options.log?.(`Analysis thread failed: ${error.message}`);
@@ -113,7 +120,7 @@ export class AnalysisService {
   private touch(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      if (!this.waiting.size) this.terminate();
+      if (!this.active && !this.queue.length) this.terminate();
     }, this.options.idleMs ?? 10 * 60_000);
     this.idleTimer.unref();
   }
@@ -122,8 +129,14 @@ export class AnalysisService {
     const worker = this.worker;
     this.worker = undefined;
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    for (const w of this.waiting.values()) w.reject(new Error(why ?? "the analysis thread stopped"));
-    this.waiting.clear();
+    if (this.active) {
+      clearTimeout(this.active.timer);
+      const a = this.active;
+      this.active = undefined;
+      a.reject(new Error(why ?? "the analysis thread stopped"));
+    }
+    const err = new Error(why ?? "the analysis thread stopped");
+    for (const q of this.queue.splice(0)) q.reject(err);
     void worker?.terminate();
   }
 }

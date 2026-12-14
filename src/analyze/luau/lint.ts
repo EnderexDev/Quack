@@ -1,6 +1,7 @@
 import type { Binding, Block, Chunk, Expr, FunctionExpr, Stat } from "./ast.js";
 import { GLOBALS, STD_ARGS } from "./globals.js";
 import { patternFindings } from "./patterns.js";
+import type { Scopes } from "./scope.js";
 import { LuauSyntaxError } from "./lexer.js";
 import { parseLuau } from "./parser.js";
 
@@ -42,6 +43,8 @@ export interface LintResult {
 export interface LintOptions {
   /** Globals the file's runner defines (TestEZ's describe and it in a .spec file) */
   globals?: ReadonlySet<string>;
+  /** Pre-resolved scopes from parseScript (avoids walking the AST again in patternFindings) */
+  scopes?: Scopes;
 }
 
 export function lintLuau(src: string, options: LintOptions = {}): LintResult {
@@ -59,7 +62,7 @@ export function lintLuau(src: string, options: LintOptions = {}): LintResult {
 export function lintChunk(chunk: Chunk, options: LintOptions = {}): LintFinding[] {
   const findings: LintFinding[] = [];
   new Linter(chunk.src, findings, options.globals).run(chunk);
-  findings.push(...patternFindings(chunk));
+  findings.push(...patternFindings(chunk, options.scopes));
   findings.sort((a, b) => a.at - b.at);
   return findings;
 }
@@ -174,13 +177,13 @@ class Linter {
         this.expr(s.call, scope);
         return;
       case "If": {
-        const seen: string[] = [];
+        const seen = new Set<string>();
         for (const c of s.clauses) {
           this.tested(c.cond, scope);
           this.expr(c.cond, scope);
           const t = this.text(c.cond);
-          if (seen.includes(t) && !hasCall(c.cond)) this.report(c.cond.start, "ifs-same-cond", "this `elseif` has the same condition as an earlier branch: it never runs");
-          seen.push(t);
+          if (seen.has(t) && !hasCall(c.cond)) this.report(c.cond.start, "ifs-same-cond", "this `elseif` has the same condition as an earlier branch: it never runs");
+          seen.add(t);
           this.block(c.body, new Scope(scope));
         }
         if (s.orelse) this.block(s.orelse, new Scope(scope));
@@ -346,7 +349,9 @@ class Linter {
     }
     // the standard library, when the name is the global one
     const path = stdPath(e.callee);
-    if (path && !scope.find(path.split(".")[0])) {
+    const dot = path ? path.indexOf(".") : -1;
+    const pathRoot = path ? (dot < 0 ? path : path.slice(0, dot)) : null;
+    if (path && pathRoot && !scope.find(pathRoot)) {
       const sig = Object.hasOwn(STD_ARGS, path) ? STD_ARGS[path] : undefined;
       if (sig) {
         const [min, max] = sig;

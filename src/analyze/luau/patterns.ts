@@ -16,8 +16,18 @@ import { resolveScopes, type Decl, type NameExpr, type Scopes } from "./scope.js
  *   field-typo          in a list of records, the one entry that lacks a field every other has
  *                       and has instead a field no other has, a letter or two away
  */
+const CONNECTS = new Set(["Connect", "ConnectParallel"]);
+/**
+ * The name a chain starts at (`player.Chatted` -> player), through lookups only
+ * (`game:GetService("X").Remote`): a chain through any other call (`template:Clone().Touched`,
+ * `getSignal().Event`) reaches an object the call made or chose, not the name's own
+ */
+const LOOKUP_CALLS = new Set(["GetService", "WaitForChild", "FindFirstChild", "FindFirstChildOfClass", "FindFirstChildWhichIsA", "FindFirstAncestor"]);
+
 export function patternFindings(chunk: Chunk, scopes: Scopes = resolveScopes(chunk)): LintFinding[] {
   const out: LintFinding[] = [];
+  const declByAt = new Map<number, Decl>();
+  for (const d of scopes.decls) declByAt.set(d.at, d);
   /** The first walk only gathers (the ascending and sorted lists), so a list filled below the loop that removes is known too; the second reports */
   let collecting = true;
   const src = chunk.src;
@@ -53,7 +63,7 @@ export function patternFindings(chunk: Chunk, scopes: Scopes = resolveScopes(chu
 
   /** What a forward loop walks: the table (by its text) and the variable holding the index, and the one holding the value */
   const forwardLoop = (st: Stat): { table: string; root?: Decl; index?: Decl; value?: Decl } | null => {
-    const decl = (b: { start: number } | undefined) => (b ? scopes.decls.find((d) => d.at === b.start) : undefined);
+    const decl = (b: { start: number } | undefined) => (b ? declByAt.get(b.start) : undefined);
     if (st.kind === "NumericFor") {
       if (st.step && !(unwrap(st.step).kind === "Number" && (unwrap(st.step) as { value: number }).value > 0)) return null;
       const to = unwrap(st.to);
@@ -163,13 +173,6 @@ export function patternFindings(chunk: Chunk, scopes: Scopes = resolveScopes(chu
 
   // ---- connect-in-handler
 
-  const CONNECTS = new Set(["Connect", "ConnectParallel"]);
-  /**
-   * The name a chain starts at (`player.Chatted` -> player), through lookups only
-   * (`game:GetService("X").Remote`): a chain through any other call (`template:Clone().Touched`,
-   * `getSignal().Event`) reaches an object the call made or chose, not the name's own
-   */
-  const LOOKUP_CALLS = new Set(["GetService", "WaitForChild", "FindFirstChild", "FindFirstChildOfClass", "FindFirstChildWhichIsA", "FindFirstAncestor"]);
   const rootName = (e: Expr): NameExpr | null => {
     let x = unwrap(e);
     while (x.kind === "Member" || x.kind === "Index" || x.kind === "Call") {
@@ -209,16 +212,22 @@ export function patternFindings(chunk: Chunk, scopes: Scopes = resolveScopes(chu
   // ---- field-typo
 
   const checkRecords = (t: Extract<Expr, { kind: "Table" }>) => {
+    if (t.fields.length < 5) return;
     const records = t.fields.map((f) => (f.kind === "Item" || f.kind === "Named" || f.kind === "Keyed" ? unwrap(f.value) : null)).filter((v): v is Extract<Expr, { kind: "Table" }> => v?.kind === "Table" && v.fields.length > 0 && v.fields.every((x) => x.kind === "Named"));
     if (records.length < 5 || records.length < t.fields.length * 0.9) return;
     const names = records.map((r) => new Set(r.fields.map((f) => (f.kind === "Named" ? f.name.name : ""))));
     const count = new Map<string, number>();
     for (const n of names) for (const k of n) count.set(k, (count.get(k) ?? 0) + 1);
+    const nearMissing: string[] = [];
+    for (const [k, c] of count) if (c === records.length - 1) nearMissing.push(k);
+    if (!nearMissing.length) return;
     records.forEach((r, i) => {
-      const missing = [...count].filter(([k, c]) => c === records.length - 1 && !names[i].has(k)).map(([k]) => k);
+      const missing = nearMissing.filter((k) => !names[i].has(k));
+      if (!missing.length) return;
       for (const f of r.fields) {
         if (f.kind !== "Named" || count.get(f.name.name) !== 1) continue;
-        const meant = missing.filter((m) => distance(m.toLowerCase(), f.name.name.toLowerCase()) <= 2);
+        const lower = f.name.name.toLowerCase();
+        const meant = missing.filter((m) => distance(m.toLowerCase(), lower) <= 2);
         if (meant.length === 1) report(f.name.start, "field-typo", `\`${f.name.name}\` is in this entry only, and it is the one entry without \`${meant[0]}\`, which the other ${records.length - 1} have`);
       }
     });
@@ -231,7 +240,7 @@ export function patternFindings(chunk: Chunk, scopes: Scopes = resolveScopes(chu
       case "Call":
         expr(e.callee);
         e.args.forEach(expr);
-        if (e.method && CONNECTS.has(e.method.name) && e.args[0] && unwrap(e.args[0]).kind === "Function") checkHandler(unwrap(e.args[0]) as FunctionExpr, text(e.callee));
+        if (!collecting && e.method && CONNECTS.has(e.method.name) && e.args[0] && unwrap(e.args[0]).kind === "Function") checkHandler(unwrap(e.args[0]) as FunctionExpr, text(e.callee));
         return;
       case "Member":
         expr(e.object);
@@ -244,7 +253,7 @@ export function patternFindings(chunk: Chunk, scopes: Scopes = resolveScopes(chu
         block(e.body);
         return;
       case "Table":
-        checkRecords(e);
+        if (!collecting) checkRecords(e);
         for (const f of e.fields) {
           if (f.kind === "Keyed") expr(f.key);
           expr(f.value);

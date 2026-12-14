@@ -198,7 +198,9 @@ pub fn show_toast(app_id: &str, head: String, body: String, keep_for: std::time:
         }
         drop(toast);
     });
-    receiver.recv().map_err(|e| e.to_string())??;
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())??;
     Ok(hold)
 }
 

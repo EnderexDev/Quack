@@ -6,8 +6,9 @@ import { TESTEZ_GLOBALS } from "./luau/globals.js";
 import { lintChunk, type LintFinding } from "./luau/lint.js";
 import { parseLuau } from "./luau/parser.js";
 import { resolveScopes, valueOf, type Decl, type NameExpr, type Scopes } from "./luau/scope.js";
-import { ROBLOX_CLASSES, ROBLOX_MEMBERS } from "./robloxMembers.js";
-import { addSyncFile, childNamed, fileKey, loadTree, type GameTree, type TreeNode } from "./tree.js";
+import { classMembers, ROBLOX_MEMBERS } from "./robloxMembers.js";
+export { classMembers } from "./robloxMembers.js";
+import { addSyncFile, childCount, childNamed, fileKey, loadTree, treeNames, type GameTree, type TreeNode } from "./tree.js";
 
 /**
  * Quack's own static check of a place's Luau, from what Quack knows that a linter does not: the
@@ -117,6 +118,8 @@ export interface Project {
   report(live?: LiveKeys): AnalyzeReport;
   /** The module files each script requires (by its fileKey): `require(X)` anywhere in it, and a loader's `get("Name")` */
   requires(): Map<string, string[]>;
+  /** The source text already read for a file, if loaded in this project */
+  sourceOf?(file: string): string | undefined;
 }
 
 /** Containers whose children are copied somewhere else at run time (PlayerGui, PlayerScripts, the character, the backpack) */
@@ -207,6 +210,13 @@ interface Facts {
   tested: Set<NameExpr>;
 }
 
+interface ScriptDerived {
+  lint?: LintFinding[];
+  fieldEntries?: Array<[string, string | null]>;
+  declaredNames?: string[];
+  declByValue?: Map<Expr, Decl>;
+}
+
 export interface ScriptFile {
   file: string;
   src: string;
@@ -216,6 +226,8 @@ export interface ScriptFile {
   parseError?: LintFinding;
   scopes?: Scopes;
   facts?: Facts;
+  /** Pure per-file derived data shared with ParseCache (never holds TreeNode or run bindings) */
+  _derived?: ScriptDerived;
   /** What each declaration names, as far as it is known (filled by bind) */
   bound: Map<Decl, Bound | null>;
   /** `local X = Loader.method("Name")`, bound by qualifyLoaders */
@@ -260,19 +272,31 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
   const absent = options.absent;
   if (absent?.size) files = files.filter((f) => !absent.has(fileKey(f)));
   const extra = new Set((options.extraFiles ?? []).map((f) => fileKey(f)));
-  for (const f of options.extraFiles ?? []) if (!files.some((x) => fileKey(x) === fileKey(f))) files.push(path.resolve(f));
+  const fileKeys = new Set(files.map(fileKey));
+  for (const f of options.extraFiles ?? []) {
+    const abs = path.resolve(f);
+    const k = fileKey(abs);
+    if (!fileKeys.has(k)) {
+      fileKeys.add(k);
+      files.push(abs);
+    }
+  }
   for (const f of options.textFiles ?? []) {
-    if (files.some((x) => fileKey(x) === fileKey(f))) continue;
-    files.push(path.resolve(f));
+    const abs = path.resolve(f);
+    const k = fileKey(abs);
+    if (fileKeys.has(k)) continue;
+    fileKeys.add(k);
+    files.push(abs);
     // a tree read from the sync folder (no sourcemap) lacks it too: back in, so a require finds it
     // (that tree is read again each run, never kept)
     addSyncFile(tree, syncDir, f);
   }
   const scripts = files.map((file) => readScript(file, tree, options.cache, options.texts));
   if (options.cache) {
-    // a file gone from the place leaves the cache with it
-    const present = new Set(files.map(fileKey));
-    for (const key of options.cache.keys()) if (!present.has(key)) options.cache.delete(key);
+    // Only evict cached files that are no longer on disk (keeps tests/ cached across reach() and run())
+    for (const [key, entry] of options.cache) {
+      if (!fileKeys.has(key) && !fs.existsSync(entry.parsed.file)) options.cache.delete(key);
+    }
   }
   const byFile = new Map(scripts.map((s) => [fileKey(s.file), s]));
 
@@ -353,32 +377,39 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
     return SAFE_CALLS.has(name) || SAFE_LIBRARIES.has(name.split(".")[0]) && !UNSAFE_CALLS.has(name);
   };
   const mayStop = (f: ScriptFile, st: Stat): boolean => st.kind === "While" || st.kind === "Repeat" || callsOf(st, true).some((c) => !harmless(f, c));
-  const rootsOf = new Map<TreeNode, string[][]>();
-  for (const s of scripts) {
-    if (!s.node || !runsOnServer(s.node)) continue;
-    const rootPath = instancePath(s.node)!;
-    const seen = new Set<ScriptFile>();
-    const run = (f: ScriptFile) => {
-      if (seen.has(f) || !f.chunk) return;
-      seen.add(f);
-      for (const st of f.chunk.body) {
-        // the calls of this statement in the order they run (an argument before its call)
-        for (const c of callsOf(st, false).sort((x, y) => x.end - y.end)) {
-          const mod = loads(f, c);
-          if (mod) {
-            const list = rootsOf.get(mod) ?? [];
-            if (list.length < 5 && !list.some((r) => r.join("/") === rootPath.join("/"))) list.push(rootPath);
-            rootsOf.set(mod, list);
-            const m = byFile.get(fileKey(mod.file!));
-            if (m) run(m);
+  let rootsOfCache: Map<TreeNode, string[][]> | undefined;
+  const getRootsOf = (): Map<TreeNode, string[][]> => {
+    if (rootsOfCache) return rootsOfCache;
+    const map = new Map<TreeNode, string[][]>();
+    for (const s of scripts) {
+      if (!s.node || !runsOnServer(s.node)) continue;
+      const rootPath = instancePath(s.node)!;
+      const rootKey = rootPath.join("/");
+      const seen = new Set<ScriptFile>();
+      const run = (f: ScriptFile) => {
+        if (seen.has(f) || !f.chunk) return;
+        seen.add(f);
+        for (const st of f.chunk.body) {
+          // the calls of this statement in the order they run (an argument before its call)
+          for (const c of callsOf(st, false).sort((x, y) => x.end - y.end)) {
+            const mod = loads(f, c);
+            if (mod) {
+              const list = map.get(mod) ?? [];
+              if (list.length < 5 && !list.some((r) => r.join("/") === rootKey)) list.push(rootPath);
+              map.set(mod, list);
+              const m = byFile.get(fileKey(mod.file!));
+              if (m) run(m);
+            }
+            if (!harmless(f, c)) return;
           }
-          if (!harmless(f, c)) return;
+          if (st.kind === "Return" || mayStop(f, st)) return;
         }
-        if (st.kind === "Return" || mayStop(f, st)) return;
-      }
-    };
-    run(s);
-  }
+      };
+      run(s);
+    }
+    rootsOfCache = map;
+    return map;
+  };
   // every module a file requires, anywhere in it (`__index = require(script.Parent.Base)` too)
   const requiresOf = (f: ScriptFile): TreeNode[] => {
     const out: TreeNode[] = [];
@@ -614,14 +645,11 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
     // a file that does not parse: every quoted text counts (too many names only hides findings)
     else for (const m of s.src.matchAll(/(["'])([^"'\n]+)\1/g)) codeStrings.add(m[2]);
   }
-  const madeNames = new Set(codeStrings);
-  const visit = (n: TreeNode) => {
-    madeNames.add(n.name);
-    n.children.forEach(visit);
-  };
-  visit(tree.root);
+  const codeAndFiles = new Set(codeStrings);
   // a worktree's new script is on disk but not yet in the sourcemap it borrowed
-  for (const f of files) madeNames.add(path.basename(f).replace(/(\.server|\.client)?\.luau?$/i, ""));
+  for (const f of files) codeAndFiles.add(path.basename(f).replace(/(\.server|\.client)?\.luau?$/i, ""));
+  const allTreeNames = treeNames(tree);
+  const madeNames = { has: (name: string) => codeAndFiles.has(name) || allTreeNames.has(name) };
 
   // Player data saved through a profile library (ProfileService's GetProfileStore(name, template),
   // ProfileStore.New(name, template)): the template's keys, and the reads of keys it does not have
@@ -725,7 +753,7 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
         }
         templates++;
         for (const x of k) keys.add(x);
-        const d = s.scopes!.decls.find((x) => x.kind === "local" && valueOf(x) && unwrap(valueOf(x)!) === c.expr);
+        const d = declForInitExpr(s, c.expr);
         if (d) {
           if (!stores.has(s)) stores.set(s, new Set());
           stores.get(s)!.add(d);
@@ -796,6 +824,7 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
   };
 
   const liveCandidates = (): LiveCandidate[] => {
+    const rootsOf = getRootsOf();
     const out = new Map<TreeNode, LiveCandidate>();
     for (const s of scripts) {
       if (!isWanted(s)) continue;
@@ -861,7 +890,9 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
       for (const f of channels.findings.get(s) ?? []) if (!unseen(f)) add(f.at, f.rule, f.message);
       for (const f of playerData.findings.get(s) ?? []) add(f.at, f.rule, f.message);
       if (tree.complete && !VENDORED.test(s.file)) instancePaths += checkPaths(s, tree, madeNames, add);
-      for (const f of lintChunk(s.chunk!, { globals: TEST_FILE.test(s.file) ? TESTEZ_GLOBALS : undefined })) add(f.at, f.rule, f.message);
+      const lintFindings = s._derived?.lint ?? lintChunk(s.chunk!, { globals: TEST_FILE.test(s.file) ? TESTEZ_GLOBALS : undefined, scopes: s.scopes });
+      if (s._derived && !s._derived.lint) s._derived.lint = lintFindings;
+      for (const f of lintFindings) add(f.at, f.rule, f.message);
     }
 
     findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column);
@@ -893,7 +924,8 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
     for (const s of scripts) out.set(fileKey(s.file), [...new Set(requiresOf(s).map((n) => n.file!))]);
     return out;
   };
-  return { liveCandidates, report, requires };
+  const sourceOf = (file: string): string | undefined => byFile.get(fileKey(file))?.src;
+  return { liveCandidates, report, requires, sourceOf };
 }
 
 /**
@@ -1151,7 +1183,7 @@ function readScript(file: string, tree: GameTree, cache?: ParseCache, texts?: Ma
 export function parseScript(src: string, file: string, node?: TreeNode): ScriptFile {
   const lineStarts = [0];
   for (let i = src.indexOf("\n"); i >= 0; i = src.indexOf("\n", i + 1)) lineStarts.push(i + 1);
-  const s: ScriptFile = { file, src, node, lineStarts, bound: new Map(), loaderCalls: [] };
+  const s: ScriptFile = { file, src, node, lineStarts, _derived: {}, bound: new Map(), loaderCalls: [] };
   try {
     s.chunk = parseLuau(src);
   } catch (error) {
@@ -1619,19 +1651,6 @@ type Walked =
   | { node?: undefined; missing?: { seg: Segment; parent: TreeNode; notMember?: string } }
   | { node?: undefined; missing?: undefined };
 
-const classMembersMemo = new Map<string, Set<string> | null>();
-/** Every member of a class, the inherited ones too; null for a class the API dump does not have */
-export function classMembers(className: string): Set<string> | null {
-  if (classMembersMemo.has(className)) return classMembersMemo.get(className)!;
-  let out: Set<string> | null = null;
-  if (ROBLOX_CLASSES[className]) {
-    out = new Set();
-    for (let c: string | undefined = className; c && ROBLOX_CLASSES[c]; c = ROBLOX_CLASSES[c][0]) for (const m of ROBLOX_CLASSES[c][1]) out.add(m);
-  }
-  classMembersMemo.set(className, out);
-  return out;
-}
-
 const uniqueMemo = new WeakMap<TreeNode, boolean>();
 /**
  * The node is the one its path reaches at run time: neither it nor any of its ancestors shares
@@ -1641,7 +1660,7 @@ const uniqueMemo = new WeakMap<TreeNode, boolean>();
 function uniquePath(node: TreeNode): boolean {
   const known = uniqueMemo.get(node);
   if (known !== undefined) return known;
-  const out = !node.parent || (node.parent.children.filter((c) => c.name === node.name).length === 1 && uniquePath(node.parent));
+  const out = !node.parent || (childCount(node.parent, node.name) === 1 && uniquePath(node.parent));
   uniqueMemo.set(node, out);
   return out;
 }
@@ -1687,7 +1706,7 @@ function walk(start: TreeNode, segs: Segment[]): Walked {
   return { node };
 }
 
-function checkPaths(s: ScriptFile, tree: GameTree, madeNames: Set<string>, add: (index: number, rule: string, message: string) => void): number {
+function checkPaths(s: ScriptFile, tree: GameTree, madeNames: { has(name: string): boolean }, add: (index: number, rule: string, message: string) => void): number {
   let count = 0;
   for (const c of s.facts!.chains) {
     const r = rootOf(s, tree, c.base, c.ops);
@@ -1929,10 +1948,174 @@ function bases(s: ScriptFile): Map<NameExpr, Chain> {
   return m;
 }
 
+/** First local declaration whose single value expression unwraps to `expr` (cached per ScriptFile) */
+function declForInitExpr(s: ScriptFile, expr: Expr): Decl | undefined {
+  let m = s._derived?.declByValue;
+  if (!m) {
+    m = new Map<Expr, Decl>();
+    for (const d of s.scopes!.decls) {
+      if (d.kind !== "local") continue;
+      const v = valueOf(d);
+      if (!v) continue;
+      const u = unwrap(v);
+      if (!m.has(u)) m.set(u, d);
+    }
+    if (s._derived) s._derived.declByValue = m;
+  }
+  return m.get(expr);
+}
+
 /** The name is the target of a plain assignment (`X = v`) */
 function isAssignTarget(s: ScriptFile, n: NameExpr): boolean {
   const d = s.scopes!.of(n);
-  return !!d && d.at !== n.start && s.src.slice(n.end).trimStart().startsWith("=") && !s.src.slice(n.end).trimStart().startsWith("==");
+  if (!d || d.at === n.start) return false;
+  const src = s.src;
+  let i = n.end;
+  while (i < src.length) {
+    const c = src.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) i++;
+    else break;
+  }
+  return src.charCodeAt(i) === 61 && src.charCodeAt(i + 1) !== 61;
+}
+
+/** Per-file field-name -> string literal (or null when open), cached on ScriptFile._derived */
+function scriptFieldEntries(s: ScriptFile): Array<[string, string | null]> {
+  if (s._derived?.fieldEntries) return s._derived.fieldEntries;
+  const entries: Array<[string, string | null]> = [];
+  if (!s.chunk) {
+    if (s._derived) s._derived.fieldEntries = entries;
+    return entries;
+  }
+  const note = (name: string, value: Expr | undefined) => {
+    const v = value && unwrap(value);
+    entries.push([name, v?.kind === "String" ? v.value : null]);
+  };
+  /** A table's fields, and (`Bridges = { Request = "X" }`) under its parent field's name too */
+  const table = (e: Extract<Expr, { kind: "Table" }>, parent?: string): void => {
+    // the values of a table under a field (`Bridges = { a = "X", b = "Y" }`): what a loop over it gives
+    if (parent) for (const f of e.fields) note(`${parent}[]`, f.value);
+    for (const f of e.fields) {
+      if (f.kind === "Named") {
+        note(f.name.name, f.value);
+        if (parent) note(`${parent}.${f.name.name}`, f.value);
+        const v = unwrap(f.value);
+        if (v.kind === "Table") {
+          table(v, f.name.name);
+          continue;
+        }
+      }
+      if (f.kind === "Keyed") expr(f.key);
+      expr(f.value);
+    }
+  };
+  const expr = (e: Expr): void => {
+    switch (e.kind) {
+      case "Table":
+        table(e);
+        return;
+      case "Call":
+        expr(e.callee);
+        e.args.forEach(expr);
+        return;
+      case "Member":
+        expr(e.object);
+        return;
+      case "Index":
+        expr(e.object);
+        expr(e.key);
+        return;
+      case "Function":
+        block(e.body);
+        return;
+      case "Binary":
+        expr(e.left);
+        expr(e.right);
+        return;
+      case "Unary":
+        expr(e.operand);
+        return;
+      case "Paren":
+      case "Cast":
+        expr(e.expr);
+        return;
+      case "IfElse":
+        for (const c of e.clauses) {
+          expr(c.cond);
+          expr(c.value);
+        }
+        expr(e.orelse);
+        return;
+      case "Interp":
+        e.parts.forEach(expr);
+        return;
+      default:
+        return;
+    }
+  };
+  const block = (b: Block): void => {
+    for (const st of b.body) {
+      switch (st.kind) {
+        case "Local":
+          st.values.forEach(expr);
+          break;
+        case "Assign":
+          st.values.forEach((v, i) => {
+            const t = st.targets[i];
+            const u = unwrap(v);
+            if (t?.kind === "Member" && u.kind === "Table") table(u, t.name.name);
+            else expr(v);
+          });
+          st.targets.forEach((t, i) => {
+            if (t.kind === "Member") {
+              note(t.name.name, st.values[i]);
+              if (t.object.kind === "Member") note(`${t.object.name.name}.${t.name.name}`, st.values[i]);
+            }
+            expr(t);
+          });
+          break;
+        case "CompoundAssign":
+          if (st.target.kind === "Member") {
+            note(st.target.name.name, undefined);
+            if (st.target.object.kind === "Member") note(`${st.target.object.name.name}.${st.target.name.name}`, undefined);
+          }
+          expr(st.value);
+          break;
+        case "CallStat":
+          expr(st.call);
+          break;
+        case "Return":
+          st.values.forEach(expr);
+          break;
+        case "LocalFunction":
+        case "Function":
+          block(st.func.body);
+          break;
+        case "If":
+          for (const c of st.clauses) {
+            expr(c.cond);
+            block(c.body);
+          }
+          if (st.orelse) block(st.orelse);
+          break;
+        case "While":
+        case "Repeat":
+          expr(st.cond);
+          block(st.body);
+          break;
+        case "NumericFor":
+        case "GenericFor":
+        case "Do":
+          block(st.body);
+          break;
+        default:
+          break;
+      }
+    }
+  };
+  block(s.chunk);
+  if (s._derived) s._derived.fieldEntries = entries;
+  return entries;
 }
 
 /**
@@ -1941,138 +2124,17 @@ function isAssignTarget(s: ScriptFile, n: NameExpr): boolean {
  */
 function fieldStrings(scripts: ScriptFile[]): Map<string, { values: Set<string>; open: boolean }> {
   const out = new Map<string, { values: Set<string>; open: boolean }>();
-  const note = (name: string, value: Expr | undefined) => {
-    if (!out.has(name)) out.set(name, { values: new Set(), open: false });
-    const e = out.get(name)!;
-    const v = value && unwrap(value);
-    if (v?.kind === "String") e.values.add(v.value);
-    else e.open = true;
-  };
   for (const s of scripts) {
     if (!s.chunk) continue;
-    /** A table's fields, and (`Bridges = { Request = "X" }`) under its parent field's name too */
-    const table = (e: Extract<Expr, { kind: "Table" }>, parent?: string): void => {
-      // the values of a table under a field (`Bridges = { a = "X", b = "Y" }`): what a loop over it gives
-      if (parent) for (const f of e.fields) note(`${parent}[]`, f.value);
-      for (const f of e.fields) {
-        if (f.kind === "Named") {
-          note(f.name.name, f.value);
-          if (parent) note(`${parent}.${f.name.name}`, f.value);
-          const v = unwrap(f.value);
-          if (v.kind === "Table") {
-            table(v, f.name.name);
-            continue;
-          }
-        }
-        if (f.kind === "Keyed") expr(f.key);
-        expr(f.value);
+    for (const [name, val] of scriptFieldEntries(s)) {
+      let e = out.get(name);
+      if (!e) {
+        e = { values: new Set(), open: false };
+        out.set(name, e);
       }
-    };
-    const expr = (e: Expr): void => {
-      switch (e.kind) {
-        case "Table":
-          table(e);
-          return;
-        case "Call":
-          expr(e.callee);
-          e.args.forEach(expr);
-          return;
-        case "Member":
-          expr(e.object);
-          return;
-        case "Index":
-          expr(e.object);
-          expr(e.key);
-          return;
-        case "Function":
-          block(e.body);
-          return;
-        case "Binary":
-          expr(e.left);
-          expr(e.right);
-          return;
-        case "Unary":
-          expr(e.operand);
-          return;
-        case "Paren":
-        case "Cast":
-          expr(e.expr);
-          return;
-        case "IfElse":
-          for (const c of e.clauses) {
-            expr(c.cond);
-            expr(c.value);
-          }
-          expr(e.orelse);
-          return;
-        case "Interp":
-          e.parts.forEach(expr);
-          return;
-        default:
-          return;
-      }
-    };
-    const block = (b: Block): void => {
-      for (const st of b.body) {
-        switch (st.kind) {
-          case "Local":
-            st.values.forEach(expr);
-            break;
-          case "Assign":
-            st.values.forEach((v, i) => {
-              const t = st.targets[i];
-              const u = unwrap(v);
-              if (t?.kind === "Member" && u.kind === "Table") table(u, t.name.name);
-              else expr(v);
-            });
-            st.targets.forEach((t, i) => {
-              if (t.kind === "Member") {
-                note(t.name.name, st.values[i]);
-                if (t.object.kind === "Member") note(`${t.object.name.name}.${t.name.name}`, st.values[i]);
-              }
-              expr(t);
-            });
-            break;
-          case "CompoundAssign":
-            if (st.target.kind === "Member") {
-              note(st.target.name.name, undefined);
-              if (st.target.object.kind === "Member") note(`${st.target.object.name.name}.${st.target.name.name}`, undefined);
-            }
-            expr(st.value);
-            break;
-          case "CallStat":
-            expr(st.call);
-            break;
-          case "Return":
-            st.values.forEach(expr);
-            break;
-          case "LocalFunction":
-          case "Function":
-            block(st.func.body);
-            break;
-          case "If":
-            for (const c of st.clauses) {
-              expr(c.cond);
-              block(c.body);
-            }
-            if (st.orelse) block(st.orelse);
-            break;
-          case "While":
-          case "Repeat":
-            expr(st.cond);
-            block(st.body);
-            break;
-          case "NumericFor":
-          case "GenericFor":
-          case "Do":
-            block(st.body);
-            break;
-          default:
-            break;
-        }
-      }
-    };
-    block(s.chunk);
+      if (val !== null) e.values.add(val);
+      else e.open = true;
+    }
   }
   return out;
 }
@@ -2136,21 +2198,27 @@ function literalEnds(e: Expr): { prefix: string; suffix: string } {
  * it neither sends nor connects any
  */
 export function declaredNames(s: ScriptFile): string[] {
+  if (s._derived?.declaredNames) return s._derived.declaredNames;
   if (!s.chunk || !s.scopes) return [];
   const out: string[] = [];
+  let loops: Extract<Stat, { kind: "GenericFor" }>[] | undefined;
+  let declByAt: Map<number, Decl> | undefined;
   for (const d of s.scopes.decls) {
     const init = d.kind === "local" && !d.assigned.length && d.init ? unwrap(d.init) : undefined;
     if (init?.kind !== "Table" || init.fields.length < 3 || !init.fields.every((f) => f.kind === "Item" && unwrap(f.value).kind === "String")) continue;
     const uses = s.scopes.uses(d);
-    const loops: Extract<Stat, { kind: "GenericFor" }>[] = [];
-    const visit = (b: Block) => {
-      for (const st of b.body) {
-        if (st.kind === "GenericFor") loops.push(st);
-        for (const inner of st.kind === "If" ? [...st.clauses.map((c) => c.body), ...(st.orelse ? [st.orelse] : [])] : "body" in st && st.body && (st.body as Block).body ? [st.body as Block] : []) visit(inner);
-        if (st.kind === "LocalFunction" || st.kind === "Function") visit(st.func.body);
-      }
-    };
-    visit(s.chunk);
+    if (!uses.length) continue;
+    if (!loops) {
+      loops = [];
+      const visit = (b: Block) => {
+        for (const st of b.body) {
+          if (st.kind === "GenericFor") loops!.push(st);
+          for (const inner of st.kind === "If" ? [...st.clauses.map((c) => c.body), ...(st.orelse ? [st.orelse] : [])] : "body" in st && st.body && (st.body as Block).body ? [st.body as Block] : []) visit(inner);
+          if (st.kind === "LocalFunction" || st.kind === "Function") visit(st.func.body);
+        }
+      };
+      visit(s.chunk);
+    }
     const iterated = (st: Extract<Stat, { kind: "GenericFor" }>) => {
       const first = st.exprs[0] && unwrap(st.exprs[0]);
       const list = first?.kind === "Call" && first.args.length === 1 ? unwrap(first.args[0]) : first;
@@ -2158,20 +2226,35 @@ export function declaredNames(s: ScriptFile): string[] {
     };
     const mine = loops.filter(iterated);
     // every use of the list is one of these loops
-    if (!uses.length || uses.length !== mine.length) continue;
+    if (uses.length !== mine.length) continue;
+    if (!declByAt) {
+      declByAt = new Map();
+      for (const x of s.scopes.decls) declByAt.set(x.at, x);
+    }
     const ok = mine.every((st) => {
-      const v = s.scopes!.decls.find((x) => x.at === (st.vars[1] ?? st.vars[0]).start);
+      const v = declByAt!.get((st.vars[1] ?? st.vars[0]).start);
       if (!v) return false;
+      const src = s.src;
       return s.scopes!.uses(v).every((n) => {
-        const after = s.src.slice(n.end).trimStart();
-        const before = s.src.slice(0, n.start).trimEnd();
+        let b = n.start - 1;
+        while (b >= 0 && /\s/.test(src[b])) b--;
+        const beforeCh = b >= 0 ? src[b] : "";
+        let a = n.end;
+        while (a < src.length && /\s/.test(src[a])) a++;
+        const afterCh = a < src.length ? src[a] : "";
         // an argument (`Make(name)`, `f(x, name)`), a key written (`t[name] =`), or a key tested (`if not t[name] then`)
-        return ((before.endsWith("(") || before.endsWith(",")) && (after.startsWith(")") || after.startsWith(","))) || (before.endsWith("[") && (/^\]\s*=[^=]/.test(after) || /^\]\s*(then|and|or|do|==|~=)(?!w)/.test(after)));
+        if ((beforeCh === "(" || beforeCh === ",") && (afterCh === ")" || afterCh === ",")) return true;
+        if (beforeCh === "[" && afterCh === "]") {
+          const after = src.slice(a, a + 24);
+          return /^\]\s*=[^=]/.test(after) || /^\]\s*(then|and|or|do|==|~=)(?!w)/.test(after);
+        }
+        return false;
       });
     });
     if (!ok) continue;
     for (const f of init.fields) out.push((unwrap(f.value) as Extract<Expr, { kind: "String" }>).value);
   }
+  if (s._derived) s._derived.declaredNames = out;
   return out;
 }
 
@@ -2295,7 +2378,7 @@ function checkChannels(scripts: ScriptFile[]): { findings: Map<ScriptFile, { at:
       const uses: Call["uses"] = [];
       if (rest.length) uses.push({ use: channelUse(rest, c.role), at: arg.start });
       else if (c.init) {
-        const d = s.scopes!.decls.find((x) => x.kind === "local" && valueOf(x) && unwrap(valueOf(x)!) === c.expr);
+        const d = declForInitExpr(s, c.expr);
         if (!d) uses.push({ use: "unknown", at: arg.start });
         else {
           for (const n of s.scopes!.uses(d)) {
@@ -2367,8 +2450,14 @@ function checkChannels(scripts: ScriptFile[]): { findings: Map<ScriptFile, { at:
       d.names ? d.names.has(name) : name.startsWith(d.prefix) && name.endsWith(d.suffix) && name.length >= d.prefix.length + d.suffix.length;
     const anyReceives = dynamicReceives.some(fits);
     const anySends = dynamicSends.some(fits);
-    if (!e.receives.length && !anyReceives) for (const x of e.sends) add(x.file, x.at, "remote-no-listener", `"${name}" is sent here, but no code connects to "${name}"${near("receives")}`);
-    if (!e.sends.length && !anySends) for (const x of e.receives) add(x.file, x.at, "remote-no-sender", `"${name}" is connected here, but no code sends on "${name}"${near("sends")}`);
+    if (!e.receives.length && !anyReceives && e.sends.length) {
+      const hint = near("receives");
+      for (const x of e.sends) add(x.file, x.at, "remote-no-listener", `"${name}" is sent here, but no code connects to "${name}"${hint}`);
+    }
+    if (!e.sends.length && !anySends && e.receives.length) {
+      const hint = near("sends");
+      for (const x of e.receives) add(x.file, x.at, "remote-no-sender", `"${name}" is connected here, but no code sends on "${name}"${hint}`);
+    }
   }
   return { findings, channels };
 }

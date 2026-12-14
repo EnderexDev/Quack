@@ -39,14 +39,19 @@ interface PushOptions {
   sourcemapPath?: string;
 }
 
+const PATH_COLLATOR = new Intl.Collator();
+
 export class PushCommand {
   private ipc: IPCServer;
   private options: PushOptions;
   private sourcemapPath: string;
-  private sourcemapIndex: ReturnType<typeof loadSourcemapPropertyIndex>;
   private sourcemapIndexByPath: Map<
     string,
     ReturnType<typeof loadSourcemapPropertyIndex>
+  >;
+  private sourcemapInstancesByPath: Map<
+    string,
+    { all: InstanceData[]; byGuid: Map<string, InstanceData> } | null
   >;
 
   constructor(options: PushOptions = {}) {
@@ -54,10 +59,8 @@ export class PushCommand {
     this.sourcemapPath = path.resolve(
       options.sourcemapPath ?? config.sourcemapPath,
     );
-    this.sourcemapIndex = loadSourcemapPropertyIndex(this.sourcemapPath);
-    this.sourcemapIndexByPath = new Map([
-      [this.sourcemapPath, this.sourcemapIndex],
-    ]);
+    this.sourcemapIndexByPath = new Map();
+    this.sourcemapInstancesByPath = new Map();
     this.ipc = new IPCServer(config.port, undefined, {
       requestSnapshotOnConnect: false,
     });
@@ -571,13 +574,14 @@ export class PushCommand {
       }
     }
 
-    const deduped = [...byKey.values()];
-    deduped.sort((a, b) => {
-      if (a.path.length !== b.path.length) {
-        return a.path.length - b.path.length;
-      }
-      return a.path.join("/").localeCompare(b.path.join("/"));
-    });
+    const deduped = [...byKey.entries()]
+      .sort(([ka, a], [kb, b]) => {
+        if (a.path.length !== b.path.length) {
+          return a.path.length - b.path.length;
+        }
+        return PATH_COLLATOR.compare(ka, kb);
+      })
+      .map(([, v]) => v);
 
     if (deduped.length !== instances.length) {
       log.debug(
@@ -684,19 +688,38 @@ export class PushCommand {
    * root itself part of the push (it carries the class and source a plain
    * destination folder would lose).
    */
+  private getSourcemapInstances(
+    sourcemapPath: string,
+  ): { all: InstanceData[]; byGuid: Map<string, InstanceData> } | null {
+    if (this.sourcemapInstancesByPath.has(sourcemapPath)) {
+      return this.sourcemapInstancesByPath.get(sourcemapPath)!;
+    }
+    const all = buildInstancesFromSourcemap(sourcemapPath);
+    if (!all || all.length === 0) {
+      this.sourcemapInstancesByPath.set(sourcemapPath, null);
+      return null;
+    }
+    const byGuid = new Map<string, InstanceData>();
+    for (const inst of all) byGuid.set(inst.guid, inst);
+    const entry = { all, byGuid };
+    this.sourcemapInstancesByPath.set(sourcemapPath, entry);
+    return entry;
+  }
+
   private buildPushInstancesFromSourcemap(
     probePath: string,
     containerPath: string[],
     sourcemapPath: string,
     scriptFile: string | null,
   ): InstanceData[] | null {
-    const all = buildInstancesFromSourcemap(sourcemapPath);
-    if (!all || all.length === 0) {
+    const cached = this.getSourcemapInstances(sourcemapPath);
+    if (!cached) {
       return null;
     }
+    const { all, byGuid } = cached;
 
     const sourcePrefix =
-      this.inferSourcePrefixFromScript(scriptFile, sourcemapPath, all) ??
+      this.inferSourcePrefixFromScript(scriptFile, sourcemapPath, byGuid) ??
       this.inferSourcePrefixFromPath(probePath, all);
 
     if (!sourcePrefix || sourcePrefix.length === 0) {
@@ -745,7 +768,7 @@ export class PushCommand {
   private inferSourcePrefixFromScript(
     scriptFile: string | null,
     sourcemapPath: string,
-    instances: InstanceData[],
+    byGuid: Map<string, InstanceData>,
   ): string[] | null {
     if (!scriptFile) return null;
 
@@ -755,9 +778,7 @@ export class PushCommand {
     );
     if (!node?.guid) return null;
 
-    return (
-      instances.find((instance) => instance.guid === node.guid)?.path ?? null
-    );
+    return byGuid.get(node.guid)?.path ?? null;
   }
 
   private resolveMappingSourcemapPath(mapping: {

@@ -561,7 +561,13 @@ export class QuackHub {
     if (options.handoff && this.sessions.size > 0) this.log(`Leaving ${this.sessions.size} daemon(s) running for the next hub`);
     this.sessions.clear();
     await new Promise<void>((resolve) => (this.wss ? this.wss.close(() => resolve()) : resolve()));
-    await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
+    // Drop idle keep-alive sockets immediately so takeover/shutdown never stalls 5 s on keepAliveTimeout
+    this.server?.closeIdleConnections?.();
+    await new Promise<void>((resolve) => {
+      if (!this.server) return resolve();
+      this.server.close(() => resolve());
+      this.server.closeAllConnections?.();
+    });
   }
 
   /**
@@ -573,36 +579,37 @@ export class QuackHub {
     const want = this.options.daemonBuild ?? "dist";
     // Those to replace are returned and replaced once the hub listens (replaceDaemon)
     const replacements: Replacement[] = [];
-    for (const [placeId, entry] of Object.entries(this.registry().places)) {
+    const entries = Object.entries(this.registry().places);
+    await Promise.all(entries.map(async ([placeId, entry]) => {
       const lock = readHubLock(entry.folder);
-      if (!lock?.token || lock.hubPort !== this.options.port) continue;
+      if (!lock?.token || lock.hubPort !== this.options.port) return;
       // The hub before this one is still exiting: its port was free, so it is on its way out.
       // (One in this same process, as in tests, has already stopped: this hub is starting.) A
       // takeover adopts while that hub still runs, and asks it to step down right after.
       if (lock.hubPid !== process.pid && !this.options.takeover) {
         const until = Date.now() + 3000;
         while (isAlive(lock.hubPid) && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
-        if (isAlive(lock.hubPid)) continue;
+        if (isAlive(lock.hubPid)) return;
       }
       if (!isAlive(lock.daemonPid)) {
         clearHubLock(entry.folder, lock.daemonPid);
-        continue;
+        return;
       }
       const status = await daemonRequest<DaemonStatus>(lock.daemonPort, lock.token, "GET", "/status").catch(() => undefined);
       // A pid Windows gave to another process, or another folder's daemon: not this one
-      if (!status || status.pid !== lock.daemonPid || path.resolve(status.folder) !== path.resolve(entry.folder)) continue;
+      if (!status || status.pid !== lock.daemonPid || path.resolve(status.folder) !== path.resolve(entry.folder)) return;
       const name = entry.name ?? placeId;
       if (status.build !== want || lock.replace) {
         const why = status.build !== want ? `runs other code (${status.build}, this hub ships ${want})` : "was asked to restart";
         // Adopted for now all the same: its orphan countdown stops while it waits its turn
         await daemonRequest(lock.daemonPort, lock.token, "POST", "/adopt", { hubPid: process.pid }).catch(() => undefined);
         replacements.push({ placeId, folder: entry.folder, name: entry.name, lock: lock as HubLock & { token: string }, why });
-        continue;
+        return;
       }
       try {
         await daemonRequest(lock.daemonPort, lock.token, "POST", "/adopt", { hubPid: process.pid });
       } catch {
-        continue;
+        return;
       }
       const daemon = new AdoptedDaemon(lock.daemonPid);
       const session: Session = {
@@ -615,6 +622,7 @@ export class QuackHub {
         ready: Promise.resolve(),
         startedAt: lock.since,
         status,
+        statusAt: Date.now(),
         // Known at once: `quack wait` and the app need no new sync to see this place is synced
         syncedAt: status.syncedAt ?? undefined,
         scripts: status.scripts,
@@ -624,7 +632,7 @@ export class QuackHub {
       this.watchSession(session);
       writeHubLock(entry.folder, { ...lock, hubPid: process.pid, hubPort: this.options.port });
       this.log(`Adopted the daemon for ${name} (pid ${lock.daemonPid}, port ${lock.daemonPort}${status.studio.connected ? ", Studio connected" : ""})`);
-    }
+    }));
 
     return replacements;
   }
@@ -663,6 +671,7 @@ export class QuackHub {
           if (isAlive(lock.daemonPid)) {
             this.log(`${name ?? placeId}: the old daemon would neither hand over nor stop; it keeps the place`);
             if (this.sessions.get(placeId) === successor) this.sessions.delete(placeId);
+            if (successor.statusTimer) clearInterval(successor.statusTimer);
             successor.daemon.kill();
             // The folder is the old one's again: its lock, not the dropped successor's
             setTimeout(() => writeHubLock(folder, lock), 500);
@@ -679,6 +688,7 @@ export class QuackHub {
         );
         if (!tookOver) {
           if (this.sessions.get(placeId) === successor) this.sessions.delete(placeId);
+          if (successor.statusTimer) clearInterval(successor.statusTimer);
           successor.daemon.kill();
         }
         await this.waitForOldDaemon(lock, folder, name ?? placeId);
@@ -721,19 +731,26 @@ export class QuackHub {
       if (this.sessions.get(session.placeId) === session) this.sessions.delete(session.placeId);
       this.log(`Daemon for ${session.name ?? session.placeId} exited (${code})`);
     });
+    let polling = false;
     const poll = () => {
-      daemonRequest<DaemonStatus>(session.childPort, session.token, "GET", "/status").then(
-        (status) => {
-          session.status = status;
-          session.statusAt = Date.now();
-          if (status.syncedAt !== null) {
-            session.syncedAt = status.syncedAt;
-            session.scripts = status.scripts;
-            session.instances = status.instances;
-          }
-        },
-        () => {},
-      );
+      if (polling) return;
+      polling = true;
+      daemonRequest<DaemonStatus>(session.childPort, session.token, "GET", "/status")
+        .then(
+          (status) => {
+            session.status = status;
+            session.statusAt = Date.now();
+            if (status.syncedAt !== null) {
+              session.syncedAt = status.syncedAt;
+              session.scripts = status.scripts;
+              session.instances = status.instances;
+            }
+          },
+          () => {},
+        )
+        .finally(() => {
+          polling = false;
+        });
     };
     poll();
     session.statusTimer = setInterval(poll, STATUS_POLL_MS);
@@ -840,6 +857,7 @@ export class QuackHub {
     this.log(paused ? "Paused: daemons stopped, Studios refused" : "Resumed");
     if (!paused) return;
     for (const session of this.sessions.values()) {
+      if (session.statusTimer) clearInterval(session.statusTimer);
       session.studio?.close();
       session.daemon.kill();
     }
@@ -1258,6 +1276,7 @@ export class QuackHub {
         const running = this.sessions.get(placeId);
         if (running && path.resolve(running.folder) !== path.resolve(folder)) {
           this.sessions.delete(placeId);
+          if (running.statusTimer) clearInterval(running.statusTimer);
           running.studio?.close();
           running.daemon.kill();
           this.log(`${name ?? placeId}: stopped its daemon for ${running.folder}`);
@@ -1270,7 +1289,13 @@ export class QuackHub {
         const choice = this.pending.get(body.id);
         if (!choice) throw new ApiError(404, "no such choice waiting");
         this.pending.delete(body.id);
-        this.decisions.set(body.id, { decision: body.decision, at: Date.now() });
+        const now = Date.now();
+        if (this.decisions.size > 64) {
+          for (const [k, d] of this.decisions) {
+            if (now - d.at > (d.decision === "continue" ? CONTINUE_VALID_MS : CANCEL_VALID_MS)) this.decisions.delete(k);
+          }
+        }
+        this.decisions.set(body.id, { decision: body.decision, at: now });
         this.log(`${choice.placeName ?? choice.placeId}: ${body.decision === "continue" ? "take over" : "keep the other connection"} (${choice.kind})`);
         return;
       }
@@ -1301,6 +1326,7 @@ export class QuackHub {
         const session = this.sessions.get(body.placeId);
         if (session) {
           this.sessions.delete(body.placeId);
+          if (session.statusTimer) clearInterval(session.statusTimer);
           session.studio?.close();
           session.daemon.kill();
         }
@@ -1695,6 +1721,7 @@ export class QuackHub {
       // Re-registered to another folder: the old daemon must not keep serving this place
       this.log(`${name ?? placeId} now points to ${folder}; stopping its daemon for ${existing.folder}`);
       this.sessions.delete(placeId);
+      if (existing.statusTimer) clearInterval(existing.statusTimer);
       existing.daemon.kill();
     }
 
@@ -1886,24 +1913,32 @@ function freePort(): Promise<number> {
 function waitForPort(port: number, timeoutMs: number, child: ChildProcess, cancelled: () => boolean): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      child.off("exit", onExit);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onExit = (code: number | null) => finish(new Error(`daemon exited with code ${code}`));
+    child.once("exit", onExit);
     const attempt = () => {
-      if (cancelled()) {
-        reject(new Error("daemon failed to spawn"));
-        return;
-      }
-      if (child.exitCode !== null) {
-        reject(new Error(`daemon exited with code ${child.exitCode}`));
-        return;
-      }
+      if (settled) return;
+      if (cancelled()) return finish(new Error("daemon failed to spawn"));
+      if (child.exitCode !== null) return finish(new Error(`daemon exited with code ${child.exitCode}`));
       const socket = net.connect(port, "127.0.0.1");
       socket.once("connect", () => {
         socket.destroy();
-        resolve();
+        finish();
       });
       socket.once("error", () => {
         socket.destroy();
-        if (Date.now() > deadline) reject(new Error(`no answer on port ${port} after ${timeoutMs} ms`));
-        else setTimeout(attempt, 100);
+        if (settled) return;
+        if (Date.now() > deadline) finish(new Error(`no answer on port ${port} after ${timeoutMs} ms`));
+        else timer = setTimeout(attempt, 25);
       });
     };
     attempt();

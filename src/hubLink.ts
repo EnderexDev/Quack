@@ -142,12 +142,19 @@ export class HubLink {
     // Decoded once, whole: a character split across two chunks (a path with "ú") stays intact
     const chunks: Buffer[] = [];
     let size = 0;
+    const maxBody = url.pathname === "/studio" ? STUDIO_BODY_MAX : 64 * 1024;
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > (url.pathname === "/studio" ? STUDIO_BODY_MAX : 64 * 1024)) req.destroy();
-      else chunks.push(chunk);
+      if (size > maxBody) {
+        send(413, { error: "too large" });
+        req.destroy();
+      } else {
+        chunks.push(chunk);
+      }
     });
+    req.on("error", () => res.destroy());
     req.on("end", () => {
+      if (size > maxBody) return;
       const body = Buffer.concat(chunks).toString("utf8");
       let parsed: any = {};
       try {

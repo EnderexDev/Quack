@@ -199,6 +199,7 @@
     quit: () => null,
     hub_get: ({ path }) => hubGet(path),
     hub_post: ({ path, body }) => hubPost(path, body),
+    get_hub_state: () => null,
   };
 
   // Always a Promise, as Tauri's invoke: callers chain .catch on it

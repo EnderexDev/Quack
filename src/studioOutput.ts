@@ -49,9 +49,11 @@ export class StudioOutputFormatter {
   private sourcemapPath: string;
   private sourcemapModifiedAt = -1;
   private filePathsByInstancePath = new Map<string, string>();
+  private liveResolver?: (normalizedInstancePath: string) => string | undefined;
 
-  constructor(sourcemapPath: string) {
+  constructor(sourcemapPath: string, liveResolver?: (normalizedInstancePath: string) => string | undefined) {
     this.sourcemapPath = path.resolve(sourcemapPath);
+    this.liveResolver = liveResolver;
   }
 
   /**
@@ -76,7 +78,9 @@ export class StudioOutputFormatter {
   }
 
   private rewriteSourceLocations(message: string): string {
-    this.reloadSourcemapIfChanged();
+    // Fast path: 99% of playtest print() lines don't contain a script stack reference
+    if (!message.includes("Script '")) return message;
+    if (!this.liveResolver) this.reloadSourcemapIfChanged();
 
     return message.replace(
       /Script '((?:game\.)?[^']+)', Line (\d+)/g,
@@ -84,9 +88,9 @@ export class StudioOutputFormatter {
         const normalizedInstancePath = instancePath.startsWith("game.")
           ? instancePath
           : `game.${instancePath}`;
-        const filePath = this.filePathsByInstancePath.get(
-          normalizedInstancePath,
-        );
+        const filePath = this.liveResolver
+          ? this.liveResolver(normalizedInstancePath)
+          : this.filePathsByInstancePath.get(normalizedInstancePath);
         return filePath ? `Script ${filePath}:${line}` : match;
       },
     );

@@ -158,6 +158,7 @@ export class StudioLock {
 
   /** The waiting list as it would be served, dead clients left out */
   ranked(): Waiter[] {
+    if (this.state.waiters.length === 0) return [];
     const now = this.deps.now();
     return rankWaiters(this.state.waiters.filter((w) => this.live(w.client)), now, this.deps.settings().agingMin);
   }

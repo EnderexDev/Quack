@@ -48,11 +48,59 @@ end
 	Utility: Rebuild service set from config
 	@param serviceSet { [string]: boolean } - The service set to rebuild
 ]=]
+local ignoredClassSet: { [string]: boolean } = {}
+local excludedNameSet: { [string]: boolean } = {}
+local excludedPathSet: { [string]: boolean } = {}
+local hasExcludedPaths = false
+local hasExcludedNames = false
+local cachedIgnoredRef: any = nil
+local cachedIgnoredLen = -1
+local cachedExcludedRef: any = nil
+local cachedExcludedLen = -1
+
+local function syncExcludeSets()
+	local ignored = Config.IGNORED_CLASSES
+	if ignored ~= cachedIgnoredRef or #ignored ~= cachedIgnoredLen then
+		table.clear(ignoredClassSet)
+		for _, className in ignored do
+			if className ~= "" then ignoredClassSet[className] = true end
+		end
+		cachedIgnoredRef = ignored
+		cachedIgnoredLen = #ignored
+	end
+	local excluded = Config.EXCLUDED_PARENTS
+	if excluded ~= cachedExcludedRef or #excluded ~= cachedExcludedLen then
+		table.clear(excludedNameSet)
+		table.clear(excludedPathSet)
+		hasExcludedNames = false
+		hasExcludedPaths = false
+		for _, entry in excluded do
+			if entry == "" then continue end
+			if string.find(entry, ".", 1, true) then
+				excludedPathSet[entry] = true
+				hasExcludedPaths = true
+			else
+				excludedNameSet[entry] = true
+				hasExcludedNames = true
+			end
+		end
+		cachedExcludedRef = excluded
+		cachedExcludedLen = #excluded
+	end
+end
+
+function QuackService.rebuildExcludeSets()
+	cachedIgnoredRef = nil
+	cachedExcludedRef = nil
+	syncExcludeSets()
+end
+
 function QuackService.rebuildServiceSet(serviceSet)
 	table.clear(serviceSet)
 	for _, name in Config.SERVICE_LIST do
 		serviceSet[name] = true
 	end
+	QuackService.rebuildExcludeSets()
 end
 
 --[=[
@@ -67,6 +115,22 @@ end
 ]=]
 function QuackService.isUnderExcluded(instance: Instance, fullName: string, entries: { string }): boolean
 	if #entries == 0 then return false end
+	if entries == Config.EXCLUDED_PARENTS then
+		syncExcludeSets()
+		if not hasExcludedNames and not hasExcludedPaths then return false end
+		local current: Instance? = instance
+		local path = fullName
+		while current and current ~= game do
+			if (hasExcludedNames and excludedNameSet[current.Name]) or (hasExcludedPaths and excludedPathSet[path]) then
+				return true
+			end
+			if hasExcludedPaths then
+				path = string.sub(path, 1, #path - #current.Name - 1)
+			end
+			current = current.Parent
+		end
+		return false
+	end
 	local current: Instance? = instance
 	local path = fullName
 	while current and current ~= game do
@@ -84,17 +148,18 @@ end
 --- Utility: Check if instance should be excluded from sync
 function QuackService.isExcluded(instance: Instance, serviceSet: { [string]: boolean })
 	if not instance then return true end
+	syncExcludeSets()
 
-	local fullName = instance:GetFullName()
-	if QuackService.isUnderExcluded(instance, fullName, Config.EXCLUDED_PARENTS) then return true end
+	if hasExcludedNames or hasExcludedPaths then
+		local fullName = if hasExcludedPaths then instance:GetFullName() else ""
+		if QuackService.isUnderExcluded(instance, fullName, Config.EXCLUDED_PARENTS) then return true end
+	end
 
 	-- Walk up to the service
 	local current: Instance? = instance
 	while current do
 		-- Is it an ignored ClassName?
-		for _, className in Config.IGNORED_CLASSES do
-			if current.ClassName == className then return true end
-		end
+		if ignoredClassSet[current.ClassName] then return true end
 
 		if current.Parent == game then
 			-- Players' descendants are runtime Player objects that can't be rebuilt (WritePlayer), so only the service itself is kept
@@ -105,11 +170,9 @@ function QuackService.isExcluded(instance: Instance, serviceSet: { [string]: boo
 
 			if Config.LIST_TYPE == Enums.listType.WHITELIST then
 				-- Whitelist: only allow services in the list
-				-- debugPrint(`Included {instance} in whitelist`)
 				return not inList
 			else
 				-- Blacklist: exclude services in the list
-				-- debugPrint(`Excluded {instance} in blacklist`)
 				return inList
 			end
 		end
@@ -130,14 +193,10 @@ end
 function QuackService.isChildExcluded(child: Instance, fullName: string, parent: Instance): boolean
 	-- A Players service's descendants are runtime Player objects
 	if parent.Parent == game and parent.ClassName == "Players" then return true end
-	for _, className in Config.IGNORED_CLASSES do
-		if child.ClassName == className then return true end
-	end
-	for _, entry in Config.EXCLUDED_PARENTS do
-		if entry ~= "" and (if string.find(entry, ".", 1, true) then fullName == entry else child.Name == entry) then
-			return true
-		end
-	end
+	syncExcludeSets()
+	if ignoredClassSet[child.ClassName] then return true end
+	if hasExcludedNames and excludedNameSet[child.Name] then return true end
+	if hasExcludedPaths and excludedPathSet[fullName] then return true end
 	return false
 end
 
@@ -202,7 +261,7 @@ function QuackService.getOrCreateGUID(
 	instance,
 	trackedInstances: { [Instance]: string },
 	guidMap: { [string]: Instance },
-	usedGuids: { [string]: boolean }
+	usedGuids: { [string]: boolean }?
 ): string
 	local cached = trackedInstances[instance]
 	if cached then return cached end
@@ -215,7 +274,7 @@ function QuackService.getOrCreateGUID(
 	local guid = instance:GetDebugId(16)
 	trackedInstances[instance] = guid
 	guidMap[guid] = instance
-	usedGuids[guid] = true
+	if usedGuids then usedGuids[guid] = true end
 	return guid
 end
 
@@ -223,14 +282,21 @@ end
 function QuackService.getInstancePath(instance: Instance): { string }?
 	local path = {}
 	local current: Instance? = instance
+	local len = 0
 
 	while current and current ~= game do
-		table.insert(path, 1, current.Name)
+		len += 1
+		path[len] = current.Name
 		current = current.Parent
 	end
 
 	-- If current became nil, the instance is no longer under DataModel
 	if current ~= game then return nil end
+
+	for i = 1, len // 2 do
+		local j = len - i + 1
+		path[i], path[j] = path[j], path[i]
+	end
 
 	return path
 end
@@ -240,14 +306,18 @@ function QuackService.instanceToData(
 	instance,
 	trackedInstances: { [Instance]: string },
 	guidMap: { [string]: Instance },
-	usedGuids: { [string]: boolean },
+	usedGuids: { [string]: boolean }?,
 	-- path: the instance's path when the caller already has it (the snapshot walk builds each one
 	-- from its parent's), instead of walking up to the DataModel again
-	options: { includeProperties: boolean?, path: { string }? }?
+	options: { includeProperties: boolean?, path: { string }?, omitPath: boolean? }?
 ): { [string]: any }?
 	local guid = QuackService.getOrCreateGUID(instance, trackedInstances, guidMap, usedGuids)
-	local path = (options and options.path) or QuackService.getInstancePath(instance)
-	if not path then return nil end
+	local omitPath = options and options.omitPath == true
+	local path: { string }? = nil
+	if not omitPath then
+		path = (options and options.path) or QuackService.getInstancePath(instance)
+		if not path then return nil end
+	end
 
 	local parentGuid: string? = nil
 	local parent = instance.Parent
@@ -441,7 +511,7 @@ function QuackService.instanceToDataDedup(
 	instance: Instance,
 	trackedInstances: { [Instance]: string },
 	guidMap: { [string]: Instance },
-	usedGuids: { [string]: boolean },
+	usedGuids: { [string]: boolean }?,
 	lastInstanceUpdate: { [string]: { key: string, t: number } }
 ): { [string]: any }?
 	local data = QuackService.instanceToData(instance, trackedInstances, guidMap, usedGuids)
@@ -629,12 +699,21 @@ function QuackService.applySnapshotInstances(
 	local guidMatchCount = 0
 	local fallbackMatchCount = 0
 
+	local sliceStart = os.clock()
+	local function yieldIfNeeded()
+		if os.clock() - sliceStart >= 0.02 then
+			task.wait()
+			sliceStart = os.clock()
+		end
+	end
+
 	for _, existing in game:GetDescendants() do
 		local guid = existing:GetDebugId(16)
 		if type(guid) == "string" and guid ~= "" then
 			existingInstancesByGuid[guid] = existing
 			initialStudioGuids[guid] = true
 		end
+		yieldIfNeeded()
 	end
 
 	local function findInstanceByPath(pathSegments: { string }): Instance?
@@ -656,9 +735,11 @@ function QuackService.applySnapshotInstances(
 	end
 
 	local function applyItem(item: InstanceData)
-		debugPrint(
-			`Processing snapshot instance "{item.name}" ({item.className}) with path {table.concat(item.path, "/")}`
-		)
+		if Config.DEBUG_MODE and not Config.SILENT_MODE then
+			debugPrint(
+				`Processing snapshot instance "{item.name}" ({item.className}) with path {table.concat(item.path, "/")}`
+			)
+		end
 
 		local adjustedPath, protectedContainerName = computeAdjustedPath(item.path, lockedContainerParents)
 
@@ -879,6 +960,7 @@ function QuackService.applySnapshotInstances(
 	for _, item in instances do
 		local ok, err: string? = pcall(applyItem, item)
 		if not ok then warn(`[Quack]: Skipped snapshot instance "{item.name}" ({item.className}): {err}`) end
+		yieldIfNeeded()
 	end
 	QuackService.setScriptSources(scriptWrites)
 
@@ -896,6 +978,7 @@ function QuackService.applySnapshotInstances(
 				`[Quack]: Failed to apply properties for instance "{pending.instance.Name}" ({pending.instance.ClassName}): {err}`
 			)
 		end
+		yieldIfNeeded()
 	end
 
 	debugPrint(
@@ -930,19 +1013,18 @@ function QuackService.readPushConfig(pushConfigPath: { string }): ({ [string]: a
 	local module = QuackService.findPushConfigModule(pushConfigPath)
 	if not module then return nil, "Push config ModuleScript not found" end
 
-	-- Clone module to force require to refresh data
+	-- Require an unparented clone to bypass require() cache without destroying the live Config
+	-- (destroying the live instance broke open editor tabs and churned its GUID on every connect)
 	local moduleClone = module:Clone()
-	moduleClone.Parent = module.Parent
-	module:Destroy()
-	module = moduleClone
-	--
-
-	local ok, data = pcall(require, module)
+	local ok, data = pcall(require, moduleClone)
+	moduleClone:Destroy()
 	if not ok then return nil, `Failed to require push config: {data}` end
 
 	if type(data) ~= "table" then return nil, "Push config is not a table" end
 
-	debugPrint(`Push config loaded from {module}: {HttpService:JSONEncode(data)}`)
+	if Config.DEBUG_MODE and not Config.SILENT_MODE then
+		debugPrint(`Push config loaded from {module}: {HttpService:JSONEncode(data)}`)
+	end
 
 	local mappings = {}
 	if type(data.pushMappings) == "table" then

@@ -16,7 +16,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::image::Image;
@@ -88,7 +88,8 @@ const POLL_EVERY: Duration = Duration::from_millis(1000);
  * showed "Hub offline" with the hub alive. A closed port is offline at once, as before.
  */
 const BUSY_GRACE: Duration = Duration::from_secs(90);
-/** Between polls, how often the app looks whether the hub it started has exited */
+/** Between polls, how often the app looks whether the hub it started has exited (non-Windows fallback) */
+#[cfg(not(windows))]
 const HUB_EXIT_CHECK_EVERY: Duration = Duration::from_millis(25);
 /** How often the app looks for a new version of itself, after the look at start */
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -288,8 +289,13 @@ fn bundled_build(app: &AppHandle) -> Option<String> {
     if cfg!(debug_assertions) {
         return None;
     }
-    let text = fs::read_to_string(resource(app, &["hub", "BUILD"])?).ok()?;
-    Some(text.trim().to_string()).filter(|b| !b.is_empty())
+    static CACHE: OnceLock<Option<String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let text = fs::read_to_string(resource(app, &["hub", "BUILD"])?).ok()?;
+            Some(text.trim().to_string()).filter(|b| !b.is_empty())
+        })
+        .clone()
 }
 
 /**
@@ -308,6 +314,71 @@ fn without_verbatim(path: PathBuf) -> PathBuf {
     }
 }
 
+/**
+ * Auto-reset signal to wake poll_loop immediately after user mutations (Pause, Remove, Resolve,
+ * Approve, Restart) instead of waiting up to 1 s for the next poll tick.
+ */
+#[cfg(windows)]
+struct PollWake(isize);
+
+#[cfg(windows)]
+unsafe impl Send for PollWake {}
+#[cfg(windows)]
+unsafe impl Sync for PollWake {}
+
+#[cfg(windows)]
+impl PollWake {
+    fn new() -> Self {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateEventW(attrs: *const std::ffi::c_void, manual_reset: i32, initial: i32, name: *const u16) -> isize;
+        }
+        let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        Self(handle)
+    }
+
+    fn signal(&self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetEvent(handle: isize) -> i32;
+        }
+        if self.0 != 0 {
+            unsafe { SetEvent(self.0) };
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PollWake {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(handle: isize) -> i32;
+        }
+        if self.0 != 0 {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct PollWake {
+    flag: Mutex<bool>,
+    cv: std::sync::Condvar,
+}
+
+#[cfg(not(windows))]
+impl PollWake {
+    fn new() -> Self {
+        Self { flag: Mutex::new(false), cv: std::sync::Condvar::new() }
+    }
+
+    fn signal(&self) {
+        *self.flag.lock().unwrap() = true;
+        self.cv.notify_one();
+    }
+}
+
 struct Shared {
     settings: Mutex<Settings>,
     settings_file: PathBuf,
@@ -318,6 +389,10 @@ struct Shared {
     last_spawn: Mutex<Option<Instant>>,
     /** The last /api/state, to check the paths the windows ask to open */
     last_state: Mutex<Value>,
+    /** The last hub-state event payload emitted, to skip unchanged emits and seed newly shown windows */
+    last_hub_event: Mutex<Option<Value>>,
+    /** Wakes poll_loop immediately after user mutations */
+    poll_wake: Arc<PollWake>,
     /** Where the tray icon was last clicked: x, y, width, height in physical pixels */
     tray_rect: Mutex<Option<(f64, f64, f64, f64)>>,
     tray_hidden_at: Mutex<Option<Instant>>,
@@ -330,13 +405,19 @@ struct Shared {
     approval_token: Mutex<Option<String>>,
 }
 
+/** Shared HTTP agent with TCP keep-alive pooling across polls and API calls */
+fn hub_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout_connect(CONNECT_TIMEOUT).build())
+}
+
 fn hub_call(port: u16, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     hub_call_with(port, method, path, body, None)
 }
 
 /** How long a hub call may take: unstick ends a play, which takes 9 to 13 s (Dev hub, 14/11/26) */
 fn hub_timeout(path: &str) -> Duration {
-    match path {
+    match path.split(['?', '#']).next().unwrap_or(path) {
         "/api/queue/unstick" => Duration::from_secs(45),
         _ => Duration::from_secs(5),
     }
@@ -350,14 +431,17 @@ fn hub_call_with(port: u16, method: &str, path: &str, body: Option<&Value>, toke
     if !path.starts_with("/api/") {
         return Err("not a hub API path".into());
     }
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    if clean.split('/').any(|s| s == "..") {
+        return Err("not a hub API path".into());
+    }
     let url = format!("http://127.0.0.1:{port}{path}");
-    let agent = ureq::AgentBuilder::new().timeout_connect(CONNECT_TIMEOUT).timeout(hub_timeout(path)).build();
-    let mut request = agent.request(method, &url).set(approval::APP_HEADER, "1");
+    let mut request = hub_agent().request(method, &url).timeout(hub_timeout(path)).set(approval::APP_HEADER, "1");
     if let Some(token) = token {
         request = request.set(approval::TOKEN_HEADER, token);
     }
     let result = match body {
-        Some(body) => request.send_json(body.clone()),
+        Some(body) => request.send_json(body),
         None => request.call(),
     };
     match result {
@@ -379,6 +463,11 @@ fn port_of(app: &AppHandle) -> u16 {
 }
 
 #[tauri::command]
+fn get_hub_state(app: AppHandle) -> Option<Value> {
+    app.state::<Shared>().last_hub_event.lock().unwrap().clone()
+}
+
+#[tauri::command]
 async fn hub_get(app: AppHandle, path: String) -> Result<Value, String> {
     let port = port_of(&app);
     tauri::async_runtime::spawn_blocking(move || hub_call(port, "GET", &path, None))
@@ -394,10 +483,22 @@ async fn hub_post(app: AppHandle, path: String, body: Value) -> Result<Value, St
     if path.starts_with("/api/approvals") {
         return Err("a write is answered through approval_answer".into());
     }
+    let clean = path.split(['?', '#']).next().unwrap_or(&path);
+    if clean == "/api/shutdown" || clean.split('/').any(|s| s == "..") {
+        return Err("the app stops the hub only when it quits".into());
+    }
+    if clean.starts_with("/api/approvals") {
+        return Err("a write is answered through approval_answer".into());
+    }
     let port = port_of(&app);
-    tauri::async_runtime::spawn_blocking(move || hub_call(port, "POST", &path, Some(&body)))
+    let wake = app.state::<Shared>().poll_wake.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || hub_call(port, "POST", &path, Some(&body)))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if res.is_ok() {
+        wake.signal();
+    }
+    res
 }
 
 /**
@@ -409,9 +510,14 @@ async fn approval_answer(app: AppHandle, id: String, approve: bool) -> Result<Va
     let port = port_of(&app);
     let token = app.state::<Shared>().approval_token.lock().unwrap().clone();
     let Some(token) = token else { return Err("restart the hub to approve writes".into()) };
-    tauri::async_runtime::spawn_blocking(move || hub_call_with(port, "POST", "/api/approvals/answer", Some(&json!({ "id": id, "approve": approve })), Some(&token)))
+    let wake = app.state::<Shared>().poll_wake.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || hub_call_with(port, "POST", "/api/approvals/answer", Some(&json!({ "id": id, "approve": approve })), Some(&token)))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if res.is_ok() {
+        wake.signal();
+    }
+    res
 }
 
 #[tauri::command]
@@ -430,7 +536,7 @@ fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, 
     let editor = match editor.as_deref() {
         None => None,
         Some("") => Some(None),
-        Some(id) if find_editors(&EditorRoots::of_this_computer()).iter().any(|e| e.id == id) => Some(Some(id.to_string())),
+        Some(id) if cached_editors().iter().any(|e| e.id == id) => Some(Some(id.to_string())),
         Some(id) => return Err(format!("the editor {id} was not found")),
     };
     let shared = app.state::<Shared>();
@@ -572,9 +678,14 @@ fn restart_hub_now(app: &AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn restart_hub(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || restart_hub_now(&app))
+    let wake = app.state::<Shared>().poll_wake.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || restart_hub_now(&app))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    if res.is_ok() {
+        wake.signal();
+    }
+    res
 }
 
 fn unix_now() -> u64 {
@@ -662,16 +773,23 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         return Err("no update is ready".into());
     };
     let marker = update_marker();
-    let result = (|| {
-        if let Some(dir) = marker.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let (result, update, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        let res = (|| {
+            if let Some(dir) = marker.parent() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            fs::write(&marker, unix_now().to_string()).map_err(|e| e.to_string())?;
+            update.install(&bytes).map_err(|e| e.to_string())
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&marker);
         }
-        fs::write(&marker, unix_now().to_string()).map_err(|e| e.to_string())?;
-        update.install(&bytes).map_err(|e| e.to_string())
-    })();
+        (res, update, bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if result.is_err() {
         // Kept for another click: the download is verified, no need to wait for the next check
-        let _ = fs::remove_file(&marker);
         *app.state::<Shared>().ready_update.lock().unwrap() = Some((update, bytes));
     }
     result
@@ -779,7 +897,22 @@ fn stamped_version(plugin: &str) -> Option<String> {
 /** The plugin in Studio's Plugins folder: the app version whose plugin code it is, for Settings */
 fn installed_plugin_version() -> Option<String> {
     let local = std::env::var_os("LOCALAPPDATA")?;
-    stamped_version(&fs::read_to_string(PathBuf::from(local).join("Roblox").join("Plugins").join(flavor::PLUGIN)).ok()?)
+    let path = PathBuf::from(local).join("Roblox").join("Plugins").join(flavor::PLUGIN);
+    let meta = fs::metadata(&path).ok()?;
+    let stamp = (meta.modified().ok(), meta.len());
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, (Option<std::time::SystemTime>, u64), Option<String>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap();
+        if let Some((cached_path, cached_stamp, version)) = guard.as_ref() {
+            if cached_path == &path && *cached_stamp == stamp {
+                return version.clone();
+            }
+        }
+    }
+    let version = stamped_version(&fs::read_to_string(&path).ok()?);
+    *cache.lock().unwrap() = Some((path, stamp, version.clone()));
+    version
 }
 
 #[derive(Debug, PartialEq)]
@@ -944,37 +1077,115 @@ fn path_with(current: &str, dir: &Path) -> Option<String> {
 
 /**
  * The user PATH as stored, %VARIABLES% unexpanded (setx and [Environment] would expand them or
- * cut the value at 1024 characters)
+ * cut the value at 1024 characters). Direct registry read avoids spawning PowerShell on every launch.
  */
+#[cfg(windows)]
 fn read_user_path() -> Result<String, String> {
-    let script = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-        $k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); \
-        if ($k) { [Console]::Out.Write($k.GetValue('Path','',[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)) }";
-    let output = hidden_command("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(hkey: isize, subkey: *const u16, options: u32, sam: u32, result: *mut isize) -> i32;
+        fn RegQueryValueExW(hkey: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
     }
-    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+    const KEY_READ: u32 = 0x0002_0019;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    let subkey: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let name: Vec<u16> = "Path\0".encode_utf16().collect();
+    let mut key: isize = 0;
+    let open = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) };
+    if open == ERROR_FILE_NOT_FOUND {
+        return Ok(String::new());
+    }
+    if open != 0 {
+        return Err(format!("RegOpenKeyExW failed ({open})"));
+    }
+    let mut kind = 0u32;
+    let mut bytes = 0u32;
+    let probe = unsafe { RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), &mut kind, std::ptr::null_mut(), &mut bytes) };
+    if probe == ERROR_FILE_NOT_FOUND {
+        unsafe { RegCloseKey(key) };
+        return Ok(String::new());
+    }
+    if probe != 0 {
+        unsafe { RegCloseKey(key) };
+        return Err(format!("RegQueryValueExW probe failed ({probe})"));
+    }
+    let mut buf = vec![0u8; bytes as usize];
+    let read = unsafe { RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), &mut kind, buf.as_mut_ptr(), &mut bytes) };
+    unsafe { RegCloseKey(key) };
+    if read != 0 {
+        return Err(format!("RegQueryValueExW failed ({read})"));
+    }
+    let words: Vec<u16> = buf[..bytes as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let len = words.iter().position(|&c| c == 0).unwrap_or(words.len());
+    Ok(String::from_utf16_lossy(&words[..len]))
+}
+
+#[cfg(not(windows))]
+fn read_user_path() -> Result<String, String> {
+    Err("Windows only".into())
 }
 
 /**
- * Writes it back in the kind it had (REG_SZ or REG_EXPAND_SZ; a new one expands); touching a user
- * variable through [Environment] tells running programs
+ * Writes it back in the kind it had (REG_SZ or REG_EXPAND_SZ; a new one expands), then broadcasts
+ * WM_SETTINGCHANGE so running shells and Explorer pick up the new user PATH.
  */
+#[cfg(windows)]
 fn write_user_path(value: &str) -> Result<(), String> {
-    let script = "$ErrorActionPreference='Stop'; \
-        $k=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); \
-        $kind=[Microsoft.Win32.RegistryValueKind]::ExpandString; \
-        if ($k.GetValueNames() -contains 'Path') { $kind=$k.GetValueKind('Path') }; \
-        $k.SetValue('Path',$env:QUACK_NEW_PATH,$kind); \
-        [Environment]::SetEnvironmentVariable('QUACK_PATH_REFRESH','1','User'); \
-        [Environment]::SetEnvironmentVariable('QUACK_PATH_REFRESH',$null,'User')";
-    let output = hidden_command("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("QUACK_NEW_PATH", value)
-        .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_string()) }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hkey: isize,
+            subkey: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            sam: u32,
+            security: *const std::ffi::c_void,
+            result: *mut isize,
+            disposition: *mut u32,
+        ) -> i32;
+        fn RegQueryValueExW(hkey: isize, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+        fn RegSetValueExW(hkey: isize, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(hwnd: isize, msg: u32, wparam: usize, lparam: isize, flags: u32, timeout: u32, result: *mut usize) -> isize;
+    }
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+    const KEY_READ_WRITE: u32 = 0x0002_0019 | 0x0002_0006;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+    const HWND_BROADCAST: isize = 0xffff;
+    const WM_SETTINGCHANGE: u32 = 0x001a;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    let subkey: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let name: Vec<u16> = "Path\0".encode_utf16().collect();
+    let mut key: isize = 0;
+    let open = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, std::ptr::null(), 0, KEY_READ_WRITE, std::ptr::null(), &mut key, std::ptr::null_mut()) };
+    if open != 0 {
+        return Err(format!("RegCreateKeyExW failed ({open})"));
+    }
+    let mut existing_kind = 0u32;
+    let mut existing_len = 0u32;
+    let probe = unsafe { RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), &mut existing_kind, std::ptr::null_mut(), &mut existing_len) };
+    let kind = if probe == 0 && (existing_kind == REG_SZ || existing_kind == REG_EXPAND_SZ) { existing_kind } else { REG_EXPAND_SZ };
+    let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let set = unsafe { RegSetValueExW(key, name.as_ptr(), 0, kind, wide.as_ptr() as *const u8, (wide.len() * 2) as u32) };
+    unsafe { RegCloseKey(key) };
+    if set != 0 {
+        return Err(format!("RegSetValueExW failed ({set})"));
+    }
+    let mut out = 0usize;
+    unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, subkey.as_ptr() as isize, SMTO_ABORTIFHUNG, 5000, &mut out) };
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_user_path(_value: &str) -> Result<(), String> {
+    Err("Windows only".into())
 }
 
 /** `connect-ai` ids: claude, codex or cursor, or claude:/codex: with a folder; 64 at most */
@@ -1199,42 +1410,6 @@ fn newest_inside(dirs: &[PathBuf]) -> u64 {
         .unwrap_or(0)
 }
 
-/**
- * A VS Code fork installed in `dir` (VS Code, Insiders, Cursor, Windsurf, VSCodium, Antigravity,
- * …): every one carries `resources\app\product.json`, at the top or one versioned folder down,
- * and its executable is `<nameShort>.exe`. Its state is in `<appdata>\<nameShort>\User`.
- */
-fn vscode_fork_in(dir: &Path, appdata: &Path) -> Option<Editor> {
-    let product = std::iter::once(dir.to_path_buf())
-        .chain(fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()))
-        .map(|root| root.join("resources").join("app").join("product.json"))
-        .find(|p| p.is_file())?;
-    let product: Value = serde_json::from_str(&fs::read_to_string(product).ok()?).ok()?;
-    // dataFolderName is VS Code's own field: an Electron app that only looks alike has none
-    product.get("dataFolderName")?;
-    let short = product["nameShort"].as_str()?;
-    let exe = Some(dir.join(format!("{short}.exe"))).filter(|p| p.is_file()).or_else(|| {
-        // Not named after nameShort: the one executable there that is not its uninstaller
-        let mut found = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| {
-            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            name.ends_with(".exe") && !name.starts_with("unins")
-        });
-        let only = found.next()?;
-        found.next().is_none().then_some(only)
-    })?;
-    let user = appdata.join(short).join("User");
-    let global = user.join("globalStorage");
-    Some(Editor {
-        id: product["applicationName"].as_str().unwrap_or(short).to_lowercase(),
-        name: product["nameLong"].as_str().unwrap_or(short).to_string(),
-        exe,
-        last_used: [modified_secs(&global.join("storage.json")), modified_secs(&global.join("state.vscdb")), modified_secs(&user.join("workspaceStorage"))]
-            .into_iter()
-            .max()
-            .unwrap_or(0),
-    })
-}
-
 /** The folders the editors are looked for in, and where they keep their state */
 struct EditorRoots {
     /** Install folders' parents: %LOCALAPPDATA%\Programs, %ProgramFiles%, %ProgramFiles(x86)% */
@@ -1266,12 +1441,34 @@ impl EditorRoots {
     }
 }
 
-/** Every editor installed, each once, in no particular order */
-fn find_editors(roots: &EditorRoots) -> Vec<Editor> {
-    let mut found: Vec<Editor> = Vec::new();
-    let mut add = |editor: Editor| {
-        if !found.iter().any(|e| e.id == editor.id) {
-            found.push(editor);
+/** The user's pick first (when still installed), then the one used last, then by name */
+fn rank_editors(mut editors: Vec<Editor>, preferred: Option<&str>) -> Vec<Editor> {
+    editors.sort_by(|a, b| {
+        let picked = |e: &Editor| Some(e.id.as_str()) == preferred;
+        picked(b).cmp(&picked(a)).then(b.last_used.cmp(&a.last_used)).then_with(|| a.name.cmp(&b.name))
+    });
+    editors
+}
+
+/**
+ * Cached editor installations (re-scanned at most every 2 minutes), with last_used refreshed on
+ * every call so Alt-Tab focus never re-crawls all of Program Files and %LOCALAPPDATA%\Programs.
+ */
+struct CachedEditor {
+    id: String,
+    name: String,
+    exe: PathBuf,
+    state_files: Vec<PathBuf>,
+    zed_db: Option<PathBuf>,
+}
+
+const EDITOR_SCAN_TTL: Duration = Duration::from_secs(120);
+
+fn discover_cached_editors(roots: &EditorRoots) -> Vec<CachedEditor> {
+    let mut found: Vec<CachedEditor> = Vec::new();
+    let mut add = |entry: CachedEditor| {
+        if !found.iter().any(|e| e.id == entry.id) {
+            found.push(entry);
         }
     };
     let dirs = roots
@@ -1284,63 +1481,121 @@ fn find_editors(roots: &EditorRoots) -> Vec<Editor> {
         .chain(roots.on_path.iter().cloned())
         .filter(|p| p.is_dir());
     for dir in dirs {
-        if let Some(editor) = vscode_fork_in(&dir, &roots.appdata) {
-            add(editor);
+        let Some(product_path) = std::iter::once(dir.to_path_buf())
+            .chain(fs::read_dir(&dir).ok().into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()))
+            .map(|root| root.join("resources").join("app").join("product.json"))
+            .find(|p| p.is_file())
+        else {
+            continue;
+        };
+        let Some(product) = fs::read_to_string(product_path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+            continue;
+        };
+        if product.get("dataFolderName").is_none() {
+            continue;
         }
+        let Some(short) = product["nameShort"].as_str() else { continue };
+        let Some(exe) = Some(dir.join(format!("{short}.exe"))).filter(|p| p.is_file()).or_else(|| {
+            let mut found = fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).filter(|p| {
+                let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                name.ends_with(".exe") && !name.starts_with("unins")
+            });
+            let only = found.next()?;
+            found.next().is_none().then_some(only)
+        }) else {
+            continue;
+        };
+        let user = roots.appdata.join(short).join("User");
+        let global = user.join("globalStorage");
+        add(CachedEditor {
+            id: product["applicationName"].as_str().unwrap_or(short).to_lowercase(),
+            name: product["nameLong"].as_str().unwrap_or(short).to_string(),
+            exe,
+            state_files: vec![global.join("storage.json"), global.join("state.vscdb"), user.join("workspaceStorage")],
+            zed_db: None,
+        });
     }
-    // Two editors that are not VS Code underneath, each in its installer's default folder
-    let zed_data = roots.local_appdata.join("Zed").join("db");
-    let zed_used = fs::read_dir(&zed_data).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
-    let others = [
-        ("zed", "Zed", vec![roots.local_appdata.join("Programs").join("Zed").join("Zed.exe")], newest_inside(&zed_used)),
-        (
-            "sublime_text",
-            "Sublime Text",
-            roots.installs.iter().map(|p| p.join("Sublime Text").join("sublime_text.exe")).collect(),
-            modified_secs(&roots.appdata.join("Sublime Text").join("Local").join("Session.sublime_session")),
-        ),
-    ];
-    for (id, name, candidates, last_used) in others {
-        if let Some(exe) = candidates.into_iter().find(|p| p.is_file()) {
-            add(Editor { id: id.into(), name: name.into(), exe, last_used });
-        }
+    let zed_exe = roots.local_appdata.join("Programs").join("Zed").join("Zed.exe");
+    if zed_exe.is_file() {
+        add(CachedEditor {
+            id: "zed".into(),
+            name: "Zed".into(),
+            exe: zed_exe,
+            state_files: Vec::new(),
+            zed_db: Some(roots.local_appdata.join("Zed").join("db")),
+        });
+    }
+    if let Some(exe) = roots.installs.iter().map(|p| p.join("Sublime Text").join("sublime_text.exe")).find(|p| p.is_file()) {
+        add(CachedEditor {
+            id: "sublime_text".into(),
+            name: "Sublime Text".into(),
+            exe,
+            state_files: vec![roots.appdata.join("Sublime Text").join("Local").join("Session.sublime_session")],
+            zed_db: None,
+        });
     }
     found
 }
 
-/** The user's pick first (when still installed), then the one used last, then by name */
-fn rank_editors(mut editors: Vec<Editor>, preferred: Option<&str>) -> Vec<Editor> {
-    editors.sort_by(|a, b| {
-        let picked = |e: &Editor| Some(e.id.as_str()) == preferred;
-        picked(b).cmp(&picked(a)).then(b.last_used.cmp(&a.last_used)).then_with(|| a.name.cmp(&b.name))
-    });
-    editors
+fn resolve_cached_editors(entries: &[CachedEditor]) -> Vec<Editor> {
+    entries
+        .iter()
+        .map(|entry| {
+            let last_used = if let Some(zed_dir) = &entry.zed_db {
+                let zed_used = fs::read_dir(zed_dir).map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+                newest_inside(&zed_used)
+            } else {
+                entry.state_files.iter().map(|p| modified_secs(p)).max().unwrap_or(0)
+            };
+            Editor { id: entry.id.clone(), name: entry.name.clone(), exe: entry.exe.clone(), last_used }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+fn find_editors(roots: &EditorRoots) -> Vec<Editor> {
+    resolve_cached_editors(&discover_cached_editors(roots))
+}
+
+fn cached_editors() -> Vec<Editor> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<CachedEditor>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap();
+    let fresh = guard.as_ref().is_some_and(|(at, list)| at.elapsed() < EDITOR_SCAN_TTL && list.iter().all(|e| e.exe.is_file()));
+    if !fresh {
+        *guard = Some((Instant::now(), discover_cached_editors(&EditorRoots::of_this_computer())));
+    }
+    resolve_cached_editors(&guard.as_ref().unwrap().1)
 }
 
 fn editors_for(app: &AppHandle) -> Vec<Editor> {
     let preferred = app.state::<Shared>().settings.lock().unwrap().editor.clone();
-    rank_editors(find_editors(&EditorRoots::of_this_computer()), preferred.as_deref())
+    rank_editors(cached_editors(), preferred.as_deref())
 }
 
 /** The editors on this computer, the one "Open in …" uses first */
 #[tauri::command]
-fn editors(app: AppHandle) -> Vec<Editor> {
-    editors_for(&app)
+async fn editors(app: AppHandle) -> Vec<Editor> {
+    tauri::async_runtime::spawn_blocking(move || editors_for(&app)).await.unwrap_or_default()
 }
 
 #[tauri::command]
-fn open_path(app: AppHandle, path: String, editor: bool) -> Result<(), String> {
-    let target = PathBuf::from(&path);
-    if !is_inside_registered(&app, &target) {
-        return Err("only a registered game's folder can be opened".into());
-    }
-    let result = if editor {
-        let Some(editor) = editors_for(&app).into_iter().next() else { return Err("no code editor was found".into()) };
-        Command::new(editor.exe).arg(&path).spawn()
-    } else {
-        Command::new("explorer").arg(&path).spawn()
-    };
-    result.map(|_| ()).map_err(|e| e.to_string())
+async fn open_path(app: AppHandle, path: String, editor: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = PathBuf::from(&path);
+        if !is_inside_registered(&app, &target) {
+            return Err("only a registered game's folder can be opened".into());
+        }
+        let result = if editor {
+            let Some(editor) = editors_for(&app).into_iter().next() else { return Err("no code editor was found".into()) };
+            Command::new(editor.exe).arg(&path).spawn()
+        } else {
+            Command::new("explorer").arg(&path).spawn()
+        };
+        result.map(|_| ()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1757,12 +2012,33 @@ fn ex_style(_window: &WebviewWindow) -> Value {
     Value::Null
 }
 
+fn push_cached_hub_state(app: &AppHandle, label: &str) {
+    if let Some(payload) = app.state::<Shared>().last_hub_event.lock().unwrap().clone() {
+        let _ = app.emit_to(label, "hub-state", payload);
+    }
+}
+
+fn emit_hub_state(app: &AppHandle, payload: &Value) {
+    if test_profile().is_some() {
+        let _ = app.emit("hub-state", payload.clone());
+        return;
+    }
+    for label in ["main", "tray"] {
+        if let Some(window) = app.get_webview_window(label) {
+            if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false) {
+                let _ = app.emit_to(label, "hub-state", payload.clone());
+            }
+        }
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         // A test profile's window is shown already, and never brought to the front
         if test_profile().is_some() {
             return;
         }
+        push_cached_hub_state(app, "main");
         show(&window);
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -2250,6 +2526,7 @@ fn toggle_tray(app: &AppHandle, rect: (f64, f64, f64, f64)) {
         return;
     }
     *shared.tray_rect.lock().unwrap() = Some(rect);
+    push_cached_hub_state(app, "tray");
     place_tray(app, &window);
     show(&window);
     let _ = window.set_focus();
@@ -2512,6 +2789,7 @@ fn poll_loop(app: AppHandle) {
     let mut toasts: HashMap<String, approval::ToastHold> = HashMap::new();
     // When the hub last answered a poll (BUSY_GRACE)
     let mut last_answer: Option<Instant> = None;
+    let mut prev_state: Option<Value> = None;
     loop {
         let shared = app.state::<Shared>();
         let (port, language, notify) = {
@@ -2522,7 +2800,7 @@ fn poll_loop(app: AppHandle) {
         if result.is_err() && hub_busy(last_answer, || port_open(port)) {
             // Busy: no state to read, so nothing below runs (an empty state would reset the
             // known conflicts and approvals, and the next answer would tell them again)
-            if sleep_until_own_hub_exits(&shared.hub, POLL_EVERY) {
+            if sleep_until_own_hub_exits_or_wake(&shared.hub, Some(&shared.poll_wake), POLL_EVERY) {
                 spawn_hub(&app);
             }
             continue;
@@ -2531,25 +2809,41 @@ fn poll_loop(app: AppHandle) {
             last_answer = Some(Instant::now());
         }
         let online = result.is_ok();
-        let state = result.clone().unwrap_or(Value::Null);
+        let state_ref: &Value = match &result {
+            Ok(s) => s,
+            Err(_) => &Value::Null,
+        };
         let token = shared.approval_token.lock().unwrap().clone();
-        let fresh = approvals.poll(&state, token.as_deref(), |token| hub_call_with(port, "GET", "/api/approvals", None, token));
-        match &result {
+        let fresh = approvals.poll(state_ref, token.as_deref(), |token| hub_call_with(port, "GET", "/api/approvals", None, token));
+        let payload = match &result {
             Ok(state) => {
                 // It came up: once it is gone, the next one starts at once (RESPAWN_AFTER)
                 *shared.last_spawn.lock().unwrap() = None;
-                *shared.last_state.lock().unwrap() = state.clone();
+                if prev_state.as_ref() != Some(state) {
+                    *shared.last_state.lock().unwrap() = state.clone();
+                }
                 // The writes waiting for an answer, and whether this app's answers count
-                let _ = app.emit("hub-state", json!({ "online": true, "state": state, "approvals": approvals.list, "approvalsAnswerable": approvals.answerable }));
+                json!({ "online": true, "state": state, "approvals": approvals.list, "approvalsAnswerable": approvals.answerable })
             }
             Err(error) => {
-                let _ = app.emit("hub-state", json!({ "online": false, "error": error }));
                 spawn_hub(&app);
+                json!({ "online": false, "error": error })
             }
+        };
+        let payload_changed = {
+            let mut slot = shared.last_hub_event.lock().unwrap();
+            let changed = slot.as_ref() != Some(&payload);
+            if changed {
+                *slot = Some(payload.clone());
+            }
+            changed
+        };
+        if payload_changed {
+            emit_hub_state(&app, &payload);
         }
 
-        let (name, bytes) = tray_icon_for(online, &state);
-        let tooltip = tooltip_for(&language, online, &state);
+        let (name, bytes) = tray_icon_for(online, state_ref);
+        let tooltip = tooltip_for(&language, online, state_ref);
         if let Some(tray) = app.tray_by_id(TRAY_ID) {
             if name != shown_icon {
                 if let Ok(image) = Image::from_bytes(bytes) {
@@ -2565,71 +2859,75 @@ fn poll_loop(app: AppHandle) {
 
         // A notification for each conflict that appeared since the last poll; the first poll
         // only learns what was already there
+        let state_changed = !online || prev_state.as_ref() != Some(state_ref);
         if online {
-            let mut now = HashMap::new();
-            for place in state["places"].as_array().into_iter().flatten() {
-                let id = place["placeId"].as_str().unwrap_or_default().to_string();
-                let count = place["conflicts"].as_u64().unwrap_or(0);
-                if let Some(before) = &known_conflicts {
-                    if notify && count > *before.get(&id).unwrap_or(&0) {
-                        let name = place["name"].as_str().unwrap_or(&id).to_string();
-                        let body = if language == "pt" { format!("{name}: novo conflito") } else { format!("{name}: new conflict") };
-                        notify_user(&app, flavor::NAME, &body);
+            if state_changed {
+                let mut now = HashMap::new();
+                for place in state_ref["places"].as_array().into_iter().flatten() {
+                    let id = place["placeId"].as_str().unwrap_or_default().to_string();
+                    let count = place["conflicts"].as_u64().unwrap_or(0);
+                    if let Some(before) = &known_conflicts {
+                        if notify && count > *before.get(&id).unwrap_or(&0) {
+                            let name = place["name"].as_str().unwrap_or(&id).to_string();
+                            let body = if language == "pt" { format!("{name}: novo conflito") } else { format!("{name}: new conflict") };
+                            notify_user(&app, flavor::NAME, &body);
+                        }
                     }
+                    now.insert(id, count);
                 }
-                now.insert(id, count);
-            }
-            known_conflicts = Some(now);
+                known_conflicts = Some(now);
 
-            // A new production error (the hub checks each place once an hour): its own setting
-            // turns it on, so it is told even with the conflict notifications off. A key that
-            // cannot read a game's errors is told once, when it first shows up
-            let mut errors_now = HashMap::new();
-            let mut problems_now = std::collections::HashSet::new();
-            for place in state["places"].as_array().into_iter().flatten() {
-                let id = place["placeId"].as_str().unwrap_or_default().to_string();
-                let name = place["name"].as_str().unwrap_or(&id).to_string();
-                let count = place["newErrors"].as_u64().unwrap_or(0);
-                if let Some(before) = &known_errors {
-                    if count > *before.get(&id).unwrap_or(&0) {
-                        let latest = &place["latestError"];
-                        let message: String = latest["message"].as_str().unwrap_or_default().chars().take(140).collect();
-                        let at = latest["at"].as_str().map(|a| format!(" ({a})")).unwrap_or_default();
-                        // The version the error first appeared in, when the hub knows it (an older
-                        // hub sends none, and the body stays as it was)
-                        let version = latest["version"].as_u64().map(|v| format!(", v{v}")).unwrap_or_default();
-                        let title = if language == "pt" { format!("{name}: erro novo em produção") } else { format!("{name}: new production error") };
-                        notify_user(&app, &title, &format!("{message}{at}{version}"));
+                // A new production error (the hub checks each place once an hour): its own setting
+                // turns it on, so it is told even with the conflict notifications off. A key that
+                // cannot read a game's errors is told once, when it first shows up
+                let mut errors_now = HashMap::new();
+                let mut problems_now = std::collections::HashSet::new();
+                for place in state_ref["places"].as_array().into_iter().flatten() {
+                    let id = place["placeId"].as_str().unwrap_or_default().to_string();
+                    let name = place["name"].as_str().unwrap_or(&id).to_string();
+                    let count = place["newErrors"].as_u64().unwrap_or(0);
+                    if let Some(before) = &known_errors {
+                        if count > *before.get(&id).unwrap_or(&0) {
+                            let latest = &place["latestError"];
+                            let message: String = latest["message"].as_str().unwrap_or_default().chars().take(140).collect();
+                            let at = latest["at"].as_str().map(|a| format!(" ({a})")).unwrap_or_default();
+                            // The version the error first appeared in, when the hub knows it (an older
+                            // hub sends none, and the body stays as it was)
+                            let version = latest["version"].as_u64().map(|v| format!(", v{v}")).unwrap_or_default();
+                            let title = if language == "pt" { format!("{name}: erro novo em produção") } else { format!("{name}: new production error") };
+                            notify_user(&app, &title, &format!("{message}{at}{version}"));
+                        }
+                    }
+                    errors_now.insert(id.clone(), count);
+                    if place["errorsProblem"].is_string() {
+                        if known_errors.is_some() && !known_problems.contains(&id) {
+                            let body = if language == "pt" {
+                                format!("{name}: a chave da Open Cloud não lê os erros deste jogo (falta universe.analytics:read)")
+                            } else {
+                                format!("{name}: the Open Cloud key cannot read this game's errors (it lacks universe.analytics:read)")
+                            };
+                            notify_user(&app, flavor::NAME, &body);
+                        }
+                        problems_now.insert(id);
                     }
                 }
-                errors_now.insert(id.clone(), count);
-                if place["errorsProblem"].is_string() {
-                    if known_errors.is_some() && !known_problems.contains(&id) {
-                        let body = if language == "pt" {
-                            format!("{name}: a chave da Open Cloud não lê os erros deste jogo (falta universe.analytics:read)")
-                        } else {
-                            format!("{name}: the Open Cloud key cannot read this game's errors (it lacks universe.analytics:read)")
-                        };
-                        notify_user(&app, flavor::NAME, &body);
-                    }
-                    problems_now.insert(id);
-                }
-            }
-            known_errors = Some(errors_now);
-            known_problems = problems_now;
+                known_errors = Some(errors_now);
+                known_problems = problems_now;
 
-            // A connection waiting for the user's choice brings the window up, once per choice
-            let mut current = std::collections::HashSet::new();
-            for choice in state["pending"].as_array().into_iter().flatten() {
-                if let Some(id) = choice["id"].as_str() {
-                    if !known_choices.contains(id) {
-                        show_main_window(&app);
-                        let _ = app.emit_to("main", "choice", choice.clone());
+                // A connection waiting for the user's choice brings the window up, once per choice
+                let mut current = std::collections::HashSet::new();
+                for choice in state_ref["pending"].as_array().into_iter().flatten() {
+                    if let Some(id) = choice["id"].as_str() {
+                        if !known_choices.contains(id) {
+                            show_main_window(&app);
+                            let _ = app.emit_to("main", "choice", choice.clone());
+                        }
+                        current.insert(id.to_string());
                     }
-                    current.insert(id.to_string());
                 }
+                known_choices = current;
+                prev_state = Some(state_ref.clone());
             }
-            known_choices = current;
 
             // A write that started waiting: the chime, the taskbar flash and a toast, once each
             for approval in &fresh {
@@ -2642,10 +2940,12 @@ fn poll_loop(app: AppHandle) {
                     let _ = window.request_user_attention(None);
                 }
             }
+        } else {
+            prev_state = None;
         }
         // An answered (or expired) write lets its toast's thread end now, not after the full wait
         toasts.retain(|id, _| approvals.is_waiting(id));
-        if sleep_until_own_hub_exits(&shared.hub, POLL_EVERY) {
+        if sleep_until_own_hub_exits_or_wake(&shared.hub, Some(&shared.poll_wake), POLL_EVERY) {
             // Its own hub stopped (quack restart-hub, a crash): the next one starts now, not at
             // the next poll; spawn_hub still holds back one that never came up
             spawn_hub(&app);
@@ -2662,12 +2962,113 @@ fn hub_busy(last_answer: Option<Instant>, port_open: impl FnOnce() -> bool) -> b
 }
 
 /** Sleeps `max`, or less when the hub this app started exits; true in that case */
+#[cfg(test)]
 fn sleep_until_own_hub_exits(hub: &Mutex<Option<Child>>, max: Duration) -> bool {
+    sleep_until_own_hub_exits_or_wake(hub, None, max)
+}
+
+/**
+ * Sleeps up to `max` without polling loops: on Windows waits in the kernel on the duplicated
+ * child process handle (and optional user-mutation wakeup event) via WaitForSingleObject /
+ * WaitForMultipleObjects, dropping the `hub` lock before waiting so `stop_hub` never blocks.
+ */
+#[cfg(windows)]
+fn sleep_until_own_hub_exits_or_wake(hub: &Mutex<Option<Child>>, wake: Option<&PollWake>, max: Duration) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn DuplicateHandle(src_proc: isize, src: isize, dst_proc: isize, dst: *mut isize, access: u32, inherit: i32, options: u32) -> i32;
+        fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
+        fn WaitForMultipleObjects(count: u32, handles: *const isize, wait_all: i32, ms: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+
+    let dup_child = {
+        let mut slot = hub.lock().unwrap();
+        if let Some(child) = slot.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let raw = child.as_raw_handle() as isize;
+                let mut dup: isize = 0;
+                let cur = unsafe { GetCurrentProcess() };
+                if unsafe { DuplicateHandle(cur, raw, cur, &mut dup, SYNCHRONIZE, 0, 0) } != 0 {
+                    Some(dup)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let timeout_ms = max.as_millis().min(u32::MAX as u128 - 1) as u32;
+    let exited = match (dup_child, wake.filter(|w| w.0 != 0)) {
+        (Some(child_h), Some(wake_h)) => {
+            let handles = [child_h, wake_h.0];
+            let res = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms) };
+            unsafe { CloseHandle(child_h) };
+            res == WAIT_OBJECT_0
+        }
+        (Some(child_h), None) => {
+            let res = unsafe { WaitForSingleObject(child_h, timeout_ms) };
+            unsafe { CloseHandle(child_h) };
+            res == WAIT_OBJECT_0
+        }
+        (None, Some(wake_h)) => {
+            unsafe { WaitForSingleObject(wake_h.0, timeout_ms) };
+            false
+        }
+        (None, None) => {
+            thread::sleep(max);
+            false
+        }
+    };
+    if exited {
+        // Reap exit status if ready and confirm it is no longer running
+        return !matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None)));
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn sleep_until_own_hub_exits_or_wake(hub: &Mutex<Option<Child>>, wake: Option<&PollWake>, max: Duration) -> bool {
     let started = Instant::now();
     let was_running = matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None)));
+    if !was_running {
+        if let Some(wake) = wake {
+            let mut flag = wake.flag.lock().unwrap();
+            if !*flag {
+                let (mut g, _) = wake.cv.wait_timeout(flag, max).unwrap();
+                *g = false;
+            } else {
+                *flag = false;
+            }
+        } else {
+            thread::sleep(max);
+        }
+        return false;
+    }
     while started.elapsed() < max {
-        thread::sleep(HUB_EXIT_CHECK_EVERY.min(max.saturating_sub(started.elapsed())));
-        if was_running && !matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None))) {
+        let step = HUB_EXIT_CHECK_EVERY.min(max.saturating_sub(started.elapsed()));
+        if let Some(wake) = wake {
+            let mut flag = wake.flag.lock().unwrap();
+            if *flag {
+                *flag = false;
+                return false;
+            }
+            let (mut g, _) = wake.cv.wait_timeout(flag, step).unwrap();
+            if *g {
+                *g = false;
+                return false;
+            }
+        } else {
+            thread::sleep(step);
+        }
+        if !matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None))) {
             return true;
         }
     }
@@ -2762,6 +3163,8 @@ fn main() {
         approval_token: Mutex::new(approval_token),
         last_spawn: Mutex::new(None),
         last_state: Mutex::new(Value::Null),
+        last_hub_event: Mutex::new(None),
+        poll_wake: Arc::new(PollWake::new()),
         tray_rect: Mutex::new(None),
         tray_hidden_at: Mutex::new(None),
         ready_update: Mutex::new(None),
@@ -2785,6 +3188,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            get_hub_state,
             hub_get,
             hub_post,
             approval_answer,
@@ -2884,6 +3288,7 @@ fn main() {
                 if let Some(main) = window.app_handle().get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false)) {
                     let webview: &tauri::Webview = main.as_ref();
                     let _ = webview.show();
+                    push_cached_hub_state(window.app_handle(), "main");
                 }
             }
             ("tray", WindowEvent::Focused(false)) => {

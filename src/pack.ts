@@ -41,6 +41,7 @@ interface SourcemapRoot {
 }
 
 const PACK_VERSION = 2;
+const PATH_COLLATOR = new Intl.Collator();
 
 /**
  * Packs a one-shot snapshot from Studio into a sourcemap.json.
@@ -149,12 +150,15 @@ export class PackCommand {
     const byGuid = new Map<string, SourcemapNode>();
     byGuid.set("root", root as unknown as SourcemapNode);
 
-    const sorted = [...snapshot].sort((a, b) => {
-      if (a.path.length !== b.path.length) {
-        return a.path.length - b.path.length;
-      }
-      return a.path.join("/").localeCompare(b.path.join("/"));
-    });
+    const sorted = snapshot
+      .map((item) => ({ item, key: item.path.join("/") }))
+      .sort((a, b) => {
+        if (a.item.path.length !== b.item.path.length) {
+          return a.item.path.length - b.item.path.length;
+        }
+        return PATH_COLLATOR.compare(a.key, b.key);
+      })
+      .map((x) => x.item);
 
     let packedCount = 0;
 

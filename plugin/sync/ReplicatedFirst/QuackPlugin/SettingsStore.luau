@@ -86,6 +86,11 @@ function SettingsStore.new(
 	self.scope = if options and options.defaultScope then options.defaultScope else scopeEnum.GLOBAL
 	self.storedSettings = {}
 	self.legacyFlatSettings = not (options and options.legacyFlatSettings == false)
+	self._defaults = {}
+	for key, value in pairs(config) do
+		self._defaults[key] = if type(value) == "table" then table.clone(value) else value
+	end
+	self._cachedPlaceIgnored = nil
 
 	self:loadSelectedScope()
 	self:loadSettings()
@@ -157,6 +162,13 @@ function SettingsStore:saveSettings()
 end
 
 function SettingsStore:loadSettings()
+	-- Restore defaults first so switching from Project back to Global never leaks Project overrides
+	if self._defaults then
+		for key, defaultVal in pairs(self._defaults) do
+			self.config[key] = if type(defaultVal) == "table" then table.clone(defaultVal) else defaultVal
+		end
+	end
+
 	local allSettings = self.plugin:GetSetting(self.settingsKey)
 	if type(allSettings) ~= "table" then
 		allSettings = {}
@@ -238,8 +250,11 @@ end
 --- to save it under: its choice lasts until Studio closes.
 function SettingsStore:isPlaceIgnored(): boolean
 	if game.PlaceId == 0 then return (self :: any)._ignoredThisSession == true end
+	if (self :: any)._cachedPlaceIgnored ~= nil then return (self :: any)._cachedPlaceIgnored == true end
 	local places = self.plugin:GetSetting(IGNORED_PLACES_KEY)
-	return type(places) == "table" and places[tostring(game.PlaceId)] == true
+	local ignored = type(places) == "table" and places[tostring(game.PlaceId)] == true
+	;(self :: any)._cachedPlaceIgnored = ignored
+	return ignored
 end
 
 function SettingsStore:setPlaceIgnored(ignored: boolean)
@@ -247,6 +262,7 @@ function SettingsStore:setPlaceIgnored(ignored: boolean)
 		(self :: any)._ignoredThisSession = ignored
 		return
 	end
+	;(self :: any)._cachedPlaceIgnored = ignored
 	local places = self.plugin:GetSetting(IGNORED_PLACES_KEY)
 	if type(places) ~= "table" then places = {} end
 	places[tostring(game.PlaceId)] = if ignored then true else nil

@@ -212,7 +212,7 @@ function class._evaluate<T>(
 		self._EXTREMELY_DANGEROUS_usedAsValue = self._goal :: T
 		return false
 	end
-	-- depend(self, goal)
+	depend(self, goal)
 	local nextFrameGoal = peek(goal)
 	-- Protect against NaN goals.
 	if nextFrameGoal ~= nextFrameGoal then
@@ -224,10 +224,10 @@ function class._evaluate<T>(
 
 	local stopwatch = self._stopwatch :: Stopwatch.Stopwatch
 	local elapsed = peek(stopwatch)
-	depend(self, stopwatch)
 
 	local oldValue = self._EXTREMELY_DANGEROUS_usedAsValue
 	local newValue: T
+	local isMoving = false
 
 	if discontinuous then
 		-- Propagate changes in type instantly throughout the whole reactive
@@ -236,6 +236,15 @@ function class._evaluate<T>(
 		newValue = nextFrameGoal
 	elseif elapsed <= 0 then
 		newValue = oldValue
+		for index = 1, self._activeNumSprings do
+			if
+				math.abs(self._activeStartP[index] - self._activeTargetP[index]) > EPSILON or
+				math.abs(self._activeStartV[index]) > EPSILON
+			then
+				isMoving = true
+				break
+			end
+		end
 	else
 		-- Calculate spring motion.
 		-- IMPORTANT: use the parameters from last frame, not this frame. We're
@@ -246,7 +255,6 @@ function class._evaluate<T>(
 			self._activeDamping, 
 			self._activeSpeed
 		)
-		local isMoving = false
 		for index = 1, self._activeNumSprings do
 			local startP = self._activeStartP[index]
 			local targetP = self._activeTargetP[index]
@@ -268,12 +276,14 @@ function class._evaluate<T>(
 		-- Sleep and snap to goal if the motion has decayed to a negligible amount.
 		if not isMoving then
 			for index = 1, self._activeNumSprings do
-				self._activeLatestP[index] = self._activeTargetP[index]
+				local targetP = self._activeTargetP[index]
+				self._activeLatestP[index] = targetP
+				self._activeLatestV[index] = 0
+				self._activeStartP[index] = targetP
+				self._activeStartV[index] = 0
 			end
-			-- TODO: figure out how to do sleeping correctly for single frame
-			-- changes
-			-- stopwatch:pause()
-			-- stopwatch:zero()
+			stopwatch:pause()
+			stopwatch:zero()
 		end
 		-- Pack springs into final value.
 		newValue = packType(self._activeLatestP, self._activeType) :: any
@@ -306,8 +316,34 @@ function class._evaluate<T>(
 		self._activeGoal = nextFrameGoal
 		self._activeDamping = nextFrameDamping
 		self._activeSpeed = nextFrameSpeed
-		stopwatch:zero()
-		stopwatch:unpause()
+		if discontinuous then
+			stopwatch:pause()
+			stopwatch:zero()
+			isMoving = false
+		else
+			isMoving = false
+			for index = 1, self._activeNumSprings do
+				if
+					math.abs(self._activeStartP[index] - self._activeTargetP[index]) > EPSILON or
+					math.abs(self._activeStartV[index]) > EPSILON
+				then
+					isMoving = true
+					break
+				end
+			end
+			if isMoving then
+				stopwatch:zero()
+				stopwatch:unpause()
+			else
+				stopwatch:pause()
+				stopwatch:zero()
+			end
+		end
+	end
+
+	-- Only subscribe to the frame clock while actively animating; settled springs sleep at 0 Hz.
+	if isMoving then
+		depend(self, stopwatch)
 	end
 
 	-- Push update and check for similarity.

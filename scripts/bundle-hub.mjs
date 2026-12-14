@@ -19,6 +19,7 @@ export async function bundleHub(outDir = path.join(root, "app", "src-tauri", "re
   fs.mkdirSync(outDir, { recursive: true });
   const common = {
     bundle: true,
+    minify: true,
     platform: "node",
     format: "esm",
     target: "node22",

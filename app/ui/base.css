@@ -15,8 +15,8 @@
   This file: fonts, tokens, the page. Owner: the shared layer (no view group edits it).
 */
 /* The logo's face (Fredoka Bold, OFL, fonts/Fredoka-OFL.txt): the name wherever it shows as a wordmark */
-@font-face { font-family: "Fredoka"; src: url("fonts/Fredoka.ttf") format("truetype"); font-weight: 300 700; font-stretch: 75% 125%; }
-@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono.woff2") format("woff2"); font-weight: 100 800; }
+@font-face { font-family: "Fredoka"; src: url("fonts/Fredoka.ttf") format("truetype"); font-weight: 300 700; font-stretch: 75% 125%; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
 
 /* ---------- Tokens ---------- */
 :root {
@@ -83,7 +83,7 @@ body {
   font-family: var(--body); font-size: 0.875rem; line-height: 1.4; color: var(--text-soft);
   background-color: var(--bg);
   background-image:
-    url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)' opacity='.05'/></svg>"),
+    url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAgMAAADXB5lNAAAADFBMVEUAAABVVVWqqqr////Bf2LRAAAABHRSTlMNDQ0Ngj4v5AAABEtJREFUeNoBQAS/+wApxVrzKJQ7v/9AUtBfNvKpAF+giW6F9mIFfnF6TafLzV8AfpNe/2/NJn3L6dkJOO3kbADfDHEfYGIZbjqIJMMM5eKgAO5NACCXg149h7P2/MXyDgUAScxdTFcFHAy3WHGdmAFsOACUq/OrevD0c838BtdtN87WAOfmsLazPfRMpChgzl3LzKMA7Xp4W3cAf+K0OzNnYX60tQA8gXtcl82OhZsJiEcESJDZAMlQinZ05tLien91p4ZLPqgAisoraLBn8RiKgS2Pom4YSgCFvVgE0zh8O7IbJARU2VUsAADcBiJrfBSDcOjiRriEgqUA1/Y1ATdhygKxcdJI98JTvQBYZk0aVfaHwDuPGslByQtbAMfIXevO5FW+dBLjZlQW7ooA2emeJZhPDSL6iEpPVjhW6wDfrDtq49F/wgYLG1ITV/YQAJFn4kaKR/EEC6PLaIwoW+YAVV9LQuztbehlGIrUDYSNGgDh8zXxbKQQhNy0a0NahBwPALSlNCNAMeHmhML5oNeFsZAA9ukkjQ39wOiATv9/kmZ+0wAxPDrkQwpUbcQrWjI/1w42AAVrDNPHXhlgPZBYU+ympuQA5CF3ryvkNEnCw5bKd7+rEQA4JxpzBHmpOsYglZQjThunAPorNGXE4rHd4hvqgvxOyTsAqs6FmfNValfp4v7qSVFFpQDGbhMt8gt58exUwsmldNyVAG74zWe3fgzerIDRQ26LprgAgBwo7RGUy868W5c96OiQewA9YIz0EClG8ApXmnLWwusJAHTAdw3uEnJD6A0rw99Z4D0AroUTKZiKmX6ymzWwFcj5rwBZ8UeltRSV9PqXcD3V2brnAGwoOF26P+6l1WlJaLFSh+cA9lqEYyP82BHmYj6FyT9UxwABy09ccy0jUNpuLZoSSlV9ANGyw0edoJZONHJf8Vwj3wgAwJJYOqQVTCZ0o2WyK5pJWAD1Z8M8vS0Yv7FsRLcSH0mXAOY/uTe0ykR4sKHMGLkiSPAA3GKUVB4tChfhXpRJt7L3ngDWTQ9WDF9M0mZxOpfyLad5AClPaH1zVt+vsPBPkRgTyogA+wvMvaBwBSDI37q1QDnFVACZUOnlVBjAv7S/d+iSvfytAE8AxOreu7iFK5ZXv81SDwMAAxrCWbNWt5anAbT9lIYiJAA0QufapTSEwWidcZTtWs3TAPpQSJcr4lBlCHESDvwjagMAmbYE+Ia4ZbkTgauaeDDNpAA80YaLSazlSy3a90fl/QjUAOWpVqlx64RUy7wh1p8DkQ4AU4VO5AbOaBzw+4SljABroQBpE737irNsrn8mrhb6lirkAD50qQaNYy0YiYKEP6XKNAMA2D6PgA7ldsORCB2sDiwujwB87T1JXAs7P5C0bujN22iwADAWnjeKPhsPMGeues7UxtcARgAD6X6vf1GeJUk3aAmI+ACQcK8AxvYAhmLc5YZkFQ4m2S/9wsxYwcAAAAAASUVORK5CYII="),
     radial-gradient(60% 55% at 6% -8%, color-mix(in srgb, var(--brand-500) 16%, transparent), transparent 70%),
     radial-gradient(55% 65% at 104% 108%, color-mix(in srgb, var(--aura-cool) 42%, transparent), transparent 70%);
   -webkit-font-smoothing: antialiased; user-select: none; overflow: hidden;

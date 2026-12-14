@@ -233,6 +233,15 @@ export class SyncDaemon {
     this.sourcemapGenerator = new SourcemapGenerator();
     this.studioOutputFormatter = new StudioOutputFormatter(
       config.sourcemapPath,
+      (normalizedInstancePath) => {
+        // Resolve directly from the in-memory tree + mappings so playtest output never re-parses 60 MB sourcemap.json
+        const segments = normalizedInstancePath.slice("game.".length).split(".");
+        for (const node of this.tree.nodesAtPath(segments)) {
+          const mapping = this.fileWriter.getMapping(node.guid);
+          if (mapping) return path.relative(process.cwd(), mapping.filePath).replace(/\\/g, "/");
+        }
+        return undefined;
+      },
     );
 
     // Suppress watcher echoes for filesystem mutations the daemon performs
@@ -386,6 +395,14 @@ export class SyncDaemon {
     // it knew (the successor reads those by date). Stopping the watcher itself took ~0.35 s with
     // the Studio waiting (measured 21/10/26): it stops later, as this daemon shuts down.
     this.handedOff = true;
+    if (this.sourcemapTimer) {
+      clearTimeout(this.sourcemapTimer);
+      this.sourcemapTimer = null;
+    }
+    if (this.cleanupTimer) {
+      clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
     if (this.afterTakeoverTimer) clearTimeout(this.afterTakeoverTimer);
     const stoppedAt = Date.now();
     // This daemon exits once the answer is out (hubLink's /export), so the native watch is left
@@ -865,6 +882,7 @@ export class SyncDaemon {
 
     // Record inodes so a later filesystem rename/move can be recognized as a
     // move (preserving non-script descendants) rather than a destroy + rebuild.
+    this.guidToInode.clear();
     this.recordInodes();
 
     // Remove any pre-existing files that are no longer mapped (optional). Not from the previous
@@ -876,8 +894,11 @@ export class SyncDaemon {
       this.cleanupOrphanFiles();
     }
 
-    // Start file watching
-    this.fileWatcher.watch(this.fileWriter.getBaseDir());
+    // Start file watching (reuse existing watcher when reconnecting to the same baseDir)
+    const baseDir = this.fileWriter.getBaseDir();
+    if (!this.fileWatcher.isWatching(baseDir)) {
+      this.fileWatcher.watch(baseDir);
+    }
 
     // Generate sourcemap. A successor's comes once its Studio has resumed: the previous daemon's
     // sourcemap, for the same tree, stands meanwhile, and this is ~0.6 s on a 261k-instance place
@@ -1193,7 +1214,9 @@ export class SyncDaemon {
     // destroy + rebuild.
     this.recordInode(node);
 
-    this.scheduleCleanup();
+    if (update.pathChanged || update.nameChanged || update.parentChanged || classBefore !== node.className) {
+      this.scheduleCleanup();
+    }
     this.resyncIfInconsistent();
   }
 
@@ -1245,9 +1268,11 @@ export class SyncDaemon {
 
     // Delete from tree (removes node and descendants)
     this.tree.deleteInstance(guid, origin);
+    this.guidToInode.delete(guid);
 
     // Delete files for all affected scripts
     for (const entry of scriptsToDelete) {
+      this.guidToInode.delete(entry.guid);
       const removed = this.fileWriter.deleteScript(entry.guid);
       if (!removed && entry.filePath) {
         this.fileWriter.deleteFilePath(entry.filePath);
@@ -1257,51 +1282,24 @@ export class SyncDaemon {
     this.scheduleSourcemapWrite();
 
     if (node.parentGuid) {
-      const siblingScriptNodes = this.tree.getDescendantScripts(
-        node.parentGuid,
-      );
-      const sameNameScriptNodes = siblingScriptNodes.filter(
-        (sibling) =>
-          sibling.parent?.guid === node.parentGuid &&
-          sibling.name === node.name,
-      );
+      const parentNode = this.tree.getNode(node.parentGuid);
+      if (parentNode) {
+        for (const sibling of parentNode.children.values()) {
+          if (this.isScriptClass(sibling.className) && sibling.name === node.name && sibling.path.length !== 0) {
+            const newFilePath = this.fileWriter.getFilePath(sibling);
 
-      for (const scriptToRename of sameNameScriptNodes) {
-        if (scriptToRename.path.length !== 0) {
-          const newFilePath = this.fileWriter.getFilePath(scriptToRename);
-
-          // Write new path
-          this.fileWatcher.suppressNextChange(
-            newFilePath,
-            scriptToRename.source,
-          );
-          this.fileWriter.writeScript(scriptToRename);
+            // Write new path
+            this.fileWatcher.suppressNextChange(
+              newFilePath,
+              sibling.source,
+            );
+            this.fileWriter.writeScript(sibling);
+          }
         }
       }
     }
 
     this.scheduleCleanup();
-  }
-
-  /**
-   * Helper to get relative paths of all active folder/instance nodes in TreeManager
-   */
-  private getActiveFolderPaths(): Set<string> {
-    const paths = new Set<string>();
-    for (const node of this.tree.getAllNodes().values()) {
-      if (node.path && node.path.length > 0) {
-        // Sanitize each segment the same way FileWriter does.
-        // Makes sure that the paths we use match the actual on-disk paths.
-        const sanitized = node.path.map((segment) =>
-          this.fileWriter.sanitizeSegment(segment),
-        );
-        paths.add(sanitized.join("/"));
-        for (let i = 1; i < sanitized.length; i++) {
-          paths.add(sanitized.slice(0, i).join("/"));
-        }
-      }
-    }
-    return paths;
   }
 
   /**
@@ -1318,14 +1316,17 @@ export class SyncDaemon {
 
   /**
    * Safe cleanup of empty directories that preserves active instance folders.
-   * Runs now, absorbing any queued cleanup.
+   * Uses O(1) lazy lookups only for directories that are actually empty on disk.
    */
   private cleanupDirectories(): void {
     if (this.cleanupTimer) {
       clearTimeout(this.cleanupTimer);
       this.cleanupTimer = null;
     }
-    this.fileWriter.cleanupEmptyDirectories(this.getActiveFolderPaths());
+    this.fileWriter.cleanupEmptyDirectories((relPath) => {
+      const segments = relPath.split("/").filter(Boolean);
+      return segments.length > 0 && this.nodesAtDiskPath(segments).length > 0;
+    });
   }
 
   /**
@@ -1674,13 +1675,17 @@ export class SyncDaemon {
    * holds the Models below (following the first one found none and created duplicate Folders).
    */
   private findNodeAtDiskPath(segments: string[]): TreeNode | undefined {
-    let current: TreeNode[] = [];
-    for (const node of this.tree.getAllNodes().values()) {
-      if (node.className === "DataModel") {
-        current = [node];
-        break;
+    let root = this.tree.getNode("root");
+    if (!root) {
+      for (const node of this.tree.getAllNodes().values()) {
+        if (node.className === "DataModel") {
+          root = node;
+          break;
+        }
       }
     }
+    if (!root) return undefined;
+    let current: TreeNode[] = [root];
     for (const segment of segments) {
       const next: TreeNode[] = [];
       for (const node of current) {
@@ -1748,9 +1753,7 @@ export class SyncDaemon {
       return;
     }
 
-    const node =
-      this.findTrackedFolderNode(segments) ??
-      this.nodesAtDiskPath(segments).find((n) => !this.isScriptClass(n.className));
+    const node = this.nodesAtDiskPath(segments).find((n) => n.className !== "DataModel" && !this.isScriptClass(n.className));
     // Quack: a service, or a locked child of StarterPlayer, stands for a directory that git
     // removes once its last tracked file goes (a merge, a reset). The plugin refuses to delete it,
     // but dropping it from the tree here made the directory's return create a Folder with the
@@ -1800,49 +1803,6 @@ export class SyncDaemon {
       oldSegments: segments,
       timer,
     });
-  }
-
-  /** Find a tracked non-script folder node at the given path, if any. */
-  private findTrackedFolderNode(segments: string[]): TreeNode | undefined {
-    for (const node of this.tree.getAllNodes().values()) {
-      if (
-        node.className === "DataModel" ||
-        this.isScriptClass(node.className)
-      ) {
-        continue;
-      }
-      if (
-        node.path.length === segments.length &&
-        node.path.every((s, i) => s === segments[i])
-      ) {
-        return node;
-      }
-    }
-    return undefined;
-  }
-
-  /**
-   * Find any tracked node at the given path, including scripts. A script's own
-   * nested descendants (the nested-scripts convention) have that script as
-   * their Roblox parent, so resolving a move's destination parent needs this,
-   * not findTrackedFolderNode.
-   */
-  private findTrackedNode(segments: string[]): TreeNode | undefined {
-    for (const node of this.tree.getAllNodes().values()) {
-      if (node.className === "DataModel") {
-        continue;
-      }
-      if (
-        node.path.length === segments.length &&
-        node.path.every(
-          (segment, i) =>
-            this.fileWriter.sanitizeSegment(segment) === segments[i],
-        )
-      ) {
-        return node;
-      }
-    }
-    return undefined;
   }
 
   /** The inode of a path as a string key, or null if it can't be stat'd. */
@@ -1950,8 +1910,16 @@ export class SyncDaemon {
         visit(child);
       }
     };
-    for (const node of this.tree.getAllNodes().values()) {
-      if (node.className === "DataModel") visit(node);
+    const root = this.tree.getNode("root");
+    if (root) {
+      visit(root);
+    } else {
+      for (const node of this.tree.getAllNodes().values()) {
+        if (node.className === "DataModel") {
+          visit(node);
+          break;
+        }
+      }
     }
   }
 
@@ -2065,7 +2033,7 @@ export class SyncDaemon {
     // would reflect the move. That desync is invisible for a same-parent
     // rename, but for a cross-parent move it means a later delete of the old
     // parent would wrongly cascade-delete this already-moved subtree.
-    const destinationParent = this.findTrackedNode(newSegments.slice(0, -1));
+    const destinationParent = this.nodesAtDiskPath(newSegments.slice(0, -1)).find((n) => n.className !== "DataModel");
 
     // Reflect the move in the tree so descendant paths are recalculated. This
     // also arms the backstop for any descendant instances that moved along.
@@ -2416,19 +2384,31 @@ export class SyncDaemon {
       this.pendingInstanceDeletes.clear();
       for (const entry of this.unansweredCreates.values()) clearTimeout(entry.timer);
       this.unansweredCreates.clear();
-      // Flush queued work so the last changes aren't lost
-      if (this.sourcemapTimer) {
-        this.regenerateSourcemap();
-      }
-      if (this.cleanupTimer) {
-        this.cleanupDirectories();
+      // Flush queued work so the last changes aren't lost (unless already handed off to successor)
+      if (!this.handedOff) {
+        if (this.sourcemapTimer) {
+          this.regenerateSourcemap();
+        }
+        if (this.cleanupTimer) {
+          this.cleanupDirectories();
+        }
+      } else {
+        if (this.sourcemapTimer) {
+          clearTimeout(this.sourcemapTimer);
+          this.sourcemapTimer = null;
+        }
+        if (this.cleanupTimer) {
+          clearTimeout(this.cleanupTimer);
+          this.cleanupTimer = null;
+        }
       }
       this.guidToInode.clear();
-      this.studioWrites.flush();
+      if (!this.handedOff) this.studioWrites.flush();
       await this.fileWatcher.stop({ exiting: options.exiting === true });
       this.ipc.send({ type: "daemonDisconnect" });
       await new Promise((resolve) => setTimeout(resolve, 50));
       await this.ipc.close();
+      this.httpServer.closeIdleConnections?.();
       await new Promise<void>((resolve, reject) => {
         this.httpServer.close((error) => {
           if (error) {
@@ -2437,6 +2417,7 @@ export class SyncDaemon {
           }
           resolve();
         });
+        this.httpServer.closeAllConnections?.();
       });
       log.info("Daemon stopped");
     })();

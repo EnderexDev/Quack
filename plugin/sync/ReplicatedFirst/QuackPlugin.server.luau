@@ -36,7 +36,8 @@ if RunService:IsRunning() or not RunService:IsEdit() then
 	-- (evals, stop, screenshots, keys) and their output. The server of a `quackdev play` also
 	-- checks it got the worktree's scripts and says so on it
 	const isServer = RunService:IsServer()
-	const send = OutputRelay.start(Config.WS_URL, Config.STREAM_SOLO_OUTPUT)
+	const send, stopRelay = OutputRelay.start(Config.WS_URL, Config.STREAM_SOLO_OUTPUT)
+	plugin.Unloading:Connect(stopRelay)
 	if isServer then
 		task.spawn(function()
 			const PlayOverlay = require("@self/PlayOverlay")
@@ -54,6 +55,7 @@ const SyncSession = require("@self/SyncSession")
 const quackApp = require("@self/App/UI")
 
 const session = SyncSession.new(plugin, settingsStore, Config)
+local quackUI: any = nil
 
 --[=[
     UI Callback Handlers
@@ -87,7 +89,10 @@ const uiCallbacks: quackApp.CallbackFunctions = {
 		)
 		Config[key] = value
 		settingsStore:saveSettings() -- Playtest DataModels read settings when they start
-		if key == "SERVICE_LIST" then session:rebuildServiceSet() end
+		if key == "SERVICE_LIST" or key == "EXCLUDED_PARENTS" or key == "IGNORED_CLASSES" then
+			session:rebuildServiceSet()
+		end
+		if key == "WS_URL" and quackUI then quackUI:UpdateWsUrl(value) end
 		if key == "DAEMON_OUTPUT" then session:setDaemonOutput(Config.DAEMON_OUTPUT == true) end
 		if key == "AUTO_CONNECT" then
 			if value then
@@ -156,15 +161,14 @@ return {}
 --[=[
     Initialization
 ]=]
-const quackUI = quackApp.new(plugin, uiCallbacks, settingsStore:getScope(), uiHelpers)
+quackUI = quackApp.new(plugin, uiCallbacks, settingsStore:getScope(), uiHelpers)
 session:setUI(quackUI)
 
 -- Plugin Lifecycle
 plugin.Unloading:Connect(function()
-	session:stopAutoConnect()
 	settingsStore:saveSettings()
 	settingsStore:saveSelectedScope()
-	session:stopSync()
+	session:destroy()
 end)
 
 --- Formats a duration in seconds as e.g. "3 days".

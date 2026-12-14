@@ -167,10 +167,14 @@ export class IPCServer {
 
   private setupServer(): void {
     this.wss.on("connection", (ws, request) => {
-      if (
-        new URL(request.url ?? "/", "http://localhost").pathname ===
-        "/studio-output"
-      ) {
+      let pathname = "/";
+      try {
+        pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+      } catch {
+        ws.terminate();
+        return;
+      }
+      if (pathname === "/studio-output") {
         this.handleOutputConnection(ws);
         return;
       }
@@ -496,15 +500,25 @@ export class IPCServer {
   public sendToPeer(role: PeerRole, message: ToolRequestMessage, player?: string): boolean {
     if (role === "edit") {
       if (!this.client || this.client.readyState !== WebSocket.OPEN || !this.handshakeComplete) return false;
-      this.client.send(JSON.stringify(message));
-      this.lastActivity = Date.now();
-      return true;
+      try {
+        this.client.send(JSON.stringify(message));
+        this.lastActivity = Date.now();
+        return true;
+      } catch (error) {
+        log.error("Failed to send tool message to edit client:", error);
+        return false;
+      }
     }
     for (const [ws, peer] of [...this.outputClients].reverse()) {
       if (peer.role !== role || ws.readyState !== WebSocket.OPEN) continue;
       if (player !== undefined && peer.player !== player) continue;
-      ws.send(JSON.stringify(message));
-      return true;
+      try {
+        ws.send(JSON.stringify(message));
+        return true;
+      } catch (error) {
+        log.error(`Failed to send tool message to ${role} peer:`, error);
+        return false;
+      }
     }
     return false;
   }

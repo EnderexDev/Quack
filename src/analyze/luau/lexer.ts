@@ -42,12 +42,14 @@ export class LuauSyntaxError extends Error {
 
 export const KEYWORDS = new Set(["and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"]);
 
-// longest first: the lexer takes the first that matches
-const SYMBOLS = ["...", "..=", "//=", "==", "~=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "^=", "..", "::", "->", "//", "+", "-", "*", "/", "%", "^", "#", "&", "|", "?", "<", ">", "=", "(", ")", "{", "}", "[", "]", ";", ":", ",", ".", "@"];
-
-const isDigit = (c: string) => c >= "0" && c <= "9";
-const isIdStart = (c: string) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_";
-const isId = (c: string) => isIdStart(c) || isDigit(c);
+const isDigitCode = (c: number) => c >= 48 && c <= 57;
+const isIdStartCode = (c: number) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95;
+const isIdCode = (c: number) => isIdStartCode(c) || isDigitCode(c);
+const NUMBER_RE = /^(?:0[xX]_*[0-9a-fA-F][0-9a-fA-F_]*|0[bB]_*[01][01_]*|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)$/;
+const HEX_TWO_RE = /^[0-9a-fA-F]{2}$/;
+const UNI_ESC_RE = /^\{([0-9a-fA-F]+)\}/;
+const WS_CHAR_RE = /\s/;
+const SIMPLE_ESCAPES = "abfnrtv\\\"'`{}\n";
 
 export class Lexer {
   private pos = 0;
@@ -60,19 +62,20 @@ export class Lexer {
     this.skipTrivia();
     const src = this.src;
     const start = this.pos;
-    if (start >= src.length) return { kind: "eof", value: "", start, end: start };
-    const c = src[start];
-    if (isIdStart(c)) {
+    const len = src.length;
+    if (start >= len) return { kind: "eof", value: "", start, end: start };
+    const code = src.charCodeAt(start);
+    if (isIdStartCode(code)) {
       let j = start + 1;
-      while (j < src.length && isId(src[j])) j++;
+      while (j < len && isIdCode(src.charCodeAt(j))) j++;
       this.pos = j;
       const value = src.slice(start, j);
       return { kind: KEYWORDS.has(value) ? "keyword" : "name", value, start, end: j };
     }
-    if (isDigit(c) || (c === "." && isDigit(src[start + 1] ?? ""))) return this.number();
-    if (c === '"' || c === "'") return this.quoted(c);
-    if (c === "`") return this.interpolated(start + 1, start, "interp", "interpBegin");
-    if (c === "[") {
+    if (isDigitCode(code) || (code === 46 && start + 1 < len && isDigitCode(src.charCodeAt(start + 1)))) return this.number();
+    if (code === 34 || code === 39) return this.quoted(src[start]);
+    if (code === 96) return this.interpolated(start + 1, start, "interp", "interpBegin");
+    if (code === 91) {
       const level = this.longOpen(start);
       if (level !== null) {
         const end = this.longClose(level, start + level + 2, start, "string");
@@ -81,8 +84,8 @@ export class Lexer {
       }
     }
     if (this.interp.length) {
-      if (c === "{") this.interp[this.interp.length - 1]++;
-      else if (c === "}") {
+      if (code === 123) this.interp[this.interp.length - 1]++;
+      else if (code === 125) {
         if (this.interp[this.interp.length - 1] === 0) {
           this.interp.pop();
           return this.interpolated(start + 1, start, "interpEnd", "interpMid");
@@ -90,36 +93,73 @@ export class Lexer {
         this.interp[this.interp.length - 1]--;
       }
     }
-    for (const s of SYMBOLS) {
-      if (src.startsWith(s, start)) {
-        this.pos = start + s.length;
-        return { kind: "symbol", value: s, start, end: this.pos };
-      }
+    const nextCode = start + 1 < len ? src.charCodeAt(start + 1) : -1;
+    let sym: string | undefined;
+    switch (code) {
+      case 46: // .
+        if (nextCode === 46) {
+          const third = start + 2 < len ? src.charCodeAt(start + 2) : -1;
+          sym = third === 46 ? "..." : third === 61 ? "..=" : "..";
+        } else sym = ".";
+        break;
+      case 47: // /
+        if (nextCode === 47) sym = start + 2 < len && src.charCodeAt(start + 2) === 61 ? "//=" : "//";
+        else sym = nextCode === 61 ? "/=" : "/";
+        break;
+      case 61: sym = nextCode === 61 ? "==" : "="; break; // =
+      case 126: if (nextCode === 61) sym = "~="; break; // ~
+      case 60: sym = nextCode === 61 ? "<=" : "<"; break; // <
+      case 62: sym = nextCode === 61 ? ">=" : ">"; break; // >
+      case 43: sym = nextCode === 61 ? "+=" : "+"; break; // +
+      case 45: sym = nextCode === 62 ? "->" : nextCode === 61 ? "-=" : "-"; break; // -
+      case 42: sym = nextCode === 61 ? "*=" : "*"; break; // *
+      case 37: sym = nextCode === 61 ? "%=" : "%"; break; // %
+      case 94: sym = nextCode === 61 ? "^=" : "^"; break; // ^
+      case 58: sym = nextCode === 58 ? "::" : ":"; break; // :
+      case 35: sym = "#"; break;
+      case 38: sym = "&"; break;
+      case 124: sym = "|"; break;
+      case 63: sym = "?"; break;
+      case 40: sym = "("; break;
+      case 41: sym = ")"; break;
+      case 123: sym = "{"; break;
+      case 125: sym = "}"; break;
+      case 91: sym = "["; break;
+      case 93: sym = "]"; break;
+      case 59: sym = ";"; break;
+      case 44: sym = ","; break;
+      case 64: sym = "@"; break;
     }
-    throw new LuauSyntaxError(`unexpected character ${JSON.stringify(c)}`, start);
+    if (sym !== undefined) {
+      this.pos = start + sym.length;
+      return { kind: "symbol", value: sym, start, end: this.pos };
+    }
+    throw new LuauSyntaxError(`unexpected character ${JSON.stringify(src[start])}`, start);
   }
 
   private skipTrivia(): void {
     const src = this.src;
+    const len = src.length;
     for (;;) {
-      const c = src[this.pos];
-      if (c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\v") {
+      if (this.pos >= len) return;
+      const code = src.charCodeAt(this.pos);
+      if (code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11) {
         this.pos++;
         continue;
       }
-      if (c === "-" && src[this.pos + 1] === "-") {
-        const level = src[this.pos + 2] === "[" ? this.longOpen(this.pos + 2) : null;
+      if (code === 45 && this.pos + 1 < len && src.charCodeAt(this.pos + 1) === 45) {
+        const level = src.charCodeAt(this.pos + 2) === 91 ? this.longOpen(this.pos + 2) : null;
         if (level !== null) this.pos = this.longClose(level, this.pos + level + 4, this.pos, "comment");
         else {
           const nl = src.indexOf("\n", this.pos);
-          this.pos = nl < 0 ? src.length : nl;
+          this.pos = nl < 0 ? len : nl;
         }
         continue;
       }
       // a shebang on the first line
-      if (this.pos === 0 && c === "#" && src[1] === "!") {
+      if (this.pos === 0 && code === 35 && src.charCodeAt(1) === 33) {
         const nl = src.indexOf("\n");
-        this.pos = nl < 0 ? src.length : nl;
+        this.pos = nl < 0 ? len : nl;
         continue;
       }
       return;
@@ -147,17 +187,29 @@ export class Lexer {
   /** Like Luau's lexer: one run of digits, letters, `_` and `.` (and a sign after an exponent), then checked whole */
   private number(): Token {
     const src = this.src;
+    const len = src.length;
     const start = this.pos;
-    const hex = src[start] === "0" && (src[start + 1] === "x" || src[start + 1] === "X");
+    const c0 = src.charCodeAt(start);
+    const c1 = start + 1 < len ? src.charCodeAt(start + 1) : -1;
+    const hex = c0 === 48 && (c1 === 120 || c1 === 88);
     let j = start;
-    while (j < src.length) {
-      const c = src[j];
-      if (isId(c) || c === ".") j++;
-      else if ((c === "+" || c === "-") && !hex && (src[j - 1] === "e" || src[j - 1] === "E")) j++;
-      else break;
+    let plainDigits = true;
+    while (j < len) {
+      const code = src.charCodeAt(j);
+      if (isDigitCode(code)) {
+        j++;
+      } else if (isIdStartCode(code) || code === 46) {
+        plainDigits = false;
+        j++;
+      } else if ((code === 43 || code === 45) && !hex && j > start && (src.charCodeAt(j - 1) === 101 || src.charCodeAt(j - 1) === 69)) {
+        plainDigits = false;
+        j++;
+      } else {
+        break;
+      }
     }
     const raw = src.slice(start, j);
-    if (!/^(?:0[xX]_*[0-9a-fA-F][0-9a-fA-F_]*|0[bB]_*[01][01_]*|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)$/.test(raw)) {
+    if (!plainDigits && !NUMBER_RE.test(raw)) {
       throw new LuauSyntaxError("Malformed number", start);
     }
     this.pos = j;
@@ -169,25 +221,25 @@ export class Lexer {
     const src = this.src;
     const c = src[at + 1];
     if (c === undefined) throw new LuauSyntaxError("unfinished string", at);
-    if ("abfnrtv\\\"'`{}\n".includes(c)) return at + 2;
+    if (SIMPLE_ESCAPES.includes(c)) return at + 2;
     if (c === "\r") return src[at + 2] === "\n" ? at + 3 : at + 2;
     if (c === "z") {
       let k = at + 2;
-      while (k < src.length && /\s/.test(src[k])) k++;
+      while (k < src.length && WS_CHAR_RE.test(src[k])) k++;
       return k;
     }
-    if (isDigit(c)) {
+    if (isDigitCode(c.charCodeAt(0))) {
       let k = at + 1;
-      while (k < at + 4 && isDigit(src[k] ?? "")) k++;
+      while (k < at + 4 && k < src.length && isDigitCode(src.charCodeAt(k))) k++;
       if (Number(src.slice(at + 1, k)) > 255) throw new LuauSyntaxError("invalid escape sequence: a decimal value above 255", at);
       return k;
     }
     if (c === "x") {
-      if (!/^[0-9a-fA-F]{2}$/.test(src.slice(at + 2, at + 4))) throw new LuauSyntaxError("invalid escape sequence: \\x needs two hexadecimal digits", at);
+      if (!HEX_TWO_RE.test(src.slice(at + 2, at + 4))) throw new LuauSyntaxError("invalid escape sequence: \\x needs two hexadecimal digits", at);
       return at + 4;
     }
     if (c === "u") {
-      const m = /^\{([0-9a-fA-F]+)\}/.exec(src.slice(at + 2, at + 14));
+      const m = UNI_ESC_RE.exec(src.slice(at + 2, at + 14));
       if (!m || parseInt(m[1], 16) > 0x10ffff) throw new LuauSyntaxError("invalid escape sequence: \\u{...} needs a code point", at);
       return at + 2 + m[0].length;
     }
