@@ -6,6 +6,21 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.57] - 2026-12-14
+
+### Changed
+- Lighter and faster app, hub, CLI and hooks: the shipped bundles shrink by 46% (3,491 KB to 1,875 KB) through minification, lazy loading and deduplicating Roblox class metadata; CLI and AI hook cold starts drop by 35% to 41%.
+- Lower idle CPU and memory in the desktop app and UI: the Rust hub monitor sleeps on Windows kernel handles instead of polling at 40 Hz, reuses a shared HTTP keep-alive pool, updates `PATH` via the Windows Registry directly instead of spawning PowerShell, caches editor discovery for 2 minutes, and emits hub state only to visible windows. The WebView2 UI drops idle tray timers, replaces the software `<feTurbulence>` grain filter with a static 64×64 PNG, batches log rendering with `DocumentFragment`, and caches Settings data briefly.
+- Faster syncing, analysis, Quack Test and Open Cloud reads: the sync tree uses an O(1) path index and lazy cleanup without full-tree walks; `hubAuto` splits root and `sync/` watchers; the Luau lexer, parser, tree index and analyzer cache derived per-file metadata and skip redundant tree scans on warm runs; Quack Test refreshes skip walking `sync/`; the Rojo builder pre-indexes directories; and Open Cloud session comparisons parallelize per-round count and probe requests.
+- Lighter Studio plugin with zero idle polling: `Vendor/rbx_dom_lua` is loaded lazily instead of at Studio startup, native `EncodingService:Base64Encode` replaces the pure-Luau encoder when available, Fusion springs sleep at 0 Hz once settled, the 60 Hz heartbeat and 4 Hz auto-connect polls are replaced by interval and event-driven waits, heavy walks (`setupListeners`, `applySnapshotInstances`, `boundsOf`, `microProfiler`, `findLive`) are time-sliced, and `plugin.Unloading` disconnects every listener, relay, thread and Fusion scheduler cleanly.
+
+### Fixed
+- A Studio plugin error in `readPushConfig` could destroy a live `ServerStorage.Quack.Config` instance instead of an unparented clone.
+- Per-instance change listeners and script tracking entries in the Studio plugin leaked when instances were removed, excluded or migrated; they are now disconnected and cleaned up on removal.
+- A script edit whose debounce fired during a brief outbound-suppression window (such as `playOverlay` or `createInstance`) could be dropped instead of rescheduled.
+- The post-edit review hook could hang up to 12 seconds after `testsWait` finished because the companion HTTP request was not aborted; it now cancels immediately via `AbortController`.
+- `TreeManager.updateInstance` cycle detection and mid-body network failures in Open Cloud HTTP reads now fail cleanly with structured errors.
+
 ## [1.0.56] - 2026-12-13
 
 ### Added
@@ -538,7 +553,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.56...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.57...HEAD
+[1.0.57]: https://github.com/EnderexDev/Quack/compare/v1.0.56...v1.0.57
 [1.0.56]: https://github.com/EnderexDev/Quack/compare/v1.0.55...v1.0.56
 [1.0.55]: https://github.com/EnderexDev/Quack/compare/v1.0.54...v1.0.55
 [1.0.54]: https://github.com/EnderexDev/Quack/compare/v1.0.53...v1.0.54
