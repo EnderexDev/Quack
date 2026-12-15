@@ -6,6 +6,8 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.58] - 2026-12-15
+
 ### Changed
 
 - Quack now uses a gold Q in the window and tray. A green code badge marks Quack Dev, with connection status above it.
@@ -557,7 +559,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.57...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.58...HEAD
+[1.0.58]: https://github.com/EnderexDev/Quack/compare/v1.0.57...v1.0.58
 [1.0.57]: https://github.com/EnderexDev/Quack/compare/v1.0.56...v1.0.57
 [1.0.56]: https://github.com/EnderexDev/Quack/compare/v1.0.55...v1.0.56
 [1.0.55]: https://github.com/EnderexDev/Quack/compare/v1.0.54...v1.0.55
