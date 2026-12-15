@@ -43,8 +43,7 @@ for (const arg of process.argv.slice(2)) {
 }
 
 // Imported only once the arguments passed: nothing of the build is loaded for a refused or --help run
-const { compareVersions, existingVersions, highestVersion, nextVersion } = await import("./dev-version.mjs");
-const { publicSourceZip } = await import("../../scripts/export-public.mjs");
+const { compareVersions, existingVersions, highestVersion, nextVersion, sourceZip: writeSourceZip } = await import("./dev-version.mjs");
 
 const REPO = "EnderexDev/quack-releases";
 const TAG = "dev-channel";
@@ -119,9 +118,9 @@ fs.mkdirSync(out, { recursive: true });
 const name = `QuackDev_${version}_x64-setup.exe`;
 fs.copyFileSync(installer, path.join(out, name));
 fs.copyFileSync(`${installer}.sig`, path.join(out, `${name}.sig`));
-// The source of this build goes with it (GPL), as the public copy: no private files
+// The source of this build goes with it (GPL)
 const sourceZip = path.join(out, `quack-dev-${version}-source.zip`);
-publicSourceZip(sourceZip, `quack-dev-${version}/`);
+writeSourceZip(repoRoot, sourceZip, `quack-dev-${version}/`);
 const manifest = {
   version,
   notes: `Quack Dev ${version}`,

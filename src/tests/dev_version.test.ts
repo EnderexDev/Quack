@@ -88,3 +88,36 @@ test("publish-dev-update answers --help and refuses an unknown argument before a
     assert.ok(!/Dev versions seen|building Quack Dev/.test(r.stdout + r.stderr), `${args.join(" ")}: nothing past the argument check ran`);
   }
 });
+
+// 15/12/26: the private repo's exporter was gone, and publish-dev-update still imported
+// publicSourceZip from it. The --help test above passes anyway (the import runs after the argument
+// check), so a publish would have died after the whole build. Every relative import must exist
+test("publish-dev-update imports only scripts that exist in this repo", () => {
+  const publish = path.join(path.dirname(script), "publish-dev-update.mjs");
+  const source = fs.readFileSync(publish, "utf8");
+  const specifiers = [...source.matchAll(/(?:import\s*\(|from\s+)\s*["'](\.{1,2}\/[^"']+)["']/g)].map((m) => m[1]);
+  assert.ok(specifiers.includes("./dev-version.mjs"), specifiers.join(" | "));
+  for (const spec of specifiers) assert.ok(fs.existsSync(path.resolve(path.dirname(publish), spec)), `missing ${spec}`);
+});
+
+test("the Dev build's source zip holds the commit's tracked files under the prefix, nothing untracked", () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-srczip-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+  try {
+    git("init", "-q");
+    fs.writeFileSync(path.join(repo, "tracked.txt"), "kept");
+    fs.writeFileSync(path.join(repo, "notes.local"), "local notes");
+    fs.writeFileSync(path.join(repo, ".gitignore"), "*.local\n");
+    git("add", "tracked.txt", ".gitignore");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x");
+    const zip = path.join(repo, "..", `${path.basename(repo)}.zip`);
+    devVersion.sourceZip(repo, zip, "quack-dev-1.0.0/");
+    // A zip keeps each entry's name as plain bytes in its central directory
+    const bytes = fs.readFileSync(zip).toString("latin1");
+    fs.rmSync(zip, { force: true });
+    assert.ok(bytes.includes("quack-dev-1.0.0/tracked.txt"));
+    assert.ok(!bytes.includes("notes.local"), "an ignored file stays out of the source");
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

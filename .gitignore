@@ -14,3 +14,8 @@ test/
 /plugin/Vendor/
 # Quack Test engine downloaded by scripts/fetch-lune.mjs
 /vendor/lune/
+
+# Local only, never in the repo: the AI's working notes, its Notion ids, and the app's design files
+CLAUDE.md
+/.claude/
+/docs/app/

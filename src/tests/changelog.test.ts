@@ -86,3 +86,20 @@ test("the repo's CHANGELOG.md has [Unreleased], and every version has entries an
     assert.ok(lines.some((l: string) => l.startsWith(`[${v}]: ${BASE}/`)), `${v} has a link`);
   }
 });
+
+// 15/12/26: the private repo's export workflow is gone and scripts/promote.mjs tags the release.
+// It refuses before merging anything when the state is wrong
+test("promote refuses a wrong branch, a dirty tree, a stale main, nothing to promote, a missing changelog or a conflict", async () => {
+  const { refusal } = await import(pathToFileURL(path.join(repo, "scripts", "promote.mjs")).href);
+  const ok = { branch: "main", dirty: [], hubAhead: 3, mainAhead: 0, mainBehind: 0, conflicts: false, changelogProblem: null };
+  assert.equal(refusal(ok), null);
+  assert.match(refusal({ ...ok, branch: "hub" }), /checkout of main \(this one is on hub\)/);
+  assert.match(refusal({ ...ok, branch: "" }), /detached HEAD/);
+  assert.match(refusal({ ...ok, dirty: [" M src/x.ts"] }), /src\/x\.ts/);
+  assert.match(refusal({ ...ok, mainBehind: 2 }), /behind origin\/main: pull it \(fast-forward\)/);
+  assert.match(refusal({ ...ok, mainAhead: 1 }), /1 commit\(s\) origin\/main lacks/);
+  assert.match(refusal({ ...ok, conflicts: true }), /does not merge cleanly/);
+  assert.match(refusal({ ...ok, localTag: "v1.0.58" }), /tag v1.0.58 already exists here/);
+  assert.match(refusal({ ...ok, hubAhead: 0 }), /nothing to promote/);
+  assert.match(refusal({ ...ok, changelogProblem: "no section" }), /CHANGELOG\.md: no section/);
+});

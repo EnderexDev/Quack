@@ -83,6 +83,15 @@ export function worktrees(repoRoot) {
   return out.split("\0").filter((f) => f.startsWith("worktree ")).map((f) => f.slice("worktree ".length));
 }
 
+/**
+ * The source of a commit as one zip (GPL: it goes with each Dev build). The repo is public, so this
+ * is git's own archive of the commit: tracked files only, and CLAUDE.md, .claude/ and docs/app/
+ * are kept out of git by .gitignore.
+ */
+export function sourceZip(repoRoot, file, prefix, ref = "HEAD") {
+  execFileSync("git", ["archive", "--format=zip", `--prefix=${prefix}`, "-o", file, ref], { cwd: repoRoot });
+}
+
 /** The channel's published version; throws when it cannot be read, since guessing is how it broke */
 export async function publishedVersion() {
   const response = await fetch(LATEST_DEV_URL, { redirect: "follow" });
