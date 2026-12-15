@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<defs>
+<linearGradient id="orbit" gradientUnits="userSpaceOnUse" x1="32" y1="86" x2="83" y2="11">
+<stop offset="0" stop-color="#aa220b"/>
+<stop offset=".33" stop-color="#ff6603"/>
+<stop offset=".71" stop-color="#ffbd05"/>
+<stop offset="1" stop-color="#ffed69"/>
+</linearGradient>
+<linearGradient id="sunset" gradientUnits="userSpaceOnUse" x1="24" y1="80" x2="114" y2="70">
+<stop offset="0" stop-color="#ffe750"/>
+<stop offset=".44" stop-color="#ff9600"/>
+<stop offset=".75" stop-color="#eb3e06"/>
+<stop offset="1" stop-color="#ac1905"/>
+</linearGradient>
+<linearGradient id="wave" gradientUnits="userSpaceOnUse" x1="49" y1="72" x2="102" y2="121">
+<stop offset="0" stop-color="#fffab0"/>
+<stop offset=".38" stop-color="#ffda28"/>
+<stop offset=".72" stop-color="#ff9300"/>
+<stop offset="1" stop-color="#ff5e05"/>
+</linearGradient>
+</defs>
+<path fill="url(#orbit)" d="M9 62a53 53 0 1 1 106 0a53 53 0 1 1 -106 0M34 62a28 28 0 1 0 56 0a28 28 0 1 0 -56 0" opacity="1"/>
+<path fill="url(#sunset)" d="M9 62C9 85 34 99 62 90C91 81 114 56 95 21Q115 37 115 62C115 94 89 115 62 115A53 53 0 0 1 9 62Z" opacity="1"/>
+<path fill="url(#wave)" d="M46 74C55 60 69 60 86 77C100 91 105 95 119 95C122 95 123 98 121 101C107 123 89 123 71 102C60 89 56 82 48 80Q43 79 46 74Z" opacity="1"/>
+<g transform="translate(0 1)"><rect x="58" y="75" width="67" height="48" rx="14" fill="#a2ff48" stroke="#10221a" stroke-width="5"/><path d="M78 90L68 99L78 108M105 90L115 99L105 108M95 86L87 112" fill="none" stroke="#10221a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></g></svg>

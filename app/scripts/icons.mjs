@@ -1,8 +1,8 @@
 // Renders the app and tray icons from app/assets/*.svg.
 //   node app/scripts/icons.mjs
 // Writes app/src-tauri/icons/ (what Tauri bundles) and app/src-tauri/tray/ (status icons the
-// app swaps at runtime) for Official, in yellow, and icons-dev/ and tray-dev/ for Dev, in green,
-// so the two apps tell apart by colour alone, plus the plugin's toolbar logos in plugin/assets/.
+// app swaps at runtime) for Official and icons-dev/ and tray-dev/ for Dev,
+// including the code badge, plus the toolbar marks.
 // The outputs are committed; run this again after
 // changing an SVG.
 import fs from "node:fs";
@@ -14,38 +14,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const assets = path.join(here, "..", "assets");
 const tauriDir = path.join(here, "..", "src-tauri");
 
-const font = {
-  fontFiles: [path.join(assets, "ArchivoBlack.ttf")],
-  loadSystemFonts: false,
-  defaultFontFamily: "Archivo Black",
-};
-const bigSvg = fs.readFileSync(path.join(assets, "icon.svg"), "utf8");
-const smallSvg = fs.readFileSync(path.join(assets, "icon-small.svg"), "utf8");
-
-/**
- * The SVGs are drawn in the official logo's gold; Dev swaps every gold tone for a green one (the
- * light, mid and dark stops follow the --brand-* greens in app/ui/base.css and Theme.luau)
- */
-const DEV_GREEN = {
-  "#ffe680": "#a8f29c", // tile top
-  "#ffc21a": "#4fd65e", // tile middle
-  "#b87a00": "#1f8a3a", // tile bottom
-  "#fff2b0": "#dcfcd2", // tile border
-  "#7a4a00": "#0f5a22", // tile's lower inner shadow
-  "#5a3600": "#0b4519", // the Q's drop shadow
-  "#fffbe0": "#f0ffe8", // metallic filete top
-  "#ffd54a": "#7fe88a", // filete (metallic middle, the small cut's flat one)
-  "#9a6200": "#1f7a33", // metallic filete bottom
-};
-// The wordmark beside the mark (Figma lockup "quack-lockup-ouro") is drawn by the app and the
-// plugin, not here: gold #fff6c8 / #ffcc1f / #b87400, Dev #f0ffe8 / #5ee36a / #1f8a3a, in
-// app/ui/base.css (--word-*), Theme.luau (Word) and build-rbxmx.mjs
-const recolor = (svg, swap) => Object.entries(swap).reduce((out, [from, to]) => out.split(from).join(to), svg);
-
-const flavors = [
-  { icons: "icons", tray: "tray", logo: "logo", swap: {} },
-  { icons: "icons-dev", tray: "tray-dev", logo: "logo-dev", swap: DEV_GREEN },
-];
+const flavors = ["", "-dev"].map((suffix) => {
+  const svg = fs.readFileSync(path.join(assets, "icon" + suffix + ".svg"), "utf8");
+  return { icons: "icons" + suffix, tray: "tray" + suffix, logo: "logo" + suffix, big: svg,
+    small: suffix ? svg : fs.readFileSync(path.join(assets, "icon-small.svg"), "utf8") };
+});
 const pluginDir = path.join(here, "..", "..", "plugin", "assets");
 const uiDir = path.join(here, "..", "ui");
 
@@ -55,7 +28,7 @@ const dots = { ok: "#4ade80", warn: "#f0b232", bad: "#f23f43", paused: "#9a8f80"
  * bottom-right it covered the Q's tail and the Q read as an O (22/10/26)
  */
 const withDot = (svg, color) =>
-  svg.replace("</svg>", `<circle cx="52" cy="12" r="10" fill="${color}" stroke="#0a0806" stroke-width="5"/></svg>`);
+  svg.replace("</svg>", `<circle cx="104" cy="24" r="20" fill="${color}" stroke="#0a0806" stroke-width="9"/></svg>`);
 
 /** An .ico is a directory of PNGs: Windows picks the size it needs */
 function ico(sizes, render) {
@@ -78,17 +51,13 @@ function ico(sizes, render) {
   return Buffer.concat([header, ...images.map((i) => i.png)]);
 }
 
-for (const { icons, tray, logo, swap } of flavors) {
+for (const { icons, tray, logo, big, small } of flavors) {
   const iconsDir = path.join(tauriDir, icons);
   const trayDir = path.join(tauriDir, tray);
   fs.mkdirSync(iconsDir, { recursive: true });
   fs.mkdirSync(trayDir, { recursive: true });
-  const big = recolor(bigSvg, swap);
-  const small = recolor(smallSvg, swap);
-
-  /** At 24 px and under the shadow turns to mud: those sizes use the thick-outline cut */
   const render = (size, svg = size <= 24 ? small : big) =>
-    new Resvg(svg, { font, fitTo: { mode: "width", value: size } }).render().asPng();
+    new Resvg(svg, { fitTo: { mode: "width", value: size } }).render().asPng();
 
   for (const [name, size] of [["32x32.png", 32], ["128x128.png", 128], ["128x128@2x.png", 256], ["icon.png", 512]]) {
     fs.writeFileSync(path.join(iconsDir, name), render(size));

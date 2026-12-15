@@ -6,6 +6,10 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Changed
+
+- Quack now uses a gold Q in the window and tray. A green code badge marks Quack Dev, with connection status above it.
+
 ## [1.0.57] - 2026-12-14
 
 ### Changed

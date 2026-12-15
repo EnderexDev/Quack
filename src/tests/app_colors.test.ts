@@ -9,8 +9,8 @@ const app = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", 
 const read = (p: string) => fs.readFileSync(path.join(app, p));
 const json = (p: string) => JSON.parse(read(p).toString("utf8"));
 
-// Quack Dev tells apart from Quack by colour alone: green icons, tray and UI where Official is yellow
-test("each app bundles its own colour of icons", () => {
+// The code badge distinguishes Dev, including in the installed app.
+test("each app bundles its own icons", () => {
   const dev = json("src-tauri/tauri.conf.json").bundle.icon as string[];
   const official = json("src-tauri/tauri.official.conf.json").bundle.icon as string[];
   assert.ok(dev.length > 0 && dev.every((p) => p.startsWith("icons-dev/")));
@@ -18,7 +18,7 @@ test("each app bundles its own colour of icons", () => {
   for (const p of dev) assert.notDeepEqual(read(`src-tauri/${p}`), read(`src-tauri/${p.replace("icons-dev/", "icons/")}`), p);
 });
 
-test("each app swaps its own colour of tray icons", () => {
+test("each app swaps its own tray icons", () => {
   const main = read("src-tauri/src/main.rs").toString("utf8");
   // A Windows checkout has CRLF line ends
   const [official, dev] = main.split(/#\[cfg\(not\(feature = "official"\)\)\]\r?\nmod flavor/);
@@ -39,12 +39,17 @@ test("the Dev UI overrides every brand token", () => {
   assert.match(read("ui/common.js").toString("utf8"), /classList\.toggle\("dev", appInfo\.flavor === "dev"\)/);
 });
 
-// The big icon's face once was 58x53 to leave room for its shadow, and every toast showed it flattened
-test("the icon's face and shadow are square", () => {
-  for (const svg of ["assets/icon.svg", "assets/icon-small.svg"]) {
-    const rects = [...read(svg).toString("utf8").matchAll(/<rect [^>]*width="([\d.]+)" height="([\d.]+)"/g)];
-    assert.ok(rects.length > 0, svg);
-    for (const [, w, h] of rects) assert.equal(w, h, svg);
+// The ribbon has no tile. Keep a square viewport, a transparent corner and a hollow Q.
+test("the icon keeps its shape and transparent background", async () => {
+  const { Resvg } = await import("@resvg/resvg-js");
+  for (const file of ["assets/icon.svg", "assets/icon-small.svg", "assets/icon-dev.svg"]) {
+    const rendered = new Resvg(read(file)).render();
+    assert.equal(rendered.width, rendered.height, file);
+    const alpha = (x: number, y: number) => rendered.pixels[(y * rendered.width + x) * 4 + 3];
+    assert.equal(alpha(0, 0), 0, file);
+    assert.equal(alpha(62, 48), 0, file);
+    assert.equal(alpha(62, 20), 255, file);
+    assert.equal(alpha(116, 113) > 0, file.endsWith("-dev.svg"), file);
   }
 });
 
