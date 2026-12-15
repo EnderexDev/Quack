@@ -5,8 +5,8 @@
 //   node scripts/changelog.mjs check <version>   exit 1 unless the newest section is <version>,
 //                                                 with entries, and [Unreleased] is empty
 //   node scripts/changelog.mjs notes <version>   print that version's section (release notes)
-// The private Release workflow runs `check` before it exports, so a promotion with no changelog
-// publishes nothing; the public one runs `notes` for the GitHub release. 1.0.7 to 1.0.20 went
+// scripts/promote.mjs runs `check` before it merges, so a promotion with no changelog tags
+// nothing; the Release workflow runs `notes` for the GitHub release. 1.0.7 to 1.0.20 went
 // out without a line (10/11/26) because nothing asked for one.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -145,7 +145,7 @@ function relink(lines, version, previous) {
   return kept.join("\n") + "\n";
 }
 
-/** One above the highest v1.0.N tag of the public repo, as the private Release workflow counts */
+/** One above the highest v1.0.N tag of the repo, the version scripts/promote.mjs tags */
 export function nextPublicVersion(tagsOutput) {
   const ns = [...tagsOutput.matchAll(/refs\/tags\/v1\.0\.(\d+)\s*$/gm)].map((m) => Number(m[1]));
   return ns.length ? `1.0.${Math.max(...ns) + 1}` : "1.0.0";
