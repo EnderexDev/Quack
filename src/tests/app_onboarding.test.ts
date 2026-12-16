@@ -138,7 +138,7 @@ const loadConnect = async (): Promise<Connect> => import(pathToFileURL(path.join
 
 const NOW = 1_800_000_000_000;
 const empty = { places: [], sessions: [], pending: [], refused: [] };
-const refusedOn = (plugin: string | undefined, at = NOW - 3000) => ({ ...empty, refused: [{ placeId: "555", placeName: "Tower Tycoon", why: "not registered", at, ...(plugin ? { plugin } : {}) }] });
+const refusedOn = (plugin: string | null | undefined, at = NOW - 3000) => ({ ...empty, refused: [{ placeId: "555", placeName: "Tower Tycoon", why: "not registered", at, ...(plugin !== undefined ? { plugin } : {}) }] });
 const session = (extra: Record<string, unknown>) => ({ placeId: "111", name: "Anime Astral Copy", folder: "E:\\A", studioConnected: true, syncedAt: NOW - 1000, ...extra });
 const stateOf = (c: Checklist) => c.steps.map((s) => `${s.id}:${s.done ? "done" : "todo"}${s.hot ? "!" : ""}`).join(" ");
 
@@ -161,8 +161,10 @@ test("connect checklist: each step ticks from the hub's state and the installed 
   const reopen = old.steps.find((s) => s.id === "reopen")!;
   assert.equal(reopen.hot, true);
   assert.equal(reopen.hotHow, "ckReopenHot");
-  // A plugin too old to say its stamp is another plugin too
-  assert.equal(stateOf(connectChecklist(refusedOn(undefined), "1.0.59", NOW)), "plugin:done studio:done reopen:todo! game:todo");
+  // A plugin too old to say its stamp (null) is another plugin too
+  assert.equal(stateOf(connectChecklist(refusedOn(null), "1.0.59", NOW)), "plugin:done studio:done reopen:todo! game:todo");
+  // A hub too old to say (no key): a Studio seen, its plugin unknown, so neither ticked nor hot
+  assert.equal(stateOf(connectChecklist(refusedOn(undefined), "1.0.59", NOW)), "plugin:done studio:done reopen:todo game:todo");
   // Reopened: the Studio now says the installed stamp
   assert.equal(stateOf(connectChecklist(refusedOn("1.0.59"), "1.0.59", NOW)), "plugin:done studio:done reopen:done game:todo");
   // A refusal the Studio stopped retrying (closed) no longer counts as open
@@ -202,7 +204,10 @@ test("reopen notice: shown while a connected Studio runs another plugin than the
   assert.deepEqual(pluginBehind(current, "1.0.59"), [], "the installed plugin: no notice");
   const old = { ...empty, sessions: [session({ studioPlugin: "1.0.58" }), session({ placeId: "222", name: "PA", studioPlugin: "1.0.59" })] };
   assert.deepEqual(pluginBehind(old, "1.0.59").map((b) => [b.name, b.plugin]), [["Anime Astral Copy", "1.0.58"]], "only the Studio on the old plugin, by its game's name");
-  assert.deepEqual(pluginBehind({ ...empty, sessions: [session({})] }, "1.0.59").map((b) => b.plugin), [null], "a plugin that says no stamp predates it: older");
+  assert.deepEqual(pluginBehind({ ...empty, sessions: [session({ studioPlugin: null })] }, "1.0.59").map((b) => b.plugin), [null], "a plugin that says no stamp predates it: older");
+  // A hub or daemon too old to say (no key, as one left running by the previous install): no
+  // notice, which a reopen could never clear
+  assert.deepEqual(pluginBehind({ ...empty, sessions: [session({})] }, "1.0.59"), []);
   // Nothing known: no notice (a debug app installs no plugin; the hub offline has no state)
   assert.deepEqual(pluginBehind(old, null), []);
   assert.deepEqual(pluginBehind(old, undefined), []);

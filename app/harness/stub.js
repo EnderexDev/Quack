@@ -15,7 +15,8 @@
 // Studio's Plugins folder) or &plugin=<stamp> (the one there; 1.0.38 otherwise, which the
 // connected example Studio runs), &studio=old|current (with &noGames=1: a Studio of a place not
 // registered retrying, on an older plugin or the installed one), &oldPlugin=1 (the connected
-// Studio runs 1.0.31), &noStamp=1 (it runs a plugin too old to say its stamp).
+// Studio runs 1.0.31), &noStamp=1 (it runs a plugin too old to say its stamp: null).
+// Sessions with no studioPlugin key stand for a hub too old to say: no notice.
 (() => {
   const params = new URLSearchParams(location.search);
   const F = window.__QUACK_FIXTURES;
@@ -44,7 +45,7 @@
     state.refused = [refusal];
   }
   if (params.get("oldPlugin") && state.sessions[0]) state.sessions[0].studioPlugin = "1.0.31";
-  if (params.get("noStamp") && state.sessions[0]) delete state.sessions[0].studioPlugin;
+  if (params.get("noStamp") && state.sessions[0]) state.sessions[0].studioPlugin = null;
   if (params.get("choice") === "folder") {
     state.pending = [{ id: "c1", kind: "folderInUse", placeId: "138530444532741", placeName: "PA", folder: "E:\\Dev\\AnimeAstralCopy", other: { kind: "studio" }, since: now - 5000, lastSeen: now }];
   } else if (params.get("choice") === "setup") {

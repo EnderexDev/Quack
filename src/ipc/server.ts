@@ -65,8 +65,11 @@ export interface StudioLink {
   connected: boolean;
   /** The plugin's session id, from its handshake */
   session?: string;
-  /** The app version stamped on its plugin (handshake `plugin`), undefined on an older plugin */
-  plugin?: string;
+  /**
+   * The app version stamped on its plugin (handshake `plugin`), null when the plugin said none
+   * (never stamped, or older than the field); absent with no Studio, and from an older daemon
+   */
+  plugin?: string | null;
   since?: number;
   /** The last message either way, pings left out */
   lastActivity?: number;
@@ -650,7 +653,7 @@ export class IPCServer {
     return {
       connected,
       session: connected ? this.studioSession : undefined,
-      plugin: connected ? this.studioPlugin : undefined,
+      plugin: connected ? (this.studioPlugin ?? null) : undefined,
       since: connected ? this.studioSince : undefined,
       lastActivity: this.lastActivity,
     };

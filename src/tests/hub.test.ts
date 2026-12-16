@@ -808,7 +808,20 @@ test("the hub shows each Studio's plugin stamp: on its session, relayed or direc
     // Gone: no stamp left on the session
     relayed.ws.close();
     await waitFor(async () => (await sessionOf("111"))?.studioConnected === false);
-    assert.equal((await sessionOf("111")).studioPlugin, undefined);
+    assert.equal("studioPlugin" in (await sessionOf("111")), false);
+
+    // A Studio that says no stamp (an older plugin): null on its session, not unknown
+    const bare = studioWith(port, 111, "AlphaScript", { session: "a2" });
+    await waitFor(() => bare.received.some((m) => m.type === "handshakeAck"));
+    await waitFor(async () => (await sessionOf("111"))?.studioConnected === true);
+    assert.equal((await sessionOf("111")).studioPlugin, null);
+    bare.ws.close();
+    await waitFor(async () => (await sessionOf("111"))?.studioConnected === false);
+    const again = studioWith(port, 111, "AlphaScript", { session: "a3", plugin: "1.0.58" });
+    await waitFor(() => again.received.some((m) => m.type === "handshakeAck"));
+    await waitFor(async () => (await sessionOf("111"))?.studioPlugin === "1.0.58");
+    again.ws.close();
+    await waitFor(async () => (await sessionOf("111"))?.studioConnected === false);
 
     // A Studio of a place not registered: refused, and the app still learns which plugin it runs
     const stranger = studioWith(port, 999, "Stranger", { session: "c", plugin: "1.0.59" });
@@ -820,9 +833,9 @@ test("the hub shows each Studio's plugin stamp: on its session, relayed or direc
     await waitFor(() => setup.received.some((m) => m.type === "daemonDisconnect"));
     const state = (await call(port, "GET", "/api/state")).json;
     assert.equal(state.refused.find((r: any) => r.placeId === "999").plugin, "1.0.59");
-    assert.equal("plugin" in state.refused.find((r: any) => r.placeId === "998"), false);
+    assert.equal(state.refused.find((r: any) => r.placeId === "998").plugin, null, "said none: null, not unknown");
     assert.equal(state.pending.find((p: any) => p.placeId === "997").plugin, "1.0.59");
-    for (const ws of [relayed.ws, hubWs, daemonWs, stranger.ws, junk.ws, setup.ws]) ws?.terminate();
+    for (const ws of [relayed.ws, bare.ws, again.ws, hubWs, daemonWs, stranger.ws, junk.ws, setup.ws]) ws?.terminate();
   });
 });
 
