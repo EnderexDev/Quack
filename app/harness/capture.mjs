@@ -70,6 +70,24 @@ export const SHOTS = [
     then: "window.__copied = []; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (s) => { window.__copied.push(s); return w(s).catch(() => {}); }; document.querySelector('.fsub .sid').click()",
     settle: "document.querySelector('.toast')",
     check: "window.__copied.length === 1 && window.__copied[0] === '3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17' && document.querySelector('.toast').textContent.includes('Session id copied')" },
+  // Linked games (Spec section 3): Anime Astral Copy shows the official game's errors too. Two
+  // tabs over the list (the copy's own first, lit), the linked game under the field; a click on
+  // its tab shows its two errors, and a game linked from the field gets its tab
+  { name: "errors-linked", query: "view=analysis&linked=1", size: WINDOW,
+    ready: "document.querySelectorAll('.etabs .etab').length === 2 && document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 1",
+    then: "document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' })",
+    check: "(() => { const tabs = [...document.querySelectorAll('.etabs .etab')]; return tabs[0].classList.contains('on') && tabs[0].textContent.startsWith('Anime Astral Copy') && tabs[1].textContent === 'Anime Astral2' && document.querySelectorAll('.elink-game').length === 1; })()" },
+  { name: "errors-linked-tab", query: "view=analysis&linked=1", size: WINDOW,
+    ready: "document.querySelectorAll('.etabs .etab').length === 2",
+    then: "document.querySelectorAll('.etabs .etab')[1].click()",
+    // The settle scrolls the card in once it is there (the shot is taken after the settle, the check after the shot)
+    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab')[1].classList.contains('on') && document.querySelectorAll('.apanel')[1].querySelectorAll('.frow').length === 2; if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    check: "(() => { const p = document.querySelectorAll('.apanel')[1]; return p.textContent.includes('GachaController:97') && !p.textContent.includes(\"index nil with 'Inventory'\"); })()" },
+  { name: "errors-linked-add-pt-820", query: "view=analysis&lang=pt", size: SMALL,
+    ready: "document.querySelector('.elink input') && document.querySelectorAll('.etabs .etab').length === 0",
+    then: "const i = document.querySelector('.elink input'); i.value = 'https://www.roblox.com/games/138530444532741/PA'; document.querySelector('.elink .btn').click()",
+    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab').length === 2 && document.querySelectorAll('.elink-game').length === 1; if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    check: "(() => { return document.querySelector('.elink .label').textContent === 'Ver erros também de' && document.querySelector('.elink input').value === ''; })()" },
   // Quack Test's two settings, in a game's Analysis tab (its own value off) and in Settings
   { name: "quacktest-game", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1",
     then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })",

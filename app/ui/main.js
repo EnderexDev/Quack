@@ -6,7 +6,7 @@ import { applyStatic, duration, getLanguage, t, tn } from "./i18n.js";
 import { every } from "./idle.js";
 import { modelChoice, modelLabel, modelPill } from "./aiview.js";
 import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "./queueview.js";
-import { errorSubline } from "./errorview.js";
+import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 import { cardView, lookupRunner, prefillName } from "./gamecard.js";
 
@@ -785,6 +785,14 @@ async function renderAnalysis(target) {
   const dismiss = h("button", { class: "btn sm ghost press hidden" }, t("errorsDismiss"));
   const check = h("button", { class: "btn sm press" }, t("errorsCheck"));
   const own = h("div", { class: "card aown kit-card" }, h("span", { class: "label" }, t("autoPlace")));
+  // Linked games (Spec section 3): the universe of the tab shown (null: the game's own), the tabs
+  // row and the field that links another game
+  let tab = null;
+  const tabs = h("div", { class: "etabs hidden", role: "tablist", "aria-label": t("errorsTabsLabel") });
+  const linked = linkedErrorsField(placeId, () => {
+    lastErrors = "";
+    return fill(true);
+  });
   // Three kit cards on the stage, one under the other: the findings, the production errors and
   // what runs on its own for this game; the view is their one scroll
   target.replaceChildren(h("div", { class: "view analysis" },
@@ -793,7 +801,9 @@ async function renderAnalysis(target) {
       findings),
     h("div", { class: "panel apanel kit-card" },
       h("div", { class: "panel-top" }, h("span", { class: "label" }, t("errorsTitle")), errorsInfo, h("span", { class: "grow" }), dismiss, check),
-      errors),
+      tabs,
+      errors,
+      linked.node),
     own));
   // A finding's file in the editor the app found or the user picked (its name and its line are buttons)
   const open = (where) => {
@@ -860,7 +870,13 @@ async function renderAnalysis(target) {
     let panel;
     let prod;
     try {
-      [panel, prod] = await Promise.all([api.get(`/api/analysis?placeId=${placeId}`), api.get(`/api/production-errors?placeId=${placeId}`)]);
+      // A linked game removed meanwhile (here or by another window) is a 400: back to the own tab
+      const errorsOf = () => api.get(`/api/production-errors?placeId=${placeId}${tab ? `&universe=${tab}` : ""}`).catch((error) => {
+        if (!tab) throw error;
+        tab = null;
+        return errorsOf();
+      });
+      [panel, prod] = await Promise.all([api.get(`/api/analysis?placeId=${placeId}`), errorsOf()]);
       hadError = false;
     } catch (error) {
       if (mine === generation && !hadError) {
@@ -890,9 +906,15 @@ async function renderAnalysis(target) {
         // An analysis that failed says so in its info line: "nothing found" would contradict it
         : panel.state === "error" ? [] : [emptyState(t(panel.state === "off" ? "analysisOffText" : panel.at === undefined ? "analysisRunning" : "analysisNone"))]));
     }
-    const errorsKey = JSON.stringify(prod);
+    const errorsKey = JSON.stringify([tab, prod]);
     if (errorsKey !== lastErrors) {
       lastErrors = errorsKey;
+      renderErrorTabs(tabs, errorTabs(prod), tab, (universe) => {
+        tab = universe;
+        lastErrors = "";
+        fill(true);
+      });
+      linked.update(prod);
       lastProdOff = prod.state === "off";
       check.disabled = lastProdOff;
       dismiss.classList.toggle("hidden", !prod.fresh.length);
@@ -914,11 +936,11 @@ async function renderAnalysis(target) {
     }
   };
   rerun.addEventListener("click", () => api.post("/api/analysis/run", { placeId }).then(() => fill(true)).catch(fail));
-  dismiss.addEventListener("click", () => api.post("/api/production-errors/dismiss", { placeId }).then(() => fill(true)).catch(fail));
+  dismiss.addEventListener("click", () => api.post("/api/production-errors/dismiss", { placeId, ...(tab ? { universe: tab } : {}) }).then(() => fill(true)).catch(fail));
   check.addEventListener("click", async () => {
     check.disabled = true;
     try {
-      await api.post("/api/production-errors/check", { placeId });
+      await api.post("/api/production-errors/check", { placeId, ...(tab ? { universe: tab } : {}) });
       lastErrors = "";
       await fill(true);
     } catch (error) {
@@ -931,6 +953,67 @@ async function renderAnalysis(target) {
   if (mine !== generation) return;
   if (view) own.append(...autoRows(view, placeId), h("p", { class: "note" }, t("autoPlaceNote")));
   if (mine === generation) analysisTimer = every(ANALYSIS_POLL_MS, fill);
+}
+
+/**
+ * The tabs over a game's production errors, one per universe (errorview.js errorTabs): the game's
+ * own first, then each linked game by name, with its count of new errors. Hidden with none
+ */
+function renderErrorTabs(row, list, current, pick) {
+  row.classList.toggle("hidden", !list.length);
+  row.replaceChildren(...list.map((tab) => {
+    const on = tab.universe === current;
+    return h("button", { class: `chip etab${on ? " on" : ""}`, role: "tab", "aria-selected": on ? "true" : "false", title: tab.label, onclick: () => on || pick(tab.universe) },
+      h("span", { class: "etab-name" }, tab.label),
+      tab.count ? h("span", { class: "etab-count mono" }, tab.count) : null);
+  }));
+}
+
+/**
+ * "Also show errors from": the games linked to this one for its production errors, each with a
+ * remove button, and a field taking a place id or a roblox.com link. The hub resolves the game
+ * (src/hub/hub.ts linkGame) and refuses what it cannot link, with the reason. `changed` redraws
+ * the errors card; `update(view)` takes the list from the hub's answer
+ */
+function linkedErrorsField(placeId, changed) {
+  const list = h("div", { class: "elink-list hidden" });
+  const input = h("input", { class: "field-input", type: "text", placeholder: t("errorsLinkedPlaceholder"), spellcheck: "false", "aria-label": t("errorsLinked") });
+  const add = h("button", { class: "btn sm press" }, t("errorsLinkedAdd"));
+  const submit = async () => {
+    const game = input.value.trim();
+    if (!game || add.disabled) return;
+    add.disabled = true;
+    try {
+      const { games } = await api.post("/api/production-errors/link", { placeId, game });
+      input.value = "";
+      toast(t("errorsLinkedAdded", { name: games?.at(-1)?.name ?? game }));
+      await changed();
+    } catch (error) {
+      fail(error);
+    } finally {
+      add.disabled = false;
+    }
+  };
+  add.addEventListener("click", submit);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") submit();
+  });
+  let key = "";
+  const update = (view) => {
+    const games = linkedGamesOf(view);
+    const next = JSON.stringify(games);
+    if (next === key) return;
+    key = next;
+    list.classList.toggle("hidden", !games.length);
+    list.replaceChildren(...games.map((g) => h("span", { class: "chip elink-game" }, h("span", { class: "etab-name", title: g.name }, g.name),
+      h("button", { class: "elink-x", title: t("errorsLinkedRemove", { name: g.name }), "aria-label": t("errorsLinkedRemove", { name: g.name }),
+        onclick: () => api.post("/api/production-errors/unlink", { placeId, universe: g.universe }).then(changed).catch(fail) }, h("span", { class: "ico i-cross" })))));
+  };
+  const node = h("div", { class: "elink" },
+    h("div", { class: "elink-head" }, h("span", { class: "label" }, t("errorsLinked")), h("span", { class: "hint" }, t("errorsLinkedHint"))),
+    list,
+    h("div", { class: "elink-row" }, input, add));
+  return { node, update };
 }
 
 // ---------- Queue ----------

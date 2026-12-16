@@ -6,6 +6,7 @@ import { errorCounts, errorDetails, type ProductionError } from "../cloud/analyt
 import { OBSERVABILITY_OPS, searchSessionLogs, searchTextOf, SESSION_SAMPLE_MAX, windowStartHours, type ObservabilityCall, type PlaySession } from "../cloud/observability.js";
 import type { CloudContext } from "../cloud/ops.js";
 import type { RegisteredPlace } from "../hub/registry.js";
+import type { LinkedGame } from "./linkedGames.js";
 
 /**
  * The alert of a new production error (his call, 12/11/26), read-only: once an hour, for each
@@ -15,6 +16,15 @@ import type { RegisteredPlace } from "../hub/registry.js";
  * already there (30 days back); the app is told of each hash that shows up after that, with the
  * file and line it points at in the place's folder. What was seen is kept on disk (one file per
  * flavor, next to the registry), so a hub restarted by an update alerts nothing twice.
+ *
+ * Linked games (Spec "App: primeira abertura...", section 3, 16/12/26): a registered game may
+ * list other games whose errors it shows too (src/auto/linkedGames.ts), usually a test place
+ * linked to the official game. Each linked universe is watched like the game's own one, with its
+ * own seen hashes, new errors, cadence and problem, kept under the place's entry by universe id
+ * (`places.<placeId>.linked.<universeId>`), so the test place's errors and the official game's
+ * never mix. Its versions and example sessions are asked with the linked place's id; the file and
+ * line still come from the registered place's folder (the code it syncs). An older hub keeps the
+ * `linked` key as it is: it only rewrites the fields it knows.
  *
  * Cost: one or two requests a place an hour, against the key's 60 a minute. A key without
  * universe.analytics:read for that experience is said once and asked again only a day later; no
@@ -80,6 +90,33 @@ interface PlaceWatch {
   problem?: { text: string; at: number };
   /** Per error hash still searched: the sessions whose log was read, so the next search reads others */
   exampleReads?: Record<string, string[]>;
+  /** A registered place's entry only: the watch of each linked game, by universe id */
+  linked?: Record<string, PlaceWatch>;
+}
+
+/** One universe watched for a registered place: its own one, or a linked game's */
+interface Target {
+  /** busy, searches and failures are kept by it: the place id, or place id:universe id */
+  key: string;
+  /** The registered place */
+  placeId: string;
+  own: boolean;
+  /** Known before the first check for a linked game; the own one is resolved on its first check */
+  universeId?: string;
+  /** The place asked for versions and example sessions: the registered one, or the linked one */
+  robloxPlaceId: string;
+  /** The game's name, for logs, tabs and the alert */
+  name: string;
+}
+
+/** A tab of a game's errors: its own universe first, then each linked game */
+export interface ErrorsGame {
+  placeId: string;
+  universeId?: string;
+  name: string;
+  own: boolean;
+  state: ErrorsView["state"];
+  newErrors: number;
 }
 
 /** Errors searched for an example per place per check, the newest first */
@@ -97,6 +134,10 @@ export interface ErrorsView {
   checkedAt?: number;
   universeId?: string;
   problem?: string;
+  /** The game this view is of */
+  game?: { placeId: string; name: string; own: boolean };
+  /** Every universe watched for the registered place, its own first */
+  games?: ErrorsGame[];
 }
 
 export interface ErrorsWatchOptions {
@@ -104,6 +145,8 @@ export interface ErrorsWatchOptions {
   env: CloudContext["env"];
   places: () => Record<string, RegisteredPlace>;
   enabled: (placeId: string) => boolean;
+  /** The games whose errors a registered place shows too (none when left out) */
+  linked?: (placeId: string) => LinkedGame[];
   log: (line: string) => void;
   /** Between two checks of a place (default an hour) */
   everyMs?: number;
@@ -186,72 +229,167 @@ export class ErrorsWatch {
     if (this.timer) clearInterval(this.timer);
   }
 
-  /** Checks every place that is due */
+  /** The universes watched for a registered place: its own one, then each linked game not the same experience */
+  private targets(placeId: string): Target[] {
+    const place = this.options.places()[placeId];
+    const own: Target = { key: placeId, placeId, own: true, robloxPlaceId: placeId, name: place?.name ?? placeId, universeId: this.data.places[placeId]?.universeId };
+    const out = [own];
+    for (const g of this.options.linked?.(placeId) ?? []) {
+      if (g.universeId === own.universeId || out.some((t) => t.universeId === g.universeId)) continue;
+      out.push({ key: `${placeId}:${g.universeId}`, placeId, own: false, universeId: g.universeId, robloxPlaceId: g.placeId, name: g.name });
+    }
+    return out;
+  }
+
+  /** The target of a universe: none or the own universe's id is the own one; undefined when the place does not watch it */
+  private targetOf(placeId: string, universeId?: string | null): Target | undefined {
+    const all = this.targets(placeId);
+    if (!universeId) return all[0];
+    return all.find((t) => t.universeId === universeId);
+  }
+
+  /** The state kept for a target, if any */
+  private existing(t: Target): PlaceWatch | undefined {
+    const root = this.data.places[t.placeId];
+    return t.own ? root : root?.linked?.[t.universeId!];
+  }
+
+  /** The state kept for a target, made when missing */
+  private watchOf(t: Target): PlaceWatch {
+    const root = (this.data.places[t.placeId] ??= { seen: [], fresh: [] });
+    if (t.own) return root;
+    return ((root.linked ??= {})[t.universeId!] ??= { universeId: t.universeId, seen: [], fresh: [] });
+  }
+
+  /** Checks every place and linked game that is due */
   tick(): void {
     const now = this.options.env.now();
     const every = this.options.everyMs ?? 3600_000;
     for (const placeId of Object.keys(this.options.places())) {
-      if (!this.options.enabled(placeId) || this.busy.has(placeId)) continue;
-      const w = this.data.places[placeId];
-      const wait = w?.problem ? DAY : every;
-      if (w?.checkedAt !== undefined && now - w.checkedAt < wait) continue;
-      void this.check(placeId);
+      if (!this.options.enabled(placeId)) continue;
+      for (const t of this.targets(placeId)) {
+        if (this.busy.has(t.key)) continue;
+        const w = this.existing(t);
+        const wait = w?.problem ? DAY : every;
+        if (w?.checkedAt !== undefined && now - w.checkedAt < wait) continue;
+        void this.checkTarget(t);
+      }
     }
   }
 
-  view(placeId: string): ErrorsView {
-    if (!this.options.enabled(placeId)) return { state: "off", fresh: [] };
-    const w = this.data.places[placeId];
-    if (!w) return { state: "waiting", fresh: [] };
+  private viewOf(t: Target): ErrorsView {
+    const game = { game: { placeId: t.robloxPlaceId, name: t.name, own: t.own } };
+    if (!this.options.enabled(t.placeId)) return { state: "off", fresh: [], ...game };
+    const w = this.existing(t);
+    if (!w) return { state: "waiting", fresh: [], ...game, ...(t.universeId ? { universeId: t.universeId } : {}) };
     return {
       state: w.problem ? "problem" : w.checkedAt === undefined ? "waiting" : "ready",
       fresh: w.fresh,
       ...(w.checkedAt !== undefined ? { checkedAt: w.checkedAt } : {}),
       ...(w.universeId ? { universeId: w.universeId } : {}),
       ...(w.problem ? { problem: w.problem.text } : {}),
+      ...game,
     };
   }
 
-  /** For /api/state: each place's new errors not yet dismissed, the latest one, and a problem to say */
-  summary(placeId: string): { newErrors?: number; latestError?: { message?: string; at?: string; source?: string; version?: number }; errorsProblem?: string } {
+  /**
+   * A place's errors of one universe (left out: its own), with the list of every universe it
+   * watches for the tabs. Throws for a universe the place does not watch
+   */
+  view(placeId: string, universeId?: string | null): ErrorsView {
+    const t = this.targetOf(placeId, universeId);
+    if (!t) throw new Error(`place ${placeId} does not watch the errors of universe ${universeId}`);
+    return { ...this.viewOf(t), games: this.games(placeId) };
+  }
+
+  /** The tabs: each universe watched for the place, its own first, with how many new errors */
+  games(placeId: string): ErrorsGame[] {
+    return this.targets(placeId).map((t) => {
+      const v = this.viewOf(t);
+      return { placeId: t.robloxPlaceId, ...(v.universeId ? { universeId: v.universeId } : {}), name: t.name, own: t.own, state: v.state, newErrors: v.fresh.length };
+    });
+  }
+
+  /**
+   * For /api/state: the new errors not yet dismissed over every universe the place watches, the
+   * newest one (with the linked game's name when it came from one), the own universe's problem
+   * and the linked games whose errors the key cannot read
+   */
+  summary(placeId: string): { newErrors?: number; latestError?: { message?: string; at?: string; source?: string; version?: number; game?: string }; errorsProblem?: string; linkedProblems?: { universeId: string; name: string }[] } {
     if (!this.options.enabled(placeId)) return {};
-    const w = this.data.places[placeId];
-    if (!w) return {};
-    const latest = w.fresh.at(-1);
-    const version = typeof latest?.firstSeenPlaceVersion === "number" ? { version: latest.firstSeenPlaceVersion } : {};
+    let count = 0;
+    let latest: { e: NewProductionError; t: Target } | undefined;
+    let ownProblem: string | undefined;
+    const linkedProblems: { universeId: string; name: string }[] = [];
+    for (const t of this.targets(placeId)) {
+      const w = this.existing(t);
+      if (!w) continue;
+      count += w.fresh.length;
+      const last = w.fresh.at(-1);
+      if (last && (!latest || (last.foundAt ?? 0) >= (latest.e.foundAt ?? 0))) latest = { e: last, t };
+      if (w.problem) {
+        if (t.own) ownProblem = w.problem.text;
+        else linkedProblems.push({ universeId: t.universeId!, name: t.name });
+      }
+    }
+    const e = latest?.e;
+    const version = typeof e?.firstSeenPlaceVersion === "number" ? { version: e.firstSeenPlaceVersion } : {};
     return {
-      ...(w.fresh.length ? { newErrors: w.fresh.length } : {}),
-      ...(latest ? { latestError: { message: latest.message?.slice(0, 200), at: latest.at, source: latest.source, ...version } } : {}),
-      ...(w.problem ? { errorsProblem: w.problem.text } : {}),
+      ...(count ? { newErrors: count } : {}),
+      ...(e ? { latestError: { message: e.message?.slice(0, 200), at: e.at, source: e.source, ...version, ...(latest!.t.own ? {} : { game: latest!.t.name }) } } : {}),
+      ...(ownProblem ? { errorsProblem: ownProblem } : {}),
+      ...(linkedProblems.length ? { linkedProblems } : {}),
     };
   }
 
-  /** The user saw them in the app */
-  dismiss(placeId: string): void {
-    const w = this.data.places[placeId];
+  /** The user saw them in the app: one universe's (left out: the own one) */
+  dismiss(placeId: string, universeId?: string | null): void {
+    const t = this.targetOf(placeId, universeId);
+    const w = t && this.existing(t);
     if (!w || !w.fresh.length) return;
     w.fresh = [];
     delete w.exampleReads;
     this.save();
   }
 
-  /** The example search of a place started by its last check, for tests and callers that wait on it */
-  examplesSettled(placeId: string): Promise<void> {
-    return this.searches.get(placeId) ?? Promise.resolve();
+  /** A linked game removed: what was kept of it goes too, so its errors no longer count */
+  forget(placeId: string, universeId: string): void {
+    const root = this.data.places[placeId];
+    if (!root?.linked?.[universeId]) return;
+    delete root.linked[universeId];
+    if (!Object.keys(root.linked).length) delete root.linked;
+    this.save();
   }
 
-  async check(placeId: string): Promise<ErrorsView> {
-    if (this.busy.has(placeId)) return this.view(placeId);
-    this.busy.add(placeId);
+  /** The example search of a place's universe started by its last check, for tests and callers that wait on it */
+  examplesSettled(placeId: string, universeId?: string): Promise<void> {
+    const t = this.targetOf(placeId, universeId);
+    return (t && this.searches.get(t.key)) ?? Promise.resolve();
+  }
+
+  /** Checks one universe of a place now (left out: its own) */
+  async check(placeId: string, universeId?: string | null): Promise<ErrorsView> {
+    const t = this.targetOf(placeId, universeId);
+    if (!t) throw new Error(`place ${placeId} does not watch the errors of universe ${universeId}`);
+    await this.checkTarget(t);
+    return this.view(placeId, t.own ? undefined : t.universeId);
+  }
+
+  private async checkTarget(t: Target): Promise<void> {
+    const { placeId } = t;
+    if (this.busy.has(t.key)) return;
+    this.busy.add(t.key);
     const place = this.options.places()[placeId];
-    const w: PlaceWatch = (this.data.places[placeId] ??= { seen: [], fresh: [] });
+    const w = this.watchOf(t);
     const env = this.options.env;
+    // The name a log line goes by: the place, and the linked game when it is one
+    const who = t.own ? (place?.name ?? placeId) : `${place?.name ?? placeId} (errors of ${t.name})`;
     let searchAfter = false;
     try {
       // no key saved: nothing to read and nothing to say, and no request at all
       if (!env.apiKey || !(await env.apiKey())) {
         w.checkedAt = env.now();
-        return this.view(placeId);
+        return;
       }
       w.universeId ??= await this.universeOf(placeId);
       const baseline = w.baselineAt === undefined;
@@ -267,7 +405,7 @@ export class ErrorsWatch {
           await errorDetails(env, w.universeId, unknown, startTime);
           // out of the 100 most frequent at the baseline, back in now: an old error, not a new one
           const isNew = (e: ProductionError) => !(e.firstSeen && Date.parse(e.firstSeen) < w.baselineAt! - DAY);
-          await this.versionsOf(placeId, w.universeId, unknown.filter(isNew), startTime);
+          await this.versionsOf(t, w.universeId, unknown.filter(isNew), startTime, who);
           // Load sourcemap once for the whole batch of new errors instead of per error
           let treeLoaded = false;
           let cachedTree: GameTree | undefined;
@@ -289,7 +427,7 @@ export class ErrorsWatch {
             if (!isNew(e)) continue;
             const at = place ? this.fileOf(place.folder, e, getTree) : undefined;
             w.fresh.push({ ...e, ...(at ? { at } : {}), foundAt: now, exampleSearch: firstSearchState(e, now) });
-            this.options.log(`${place?.name ?? placeId}: new production error ${e.hash}${typeof e.firstSeenPlaceVersion === "number" ? ` (since v${e.firstSeenPlaceVersion})` : ""}${at ? ` at ${at}` : ""}: ${(e.message ?? "").slice(0, 120)}`);
+            this.options.log(`${who}: new production error ${e.hash}${typeof e.firstSeenPlaceVersion === "number" ? ` (since v${e.firstSeenPlaceVersion})` : ""}${at ? ` at ${at}` : ""}: ${(e.message ?? "").slice(0, 120)}`);
           }
           if (w.seen.length > MAX_SEEN) w.seen = w.seen.slice(-MAX_SEEN);
           if (w.fresh.length > MAX_FRESH) w.fresh = w.fresh.slice(-MAX_FRESH);
@@ -304,36 +442,36 @@ export class ErrorsWatch {
       if (/no Open Cloud key|used only inside the Quack hub/.test(message)) {
         // no key saved: nothing to read, nothing to say
       } else if (/refused the key \(HTTP 40[13]/.test(message)) {
-        if (!w.problem) this.options.log(`${place?.name ?? placeId}: production errors not read: ${message}`);
+        if (!w.problem) this.options.log(`${who}: production errors not read: ${message}`);
         w.problem = { text: message, at: w.checkedAt };
       } else {
-        this.options.log(`${place?.name ?? placeId}: production errors check failed (${message}); next try in an hour`);
+        this.options.log(`${who}: production errors check failed (${message}); next try in an hour`);
       }
     } finally {
-      this.busy.delete(placeId);
+      this.busy.delete(t.key);
       // The alert first: saved, and visible in view() and /api/state, before any example search
       this.save();
     }
-    if (searchAfter && !this.stopped && !this.searches.has(placeId)) {
-      const run = this.searchExamples(placeId).finally(() => this.searches.delete(placeId));
-      this.searches.set(placeId, run);
+    if (searchAfter && !this.stopped && !this.searches.has(t.key)) {
+      const run = this.searchExamples(t, who).finally(() => this.searches.delete(t.key));
+      this.searches.set(t.key, run);
     }
-    return this.view(placeId);
   }
 
   /**
    * The place version each new error first appeared in: Error Reporting gives firstSeenPlaceVersion
    * only for a place (a version number is per place), so the new ones are asked once more with
-   * the registered place id. Only the version is taken from that answer; a failure leaves them
-   * without one and the alert goes out as before
+   * the registered place id (a linked game's: the place linked). Only the version is taken from
+   * that answer; a failure leaves them without one and the alert goes out as before
    */
-  private async versionsOf(placeId: string, universeId: string, errors: ProductionError[], startTime: string): Promise<void> {
+  private async versionsOf(t: Target, universeId: string, errors: ProductionError[], startTime: string, who: string): Promise<void> {
+    const placeId = t.robloxPlaceId;
     if (!errors.length || !/^\d+$/.test(placeId)) return;
     const copies: ProductionError[] = errors.map((e) => ({ hash: e.hash, count: e.count }));
     try {
       await errorDetails(this.options.env, universeId, copies, startTime, placeId);
     } catch (error) {
-      this.options.log(`${this.options.places()[placeId]?.name ?? placeId}: the version of the new production errors was not read (${(error as Error).message})`);
+      this.options.log(`${who}: the version of the new production errors was not read (${(error as Error).message})`);
       return;
     }
     for (const e of errors) {
@@ -343,17 +481,17 @@ export class ErrorsWatch {
   }
 
   /**
-   * One round of example searches for a place: the newest EXAMPLE_ERRORS_PER_CHECK errors not
-   * dismissed that have no example and are not done, each searched at most once an hour. The
-   * state is saved after each error; a failure is logged (once while it repeats) and leaves the
-   * error as it was, for the next check
+   * One round of example searches for a universe of a place: the newest EXAMPLE_ERRORS_PER_CHECK
+   * errors not dismissed that have no example and are not done, each searched at most once an
+   * hour. The state is saved after each error; a failure is logged (once while it repeats) and
+   * leaves the error as it was, for the next check
    */
-  private async searchExamples(placeId: string): Promise<void> {
-    const w = this.data.places[placeId];
+  private async searchExamples(t: Target, name: string): Promise<void> {
+    const w = this.existing(t);
     const universeId = w?.universeId;
     if (!w || !universeId) return;
     const env = this.options.env;
-    const name = this.options.places()[placeId]?.name ?? placeId;
+    const placeId = t.robloxPlaceId;
     const every = this.options.everyMs ?? 3600_000;
     // An error saved by an older hub has no search state yet: its side and text decide it now
     let mutated = false;
@@ -400,13 +538,13 @@ export class ErrorsWatch {
         result = await searchSessionLogs(call, { universeId, text, query, stopAtFirst: true, skip: w.exampleReads?.[e.hash] ?? [] });
       } catch (error) {
         const message = (error as Error).message;
-        if (this.searchFailure.get(placeId) !== message) this.options.log(`${name}: no example session searched for production error ${e.hash} (${message}); next try at the next check`);
-        this.searchFailure.set(placeId, message);
+        if (this.searchFailure.get(t.key) !== message) this.options.log(`${name}: no example session searched for production error ${e.hash} (${message}); next try at the next check`);
+        this.searchFailure.set(t.key, message);
         return;
       }
-      this.searchFailure.delete(placeId);
+      this.searchFailure.delete(t.key);
       // Dismissed while the search ran: nothing to write on
-      if (!this.data.places[placeId]?.fresh.includes(e)) continue;
+      if (!this.existing(t)?.fresh.includes(e)) continue;
       // lastAt is the round's start, not this search's end: a round of 66 requests takes minutes,
       // and the next hourly check's round must find every error of this one due again
       const state: ExampleSearch = { ...e.exampleSearch!, sessionsRead: (e.exampleSearch?.sessionsRead ?? 0) + result.read.length, lastAt: now };
