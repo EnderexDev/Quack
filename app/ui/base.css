@@ -68,13 +68,14 @@ html.dev { --brand-300: #a8f29c; --brand-400: #5ee36a; --brand-500: #2fbf4a; --b
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
-/* The whole layout is in rem and grows with the window from this one size: 16 px at the window's
-   own 1120 x 740 and below (the 820 x 560 minimum keeps it), then with the window's smaller side,
-   so a big screen shows the same layout bigger instead of small text in a wide page (23.4 px at
-   1920 x 1080, 31.1 px at 2560 x 1440). Hairlines (1 to 2 px) and the short-window query stay px.
-   --ui-scale makes the whole app denser in one place: every size is rem, kit.css's too, so text,
-   paddings, gaps, controls and rows shrink together (0.9 since 16/12/26: a first-time user found
-   everything too big; 1rem is 14.4 px at the window's own size, 28.8 px at most) */
+/* The whole layout is in rem and grows with the window from this one size: the clamp is 16 px at
+   the window's own 1120 x 740 and below (the 820 x 560 minimum keeps it), then follows the
+   window's smaller side, so a big screen shows the same layout bigger instead of small text in a
+   wide page (23.4 px at 1920 x 1080, 31.1 px at 2560 x 1440, 32 px at most). --ui-scale then makes
+   the whole app denser in one place: every size is rem, kit.css's too, so text, paddings, gaps,
+   controls and rows shrink together (0.9 since 16/12/26, a first-time user found everything too
+   big: 1rem is 14.4 px at 1120 x 740, 21.1 at 1920 x 1080, 28 at 2560 x 1440, 28.8 at most).
+   Hairlines (1 to 2 px) and the short-window query stay px */
 html {
   --ui-base-w: 70; --ui-base-h: 46.25; --ui-max: 32px; --ui-scale: 0.9;
   font-size: calc(var(--ui-scale) * clamp(16px, min(100vw / var(--ui-base-w), 100vh / var(--ui-base-h)), var(--ui-max)));

@@ -89,7 +89,8 @@ test("app styles: the window's first paint is the page's own background", () => 
 
 test("app styles: the layout grows with the window from one root size", () => {
   const css = appCss();
-  // One clamp on the root sets 1rem; it is 16 px at the window's own 1120 x 740
+  // One clamp on the root sets 1rem (times --ui-scale, the test above): 16 px before the scale at
+  // the window's own 1120 x 740
   const root = /\bhtml \{[^}]*font-size: ([^;]+);/.exec(css)?.[1];
   assert.ok(root && /clamp\(/.test(root), `root font-size: ${root}`);
   // Every size is rem: a px value does not grow (a capture at 1920 x 1080 showed the blocks small
