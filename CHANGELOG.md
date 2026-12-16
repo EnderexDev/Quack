@@ -6,6 +6,19 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Added
+
+- Settings > Add a game takes a roblox.com game link as well as a place id, and shows a card of the game (icon, name, creator, place id and universe id) before Register, so you can confirm it is the right game. The card fills Name unless you typed one. An unknown id, a bad link or Roblox being unreachable each say so, and Register still works.
+- Each registered game in Settings shows its icon and an Open in Roblox button.
+- With no game registered, the main screen is a live checklist of the four steps to connect one: plugin installed, Studio open, place reopened with the installed plugin, game connected and synced. The reopen step turns amber while a Studio runs an older plugin, and the add button offers the place a refused Studio has open.
+- A notice names the connected games whose Studio runs another plugin than the installed one and asks you to reopen the place. It goes away by itself once Studio reconnects with the installed plugin.
+- Analysis > Production errors can follow other games too, such as the published game next to the test place you sync: add one by place id or link under "Also show errors from", and each game gets its own tab with its count of new errors. The new-error alert names the game it came from, and a linked game the Open Cloud key cannot read is reported once. Quack and Quack Dev each keep their own list.
+
+### Changed
+
+- The whole app is about 10% more compact: text, spacing and controls shrink together.
+- The Studio plugin now tells the hub its version, so this update asks once to reopen your places.
+
 ## [1.0.58] - 2026-12-15
 
 ### Changed
