@@ -116,3 +116,131 @@ test("onboarding: the choice and the approval dialogs stay over the tour", () =>
   assert.ok(tour < overlay, `the tour (${tour}) under every other dialog (${overlay}), the choice among them`);
   assert.ok(tour < approval, `the tour (${tour}) under the approval (${approval})`);
 });
+
+// 16/12/26 (Spec "App: primeira abertura...", section 2): a friend did not know he had to reopen
+// the place after the plugin install (the hint lived only in the tour's second step). The empty
+// screen is now a checklist that ticks itself from the hub's state, and a notice asks for a
+// reopen while a connected Studio runs another plugin than the one in Plugins. The plugin says
+// its stamp in its handshake (hub.test.ts: "the hub shows each Studio's plugin stamp"); these run
+// the rules (app/ui/connect.js has no DOM) over each state, and the page is driven by the harness
+// shots connect-* and reopen-notice-* (app/harness/capture.mjs).
+
+type Seen = { placeId: string; name?: string; plugin: string | null; connected: boolean };
+type Checklist = { steps: { id: string; title: string; how: string; hotHow?: string; hot: boolean; done: boolean }[]; unregistered: { placeId: string; placeName?: string } | null };
+type Connect = {
+  CONNECT_STEPS: { id: string; title: string; how: string; hotHow?: string }[];
+  STUDIO_FRESH_MS: number;
+  studiosSeen: (state: unknown, now?: number) => Seen[];
+  connectChecklist: (state: unknown, installed: unknown, now?: number) => Checklist;
+  pluginBehind: (state: unknown, installed: unknown) => { placeId: string; name: string; plugin: string | null }[];
+};
+const loadConnect = async (): Promise<Connect> => import(pathToFileURL(path.join(app, "ui", "connect.js")).href);
+
+const NOW = 1_800_000_000_000;
+const empty = { places: [], sessions: [], pending: [], refused: [] };
+const refusedOn = (plugin: string | undefined, at = NOW - 3000) => ({ ...empty, refused: [{ placeId: "555", placeName: "Tower Tycoon", why: "not registered", at, ...(plugin ? { plugin } : {}) }] });
+const session = (extra: Record<string, unknown>) => ({ placeId: "111", name: "Anime Astral Copy", folder: "E:\\A", studioConnected: true, syncedAt: NOW - 1000, ...extra });
+const stateOf = (c: Checklist) => c.steps.map((s) => `${s.id}:${s.done ? "done" : "todo"}${s.hot ? "!" : ""}`).join(" ");
+
+test("connect checklist: each step ticks from the hub's state and the installed plugin", async () => {
+  const { connectChecklist, CONNECT_STEPS } = await loadConnect();
+  assert.deepEqual(CONNECT_STEPS.map((s) => s.id), ["plugin", "studio", "reopen", "game"]);
+
+  // A fresh install: no plugin in Plugins yet (or the app has not said), no Studio
+  assert.equal(stateOf(connectChecklist(empty, null, NOW)), "plugin:todo studio:todo reopen:todo game:todo");
+  assert.equal(stateOf(connectChecklist(empty, undefined, NOW)), "plugin:todo studio:todo reopen:todo game:todo");
+  assert.equal(stateOf(connectChecklist(null, "1.0.59", NOW)), "plugin:done studio:todo reopen:todo game:todo", "no state yet");
+  // The plugin installed, Studio not open
+  assert.equal(stateOf(connectChecklist(empty, "1.0.59", NOW)), "plugin:done studio:todo reopen:todo game:todo");
+
+  // Studio open with the place still on the plugin from before the install: the reopen step is hot
+  const old = connectChecklist(refusedOn("1.0.58"), "1.0.59", NOW);
+  assert.equal(stateOf(old), "plugin:done studio:done reopen:todo! game:todo");
+  assert.deepEqual(old.unregistered && [old.unregistered.placeId, old.unregistered.placeName], ["555", "Tower Tycoon"], "the add button offers that place");
+  // The hot step keeps its how-to key apart from the flag (main.js shows t(step.hotHow))
+  const reopen = old.steps.find((s) => s.id === "reopen")!;
+  assert.equal(reopen.hot, true);
+  assert.equal(reopen.hotHow, "ckReopenHot");
+  // A plugin too old to say its stamp is another plugin too
+  assert.equal(stateOf(connectChecklist(refusedOn(undefined), "1.0.59", NOW)), "plugin:done studio:done reopen:todo! game:todo");
+  // Reopened: the Studio now says the installed stamp
+  assert.equal(stateOf(connectChecklist(refusedOn("1.0.59"), "1.0.59", NOW)), "plugin:done studio:done reopen:done game:todo");
+  // A refusal the Studio stopped retrying (closed) no longer counts as open
+  const stale = connectChecklist(refusedOn("1.0.59", NOW - 60_000), "1.0.59", NOW);
+  assert.equal(stateOf(stale), "plugin:done studio:todo reopen:todo game:todo");
+  assert.equal(stale.unregistered, null);
+  // A Studio waiting for a choice in the app (Set up) is a Studio seen, with its stamp
+  const setup = { ...empty, pending: [{ id: "setup:555", kind: "setup", placeId: "555", placeName: "Tower Tycoon", since: NOW - 9000, lastSeen: NOW - 2000, plugin: "1.0.59" }] };
+  assert.equal(stateOf(connectChecklist(setup, "1.0.59", NOW)), "plugin:done studio:done reopen:done game:todo");
+
+  // Connected but its first snapshot not written yet, then synced
+  const places = [{ placeId: "111", name: "Anime Astral Copy", folder: "E:\\A" }];
+  assert.equal(stateOf(connectChecklist({ ...empty, places, sessions: [session({ studioPlugin: "1.0.59", syncedAt: null })] }, "1.0.59", NOW)), "plugin:done studio:done reopen:done game:todo");
+  assert.equal(stateOf(connectChecklist({ ...empty, places, sessions: [session({ studioPlugin: "1.0.59" })] }, "1.0.59", NOW)), "plugin:done studio:done reopen:done game:done");
+  // Synced on the old plugin: connected, and the reopen step still asks
+  assert.equal(stateOf(connectChecklist({ ...empty, places, sessions: [session({ studioPlugin: "1.0.58" })] }, "1.0.59", NOW)), "plugin:done studio:done reopen:todo! game:done");
+  // Two Studios, one reopened and one still on the old plugin: the step stays open and hot
+  const two = { ...empty, places, sessions: [session({ studioPlugin: "1.0.59" }), session({ placeId: "222", name: "PA", studioPlugin: "1.0.58" })] };
+  assert.equal(stateOf(connectChecklist(two, "1.0.59", NOW)), "plugin:done studio:done reopen:todo! game:done");
+  // A place never saved to Roblox (no place id) is a Studio seen, but nothing to register
+  const unsaved = { ...empty, refused: [{ placeId: "0", placeName: "Place1", why: "this place is not saved to Roblox yet (no place id)", at: NOW - 1000, plugin: "1.0.59" }] };
+  assert.equal(stateOf(connectChecklist(unsaved, "1.0.59", NOW)), "plugin:done studio:done reopen:done game:todo");
+  assert.equal(connectChecklist(unsaved, "1.0.59", NOW).unregistered, null);
+  assert.equal(connectChecklist({ ...unsaved, refused: [{ ...unsaved.refused[0], placeId: "" }] }, "1.0.59", NOW).unregistered, null);
+  // A daemon with no Studio is no Studio
+  assert.equal(stateOf(connectChecklist({ ...empty, places, sessions: [session({ studioConnected: false })] }, "1.0.59", NOW)), "plugin:done studio:todo reopen:todo game:todo");
+});
+
+test("reopen notice: shown while a connected Studio runs another plugin than the installed one, gone once it reconnects", async () => {
+  const { pluginBehind } = await loadConnect();
+  // The harness's example data (fixtures.js): Anime Astral Copy connected on the installed plugin
+  const fixtures = fs.readFileSync(path.join(app, "harness", "fixtures.js"), "utf8");
+  assert.match(fixtures, /studioConnected: true,[^}]*studioPlugin: "1\.0\.38" \}/, "the connected example Studio runs the stub's installed plugin");
+  assert.match(read("harness/stub.js"), /plugin_version: \(\) => \(params\.get\("plugin"\) === "none" \? null : params\.get\("plugin"\) \?\? "1\.0\.38"\)/);
+
+  const current = { ...empty, sessions: [session({ studioPlugin: "1.0.59" }), session({ placeId: "222", name: "PA", studioConnected: false })] };
+  assert.deepEqual(pluginBehind(current, "1.0.59"), [], "the installed plugin: no notice");
+  const old = { ...empty, sessions: [session({ studioPlugin: "1.0.58" }), session({ placeId: "222", name: "PA", studioPlugin: "1.0.59" })] };
+  assert.deepEqual(pluginBehind(old, "1.0.59").map((b) => [b.name, b.plugin]), [["Anime Astral Copy", "1.0.58"]], "only the Studio on the old plugin, by its game's name");
+  assert.deepEqual(pluginBehind({ ...empty, sessions: [session({})] }, "1.0.59").map((b) => b.plugin), [null], "a plugin that says no stamp predates it: older");
+  // Nothing known: no notice (a debug app installs no plugin; the hub offline has no state)
+  assert.deepEqual(pluginBehind(old, null), []);
+  assert.deepEqual(pluginBehind(old, undefined), []);
+  assert.deepEqual(pluginBehind(null, "1.0.59"), []);
+  // A Studio that is gone takes its notice with it
+  assert.deepEqual(pluginBehind({ ...empty, sessions: [session({ studioConnected: false, studioPlugin: undefined })] }, "1.0.59"), []);
+});
+
+test("connect checklist: the empty screen draws it, the notice has its place, the installed plugin is read on each state", async () => {
+  const { CONNECT_STEPS } = await loadConnect();
+  const en = keysOf("en");
+  const pt = keysOf("pt");
+  const keys = [...CONNECT_STEPS.flatMap((s) => [s.title, s.how, s.hotHow]).filter((k): k is string => !!k), "ckTitle", "ckText", "ckAddThis", "ckDone", "reopenLabel", "reopenNotice"];
+  for (const key of keys) {
+    assert.ok(en.has(key), `${key} in English`);
+    assert.ok(pt.has(key), `${key} in Portuguese`);
+  }
+  const main = read("ui/main.js");
+  assert.match(main, /import \{ connectChecklist, pluginBehind \} from "\.\/connect\.js"/);
+  // The empty frame: the checklist, redrawn when a fact, the installed plugin or the language changes
+  const none = main.slice(main.indexOf("  if (!place) {"), main.indexOf("  let top = document.getElementById(\"top\");"));
+  assert.match(none, /const checklist = connectChecklist\(state\(\), ui\.plugin\);/);
+  assert.match(none, /JSON\.stringify\(\[state\(\)\.places\.length, checklist, ui\.plugin, getLanguage\(\)\]\)/);
+  assert.match(none, /main\.replaceChildren\(connectPanel\(checklist\)\)/);
+  // One brand-coloured button on the screen, the one that adds a game
+  const panel = main.slice(main.indexOf("function connectPanel("), main.indexOf("let pluginNoticeKey"));
+  assert.equal([...panel.matchAll(/btn yellow/g)].length, 1);
+  assert.match(panel, /openRegister\(asking\)/);
+  // The notice drawn on every render, before the notices get their tooltips; the plugin read on each state
+  assert.match(main, /renderUpdate\(\);\n\s+renderPluginNotice\(\);\n\s+renderNav\(\);\n\s+renderSide\(\);\n\s+titleNotices\(\);/);
+  assert.match(main, /readPlugin\(\);\n\s+renderMain\(\);/);
+  assert.match(read("ui/index.html"), /<div class="update row kit-panel hidden" id="pluginReopen"><\/div>/);
+  // Driven in a browser by the harness
+  const capture = read("harness/capture.mjs");
+  for (const shot of ["connect-fresh", "connect-reopen", "connect-current", "connect-reopen-pt-820", "reopen-notice", "reopen-notice-nostamp", "reopen-notice-current"]) {
+    assert.ok(capture.includes(`"${shot}"`), shot);
+  }
+  // The plugin says its stamp, only when the app stamped it
+  const plugin = fs.readFileSync(path.join(app, "..", "plugin", "sync", "ReplicatedFirst", "QuackPlugin", "SyncSession.luau"), "utf8");
+  assert.match(plugin, /plugin = if QuackService\.APP_VERSION:sub\(1, 2\) == "@@" then nil else QuackService\.APP_VERSION,/);
+});

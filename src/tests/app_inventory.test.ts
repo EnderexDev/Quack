@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const ui = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "ui");
 const read = (name: string) => fs.readFileSync(path.join(ui, name), "utf8").replace(/\r\n/g, "\n");
-const js = () => ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js", "windowcontrols.js", "onboarding.js"].map(read).join("\n");
+const js = () => ["main.js", "tray.js", "common.js", "aiview.js", "queueview.js", "windowcontrols.js", "onboarding.js", "connect.js"].map(read).join("\n");
 const html = () => ["index.html", "tray.html"].map(read).join("\n");
 
 /**
@@ -20,7 +20,7 @@ const html = () => ["index.html", "tray.html"].map(read).join("\n");
 const COMMANDS: Record<string, number> = {
   "ai_clients": 3, "ai_rule": 2, "app_info": 2, "approval_answer": 1, "check_update": 1, "cloud_settings": 1,
   "editors": 1, "get_autostart": 1, "get_settings": 1, "hide_window": 1, "hub_get": 1, "hub_post": 1,
-  "install_update": 1, "make_folder": 1, "open_path": 4, "pick_folder": 2, "plugin_version": 1, "project_roots": 1,
+  "install_update": 1, "make_folder": 1, "open_path": 4, "pick_folder": 2, "plugin_version": 2, "project_roots": 1,
   "quit": 1, "read_daemon_config": 1, "restart_hub": 1, "set_autostart": 1, "set_settings": 7, "show_main": 1,
   "tray_fit": 1, "update_status": 1,
 };
@@ -43,7 +43,7 @@ const VIEWS = [...NAV_VIEWS, "settings", "conflict"];
 
 /** The elements the scripts find by id */
 const IDS: Record<string, string[]> = {
-  "index.html": ["appUpdate", "ruleUpdate", "hubUpdate", "side", "main", "openCode", "mergeBadge", "analysisBadge", "crumb", "rail"],
+  "index.html": ["appUpdate", "ruleUpdate", "hubUpdate", "pluginReopen", "side", "main", "openCode", "mergeBadge", "analysisBadge", "crumb", "rail"],
   "tray.html": ["tray", "list", "port", "open", "pause", "quit"],
 };
 
@@ -94,6 +94,8 @@ const KEYS = [
   "winClose", "winMaximize", "winMinimize", "winRestore",
   // The first-run tour (main.js renderOnboarding) and its Settings row
   "obLabel", "obSkip", "obBack", "obConnectAi", "obReplay", "obReplayHint", "obReplayButton",
+  // The empty screen's connect checklist and the reopen notice (main.js connectPanel, renderPluginNotice)
+  "ckTitle", "ckText", "ckAddThis", "ckDone", "reopenLabel", "reopenNotice",
 ];
 
 /** Strings picked by a ternary or a table: present as "key" in the scripts */
@@ -110,6 +112,8 @@ const KEYS_INDIRECT = [
   "obTabPlaytest", "obTabMerges", "obTabAnalysis", "obTabQueue", "obTabFolder", "obTabSettings", "obAiTitle", "obAiText", "obAiNote",
   // The tour's main button: t(last ? "obDone" : "obNext")
   "obNext", "obDone",
+  // The checklist's steps (connect.js CONNECT_STEPS)
+  "ckPlugin", "ckPluginHow", "ckStudio", "ckStudioHow", "ckReopen", "ckReopenHow", "ckReopenHot", "ckGame", "ckGameHow",
 ];
 
 /** Strings built from a template: auto_${f} and auto_${f}_hint, tn's "Many" twins, duration() */

@@ -27,9 +27,9 @@ function freePort(): Promise<number> {
   });
 }
 
-async function waitFor(check: () => boolean, ms = 15000): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>, ms = 15000): Promise<void> {
   const end = Date.now() + ms;
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > end) throw new Error("timed out");
     await wait(50);
   }
@@ -598,7 +598,7 @@ test("a line longer than the read cap goes out in pieces that never split a char
 });
 
 /** A fake Studio with the new handshake fields, recording every message it gets */
-function studioWith(port: number, placeId: number, scriptName: string, extra: { session?: string; explicit?: boolean; setup?: boolean } = {}) {
+function studioWith(port: number, placeId: number, scriptName: string, extra: { session?: string; explicit?: boolean; setup?: boolean; plugin?: unknown } = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
   const received: any[] = [];
   ws.on("message", (raw) => {
@@ -769,6 +769,60 @@ test("a 2.4 plugin hears a version it accepts; a 1.0 plugin hears the real one",
     // The 2.4 plugin compares major.minor and would drop a daemon that says 1.0
     assert.match(await ackFrom(111, "2.4.0"), /^2\.4\./);
     assert.equal(await ackFrom(222, version), version);
+  });
+});
+
+// 16/12/26 (Spec "App: primeira abertura...", section 2): the app asks for a reopen of the place
+// when a Studio runs another plugin than the one in Plugins. The plugin says its stamp in the
+// handshake; the hub shows it on the session (relayed or sent to its daemon), on a refused Studio
+// and on a Set up request, the facts of the app's first-run checklist
+test("the hub shows each Studio's plugin stamp: on its session, relayed or direct, and on a refusal or a setup", { timeout: 60000 }, async () => {
+  await withHub({ "111": "GameA", "222": "GameB" }, async ({ port }) => {
+    const sessionOf = async (placeId: string) => (await call(port, "GET", "/api/state")).json.sessions.find((s: any) => s.placeId === placeId);
+    // Relayed (an older plugin with no redirect): the hub reads the stamp from the handshake
+    const relayed = studioWith(port, 111, "AlphaScript", { session: "a", plugin: "1.0.58" });
+    await waitFor(() => relayed.received.some((m) => m.type === "handshakeAck"));
+    await waitFor(async () => (await sessionOf("111"))?.studioConnected === true);
+    assert.equal((await sessionOf("111")).studioPlugin, "1.0.58");
+
+    // Sent to its daemon: the daemon reads the stamp from the handshake it gets, the hub from /status
+    const received: any[] = [];
+    const hubWs = new WebSocket(`ws://127.0.0.1:${port}/`);
+    let daemonWs: WebSocket | undefined;
+    const hello = JSON.stringify({ type: "handshakeStudio", version, placeId: 222, placeName: "GameB", session: "b", redirect: true, plugin: "1.0.59" });
+    hubWs.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type !== "redirect") return;
+      daemonWs = new WebSocket(msg.url);
+      daemonWs.on("message", (data) => {
+        const m = JSON.parse(data.toString());
+        received.push(m);
+        if (m.type === "requestSnapshot") daemonWs!.send(JSON.stringify({ type: "fullSnapshot", placeId: 222, data: [] }));
+      });
+      daemonWs.on("open", () => daemonWs!.send(hello));
+    });
+    hubWs.on("open", () => hubWs.send(hello));
+    await waitFor(() => received.some((m) => m.type === "handshakeAck"));
+    await waitFor(async () => (await sessionOf("222"))?.studioPlugin === "1.0.59", 15000);
+
+    // Gone: no stamp left on the session
+    relayed.ws.close();
+    await waitFor(async () => (await sessionOf("111"))?.studioConnected === false);
+    assert.equal((await sessionOf("111")).studioPlugin, undefined);
+
+    // A Studio of a place not registered: refused, and the app still learns which plugin it runs
+    const stranger = studioWith(port, 999, "Stranger", { session: "c", plugin: "1.0.59" });
+    await waitFor(() => stranger.received.some((m) => m.type === "daemonDisconnect"));
+    // A plugin that sends no stamp, or a value that is not a version, shows none
+    const junk = studioWith(port, 998, "Junk", { session: "d", plugin: "<b>x</b>" });
+    await waitFor(() => junk.received.some((m) => m.type === "daemonDisconnect"));
+    const setup = studioWith(port, 997, "Fresh", { session: "e", explicit: true, setup: true, plugin: "1.0.59" });
+    await waitFor(() => setup.received.some((m) => m.type === "daemonDisconnect"));
+    const state = (await call(port, "GET", "/api/state")).json;
+    assert.equal(state.refused.find((r: any) => r.placeId === "999").plugin, "1.0.59");
+    assert.equal("plugin" in state.refused.find((r: any) => r.placeId === "998"), false);
+    assert.equal(state.pending.find((p: any) => p.placeId === "997").plugin, "1.0.59");
+    for (const ws of [relayed.ws, hubWs, daemonWs, stranger.ws, junk.ws, setup.ws]) ws?.terminate();
   });
 });
 

@@ -9,6 +9,7 @@ import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "
 import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 import { cardView, lookupRunner, prefillName } from "./gamecard.js";
+import { connectChecklist, pluginBehind } from "./connect.js";
 
 const LOG_LINES_KEPT = 3000;
 const LOG_POLL_MS = 1000;
@@ -32,6 +33,8 @@ const ui = {
   register: null,
   /** The code editors on this computer, the one "Open in …" uses first (Rust ranks them) */
   editors: [],
+  /** The plugin in Studio's Plugins folder (its stamp), null when none, undefined until read */
+  plugin: undefined,
 };
 const logs = new Map(); // placeId -> { next, lines, reading }
 let contentKey = "";
@@ -521,6 +524,80 @@ function renderAppUpdate() {
   bar.replaceChildren(h("span", { class: "pill brand" }, t("updateLabel")), h("span", { class: "grow" }, t("appUpdateReady", { version })), install);
 }
 
+// ---------- First run: the connect checklist and the reopen notice ----------
+
+/** The check of a step done, in the rail icons' stroke */
+function CHECK_ICON() {
+  const SVG = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", "M2.75 6.25l2.25 2.25 4.25-4.75");
+  svg.append(path);
+  return svg;
+}
+
+/**
+ * The empty screen (no game open): the steps from a fresh install to a synced game, each ticking
+ * itself from the hub's state (connect.js), and the button that adds a game: the Studio the hub
+ * refused (its place not registered) when there is one, the empty form otherwise
+ */
+function connectPanel(checklist) {
+  const pick = state().places.length > 0;
+  const steps = checklist.steps.map((step, i) => h("li", { class: `ck-step${step.done ? " done" : ""}${step.hot ? " hot" : ""}`, dataset: { step: step.id } },
+    h("span", { class: "ck-mark" }, step.done ? CHECK_ICON() : String(i + 1)),
+    h("div", { class: "ck-body" },
+      h("div", { class: "ck-title" }, t(step.title), step.done ? h("span", { class: "pill ck-pill" }, t("ckDone")) : null),
+      step.done ? null : h("div", { class: "ck-how" }, t(step.hot ? step.hotHow : step.how)))));
+  const asking = checklist.unregistered;
+  const add = h("button", { class: "btn yellow chunk-bright press", onclick: () => openRegister(asking) },
+    asking ? t("ckAddThis", { name: asking.placeName ?? asking.placeId }) : t("addFolder"));
+  return h("div", { class: "connect" },
+    h("h2", { class: "display" }, t("ckTitle")),
+    h("p", { class: "muted" }, pick ? t("pickGame") : t("ckText")),
+    h("ol", { class: "ck-list" }, steps),
+    add);
+}
+
+let pluginNoticeKey = "";
+
+/**
+ * A connected Studio runs another plugin than the one in Studio's Plugins folder (an update put
+ * a new one there): the notice asks to reopen those places, and goes once each reconnects with it
+ */
+function renderPluginNotice() {
+  const bar = document.getElementById("pluginReopen");
+  if (!bar) return;
+  const behind = ui.hub.online ? pluginBehind(state(), ui.plugin) : [];
+  const key = JSON.stringify([behind.map((b) => b.name), getLanguage()]);
+  if (key === pluginNoticeKey) return;
+  pluginNoticeKey = key;
+  bar.classList.toggle("hidden", !behind.length);
+  if (!behind.length) return;
+  bar.replaceChildren(h("span", { class: "pill" }, t("reopenLabel")),
+    h("span", { class: "grow" }, t("reopenNotice", { names: behind.map((b) => b.name).join(", ") })));
+}
+
+let pluginReadAt = 0;
+
+/**
+ * Reads the plugin in Studio's Plugins folder (the app caches it by the file's date and size, so
+ * this is cheap) at most every few seconds, from each hub state: the checklist's first step and
+ * the reopen notice follow an install or an update by themselves
+ */
+function readPlugin() {
+  const now = Date.now();
+  if (now - pluginReadAt < 3000) return;
+  pluginReadAt = now;
+  invoke("plugin_version").then((version) => {
+    const value = typeof version === "string" && version ? version : null;
+    if (value === ui.plugin) return;
+    ui.plugin = value;
+    renderMain();
+  }, () => {});
+}
+
 /** A notice is one line (shell.css): its whole text is its tooltip, for when the line is cut */
 function titleNotices() {
   for (const line of document.querySelectorAll(".notices .grow, .top > .card .grow")) setAttr(line, "title", line.textContent);
@@ -530,6 +607,7 @@ function renderMain() {
   renderAppUpdate();
   renderRuleNotice();
   renderUpdate();
+  renderPluginNotice();
   renderNav();
   renderSide();
   titleNotices();
@@ -552,12 +630,12 @@ function renderMain() {
   if (ui.view === "settings") return renderContent();
   const place = placeOf(ui.placeId);
   if (!place) {
-    const key = `none|${state().places.length}`;
+    const checklist = connectChecklist(state(), ui.plugin);
+    const key = `none|${JSON.stringify([state().places.length, checklist, ui.plugin, getLanguage()])}`;
     if (contentKey === key) return;
     stopContent();
     contentKey = key;
-    main.replaceChildren(h("div", { class: "offline" }, h("p", { class: "muted" }, state().places.length ? t("pickGame") : t("noGames")),
-      h("button", { class: "btn yellow chunk-bright press", onclick: () => openRegister(null) }, t("addFolder"))));
+    main.replaceChildren(connectPanel(checklist));
     return;
   }
   let top = document.getElementById("top");
@@ -2893,6 +2971,7 @@ await start({
       }
     }
     if (wasOnline !== payload.online) contentKey = "";
+    readPlugin();
     renderMain();
     renderChoice();
     renderApproval();
