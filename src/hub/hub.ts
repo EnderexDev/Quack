@@ -867,8 +867,11 @@ export class QuackHub {
     for (const [id, choice] of this.pending) if (now - choice.lastSeen > PENDING_STALE_MS) this.pending.delete(id);
     return {
       build: BUNDLED_BUILD ?? "dist",
-      // What this hub can do beyond syncing: clients look here before using an API
-      capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors"],
+      // What this hub can do beyond syncing: clients look here before using an API. "game-info":
+      // GET /api/game-info, and /api/registry taking a roblox.com link; "linked-errors": the
+      // production errors of linked games (/api/production-errors/link, unlink, ?universe=). The
+      // app hides what a hub left running by an older install lacks (app/ui/oldhub.js)
+      capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors"],
       queues: this.queues.summary(),
       startedAt: this.startedAt,
       paused: this.paused,

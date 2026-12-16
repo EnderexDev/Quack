@@ -81,8 +81,8 @@
 .game-card .game-icon { width: 3rem; height: 3rem; }
 .game-card b { display: block; color: var(--text); font-size: 0.84375rem; }
 .game-card .grow > span { display: block; color: var(--muted); font-size: 0.75rem; overflow-wrap: anywhere; }
-.game-card.unknown .grow > span, .game-card.bad .grow > span { color: var(--warn); }
-.game-card.unknown .game-icon, .game-card.offline .game-icon, .game-card.bad .game-icon { display: none; }
+.game-card.unknown .grow > span, .game-card.bad .grow > span, .game-card.restart .grow > span { color: var(--warn); }
+.game-card.unknown .game-icon, .game-card.offline .game-icon, .game-card.bad .game-icon, .game-card.restart .game-icon { display: none; }
 
 /* Fields: a number, the Open Cloud key and its owner's id */
 .field-input.set-num { width: 6rem; text-align: right; }

@@ -66,7 +66,7 @@
 
   const state = {
     build: "b41afbbb",
-    capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors"],
+    capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors"],
     queues: {},
     startedAt: now - 5 * 60 * min,
     paused: false,
