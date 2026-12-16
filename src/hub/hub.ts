@@ -11,6 +11,7 @@ import { CLAUDE_MODELS, codexModels, detectAiCached, resolveAi, usable, type Det
 import { ApiError, readConflict, readLogChunk, readMerges, resolveConflict } from "./api.js";
 import { findStampedFolders, folderNameFor } from "./candidates.js";
 import type { DaemonStatus } from "../hubLink.js";
+import { pluginStamp } from "../ipc/messages.js";
 import { clearHubLock, folderOwner, isAlive, readHubLock, stopOwner, writeHubLock, type FolderOwner, type HubLock } from "./owners.js";
 import { loadRegistry, saveRegistry, type Registry } from "./registry.js";
 import { HubQueues, QueueError } from "../queue/hubQueues.js";
@@ -178,6 +179,8 @@ interface Session {
   studioSince?: number;
   /** The connected Studio's plugin session id (new plugins send one) and its relay to the daemon */
   studioSession?: string;
+  /** The relayed Studio's plugin stamp (its handshake's `plugin`), null when it said none */
+  studioPlugin?: string | null;
   studioUpstream?: WebSocket;
   /** From the daemon's last "Sync complete" line */
   instances?: number;
@@ -208,6 +211,13 @@ export interface SessionInfo {
   syncedAt: number | null;
   /** False while the daemon has not answered its /status for DAEMON_SILENT_MS */
   daemonAnswering?: boolean;
+  /**
+   * The app version stamped on the connected Studio's plugin, null when the plugin says none
+   * (never stamped, or older than 1.0.59). Absent with no Studio, and when its daemon is older
+   * than the field (unknown, not old). The app compares it with the plugin in Studio's Plugins
+   * folder: another one, or null, means "reopen the place"
+   */
+  studioPlugin?: string | null;
 }
 
 export interface Refusal {
@@ -215,6 +225,8 @@ export interface Refusal {
   placeName?: string;
   why: string;
   at: number;
+  /** The refused Studio's plugin stamp, null when it said none: the app's first-run checklist reads it */
+  plugin?: string | null;
 }
 
 /**
@@ -231,6 +243,8 @@ export interface PendingChoice {
   folder: string;
   /** The connection that would be stopped: another Quack on the folder, or the other Studio */
   other: { kind: "standalone" | "hub" | "studio" | "none"; pid?: number; port?: number };
+  /** The asking Studio's plugin stamp, as Refusal's */
+  plugin?: string | null;
   since: number;
   lastSeen: number;
 }
@@ -254,6 +268,8 @@ interface Handshake {
   setup: boolean;
   /** The plugin follows a redirect to its daemon, so a hub restart does not drop it */
   redirect: boolean;
+  /** The app version stamped on the plugin, when it says it */
+  plugin?: string;
 }
 
 /** The app lists a refused place for this long after its last attempt */
@@ -776,6 +792,8 @@ export class QuackHub {
       const answering = Date.now() - (s.statusAt ?? s.startedAt) < DAEMON_SILENT_MS;
       const direct = answering ? s.status?.studio : undefined;
       const activity = Math.max(s.lastActivity ?? 0, direct?.lastActivity ?? 0);
+      // undefined: a daemon older than the field cannot say (the app then shows no notice)
+      const plugin = relayed ? (s.studioPlugin ?? null) : direct?.connected ? direct.plugin : undefined;
       return {
         placeId: s.placeId,
         name: s.name,
@@ -790,6 +808,7 @@ export class QuackHub {
         scripts: s.scripts,
         lastActivity: activity || undefined,
         syncedAt: s.syncedAt ?? null,
+        ...(plugin !== undefined ? { studioPlugin: plugin } : {}),
       };
     });
   }
@@ -1448,7 +1467,7 @@ export class QuackHub {
       }
       if (routed) return;
 
-      let message: { type?: string; placeId?: unknown; placeName?: unknown; session?: unknown; explicit?: unknown; setup?: unknown; redirect?: unknown } | undefined;
+      let message: { type?: string; placeId?: unknown; placeName?: unknown; session?: unknown; explicit?: unknown; setup?: unknown; redirect?: unknown; plugin?: unknown } | undefined;
       try {
         message = JSON.parse(data.toString());
       } catch {
@@ -1464,6 +1483,7 @@ export class QuackHub {
         explicit: message.explicit === true,
         setup: message.setup === true,
         redirect: message.redirect === true,
+        plugin: pluginStamp(message.plugin),
       };
       void this.route(ws, handshake, held, (socket) => (upstream = socket)).catch((error) => {
         this.log(`Routing failed: ${(error as Error).message}`);
@@ -1472,11 +1492,11 @@ export class QuackHub {
     });
   }
 
-  private refuse(ws: WebSocket, placeId: string, placeName: string | undefined, why: string): void {
+  private refuse(ws: WebSocket, placeId: string, placeName: string | undefined, why: string, plugin?: string): void {
     // Auto-connect retries every few seconds: log a refused place once a minute, not every time
     const now = Date.now();
     if (this.refusals.size > 200) this.refusals.clear();
-    this.refusals.set(placeId, { placeId, placeName, why, at: now });
+    this.refusals.set(placeId, { placeId, placeName, why, at: now, plugin: plugin ?? null });
     if (this.refusedLogged.size > 200) {
       for (const [id, at] of this.refusedLogged) if (now - at > 60_000) this.refusedLogged.delete(id);
       if (this.refusedLogged.size > 200) this.refusedLogged.clear();
@@ -1549,7 +1569,7 @@ export class QuackHub {
       this.refuseQuietly(ws, `${folder} stays with ${label}. Connect again to choose again.`);
       return false;
     }
-    this.ask(ws, { id, kind: "folderInUse", placeId, placeName: name, folder, other: { kind: owner.kind, pid: owner.pid, port: owner.port } },
+    this.ask(ws, { id, kind: "folderInUse", placeId, placeName: name, folder, other: { kind: owner.kind, pid: owner.pid, port: owner.port }, plugin: handshake.plugin ?? null },
       `${folder} is already synced by ${label}. Choose in the Quack app whether this Studio takes it over.`);
     return false;
   }
@@ -1584,7 +1604,7 @@ export class QuackHub {
       return false;
     }
     if (decision !== "continue") {
-      this.ask(ws, { id, kind: "secondStudio", placeId, placeName: session.name ?? handshake.placeName, folder: session.folder, other: { kind: "studio" } },
+      this.ask(ws, { id, kind: "secondStudio", placeId, placeName: session.name ?? handshake.placeName, folder: session.folder, other: { kind: "studio" }, plugin: handshake.plugin ?? null },
         "another Studio is syncing this place. Choose in the Quack app whether this one takes over.");
       return false;
     }
@@ -1635,11 +1655,11 @@ export class QuackHub {
   ): Promise<void> {
     const { placeId, placeName } = handshake;
     if (this.paused) {
-      this.refuse(ws, placeId, placeName, "Quack is paused");
+      this.refuse(ws, placeId, placeName, "Quack is paused", handshake.plugin);
       return;
     }
     if (!placeId || placeId === "0") {
-      this.refuse(ws, placeId, placeName, "this place is not saved to Roblox yet (no place id)");
+      this.refuse(ws, placeId, placeName, "this place is not saved to Roblox yet (no place id)", handshake.plugin);
       return;
     }
     const entry = this.registry().places[placeId];
@@ -1649,12 +1669,12 @@ export class QuackHub {
       if (handshake.setup || this.pending.has(id)) {
         const decision = this.takeDecision(id, handshake.explicit);
         if (decision !== "cancel") {
-          this.ask(ws, { id, kind: "setup", placeId, placeName, folder: "", other: { kind: "none" } },
+          this.ask(ws, { id, kind: "setup", placeId, placeName, folder: "", other: { kind: "none" }, plugin: handshake.plugin ?? null },
             "finish setting this place up in the Quack app; it connects on its own after.");
           return;
         }
       }
-      this.refuse(ws, placeId, placeName, `place ${placeId} is not registered with the hub`);
+      this.refuse(ws, placeId, placeName, `place ${placeId} is not registered with the hub`, handshake.plugin);
       return;
     }
 
@@ -1669,11 +1689,11 @@ export class QuackHub {
       session = await this.sessionFor(placeId, entry.folder, entry.name ?? placeName);
       await session.ready;
     } catch (error) {
-      this.refuse(ws, placeId, placeName, this.paused ? "Quack is paused" : `the daemon for ${entry.folder} did not start: ${(error as Error).message}`);
+      this.refuse(ws, placeId, placeName, this.paused ? "Quack is paused" : `the daemon for ${entry.folder} did not start: ${(error as Error).message}`, handshake.plugin);
       return;
     }
     if (this.paused) {
-      this.refuse(ws, placeId, placeName, "Quack is paused");
+      this.refuse(ws, placeId, placeName, "Quack is paused", handshake.plugin);
       return;
     }
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -1686,7 +1706,7 @@ export class QuackHub {
         session = await this.sessionFor(placeId, entry.folder, entry.name ?? placeName);
         await session.ready;
       } catch (error) {
-        this.refuse(ws, placeId, placeName, `the daemon for ${entry.folder} did not start: ${(error as Error).message}`);
+        this.refuse(ws, placeId, placeName, `the daemon for ${entry.folder} did not start: ${(error as Error).message}`, handshake.plugin);
         return;
       }
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -1718,6 +1738,7 @@ export class QuackHub {
             session.studio = ws;
             session.studioSince = Date.now();
             session.studioSession = handshake.session;
+            session.studioPlugin = handshake.plugin ?? null;
             session.studioUpstream = upstream;
             this.log(`${session.name ?? placeId} connected -> ${session.folder}`);
           }
@@ -1739,6 +1760,7 @@ export class QuackHub {
         session.studio = undefined;
         session.studioSince = undefined;
         session.studioSession = undefined;
+        session.studioPlugin = undefined;
         session.studioUpstream = undefined;
         this.log(`${session.name ?? placeId} disconnected (its daemon keeps running)`);
       }

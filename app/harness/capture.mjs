@@ -104,7 +104,27 @@ export const SHOTS = [
   { name: "menu", query: "", size: WINDOW, ready: WAIT_LOG, then: "document.querySelector('#openCode .more').click()", settle: "document.querySelector('.menu')" },
   { name: "banners", query: "paused=1&aiChoose=1&refused=1", size: WINDOW, ready: "document.querySelectorAll('.top > .card').length === 2" },
   { name: "no-session", query: "place=98112345678901", size: WINDOW, ready: "document.querySelector('.head h1')?.textContent === 'Quack Lab'" },
-  { name: "no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')" },
+  { name: "no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')" },
+  // The connect checklist (Spec "App: primeira abertura...", section 2; app/ui/connect.js): a
+  // fresh install (no plugin, no Studio), a Studio of an unregistered place still on the old
+  // plugin (the reopen step amber, the button adds that place), and the same Studio reopened
+  ...[["connect-fresh", "noGames=1&plugin=none", "", WINDOW], ["connect-reopen", "noGames=1&studio=old", "plugin,studio", WINDOW],
+    ["connect-current", "noGames=1&studio=current", "plugin,studio,reopen", WINDOW], ["connect-reopen-pt-820", "noGames=1&studio=old&lang=pt", "plugin,studio", SMALL]].map(([name, query, done, size]) => ({
+    name, query, size, ready: "document.querySelectorAll('.connect .ck-step').length === 4",
+    check: `(() => { const steps = [...document.querySelectorAll('.connect .ck-step')]; const done = steps.filter((s) => s.classList.contains('done')).map((s) => s.dataset.step).join(',');
+      const hot = steps.filter((s) => s.classList.contains('hot')).map((s) => s.dataset.step).join(',');
+      const button = document.querySelector('.connect .btn.yellow').textContent;
+      return done === '${done}' && hot === ('${name}'.startsWith('connect-reopen') ? 'reopen' : '')
+        && (/studio=/.test('${query}') ? button.includes('Tower Tycoon') : /Add folder/.test(button))
+        && document.querySelector('#pluginReopen').classList.contains('hidden'); })()` })),
+  // The reopen notice: shown while the connected Studio runs an older plugin (or one too old to
+  // say it), naming the place; hidden with the installed one
+  { name: "reopen-notice", query: "oldPlugin=1", size: WINDOW, ready: WAIT_LOG,
+    check: "!document.querySelector('#pluginReopen').classList.contains('hidden') && document.querySelector('#pluginReopen').textContent.includes('Anime Astral Copy')" },
+  { name: "reopen-notice-nostamp", query: "noStamp=1&lang=pt", size: WINDOW, ready: WAIT_LOG,
+    check: "!document.querySelector('#pluginReopen').classList.contains('hidden') && document.querySelector('#pluginReopen').textContent.includes('Reabre o place')" },
+  { name: "reopen-notice-current", query: "", size: WINDOW, ready: WAIT_LOG,
+    check: "document.querySelector('#pluginReopen').classList.contains('hidden')" },
   { name: "approval", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')" },
   // Shown without the focus: body.idle pauses every animation, and a dialog must still be visible
   { name: "approval-unfocused", query: "approval=1&unfocused=1", size: WINDOW, ready: "document.body.classList.contains('idle') && document.querySelector('#approval textarea')",
@@ -198,7 +218,7 @@ export const SHOTS = [
   { name: "onboarding-pt-820-4", query: "onboarding=1&lang=pt", size: SMALL, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelectorAll('#onboarding .kit-seg button')[1]?.click(); new Promise((r) => setTimeout(r, 300)).then(() => (async () => { for (let i = 0; i < 3; i++) { document.querySelector('#onboarding .btn.yellow').click(); await new Promise((r) => setTimeout(r, 60)); } })())", settle: "document.documentElement.lang === 'pt-BR' && document.querySelectorAll('#onboarding .ob-dots span')[3]?.classList.contains('on')" },
   { name: "onboarding-pt-820-5", query: "onboarding=1&lang=pt", size: SMALL, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelectorAll('#onboarding .kit-seg button')[1]?.click(); new Promise((r) => setTimeout(r, 300)).then(() => (async () => { for (let i = 0; i < 4; i++) { document.querySelector('#onboarding .btn.yellow').click(); await new Promise((r) => setTimeout(r, 60)); } })())", settle: "document.documentElement.lang === 'pt-BR' && document.querySelectorAll('#onboarding .ob-dots span')[4]?.classList.contains('on')" },
   // Skipped: the tour goes and the empty home shows
-  { name: "onboarding-skipped", query: "onboarding=1", size: WINDOW, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelector('#onboarding .btn.ghost').click()", settle: "!document.querySelector('#onboarding') && document.querySelector('.offline .btn')" },
+  { name: "onboarding-skipped", query: "onboarding=1", size: WINDOW, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelector('#onboarding .btn.ghost').click()", settle: "!document.querySelector('#onboarding') && document.querySelector('.connect .btn')" },
 ];
 
 /**
@@ -786,7 +806,7 @@ SHOTS.push(
     settle: "window.__harness.windowCalls.join() === 'minimize,close'", check: "!window.__harness.calls.some((c) => ['quit', 'hide_window'].includes(c.command))" },
   // Every state of the window draws the bar: no hub, no games
   { name: "titlebar-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: titlebar() },
-  { name: "titlebar-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')", check: titlebar() },
+  { name: "titlebar-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')", check: titlebar() },
   // A dialog's dim covers the bar: the buttons stay above it and clickable, the band above the
   // dialog drags the window, the tabs under the dim cannot be reached, and the dialog keeps out of
   // the band and clear of the buttons. At the minimum with a long write too
@@ -959,7 +979,7 @@ SHOTS.push(
   { name: "b-state-connected", query: "", size: WINDOW, ready: WAIT_LOG, check: shell("document.querySelector('.head-status .pill.live')") },
   { name: "b-state-not-connected", query: "place=98112345678901", size: WINDOW, ready: "document.querySelector('.head h1')?.textContent === 'Quack Lab'", check: shell("!document.querySelector('.head-status .pill.live')") },
   { name: "b-state-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: `${shell("s.view === 'offline'")} && ${titlebar()} && document.querySelectorAll('.rail .navlink:disabled').length === 6` },
-  { name: "b-state-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')", check: `${shell("s.view === 'none'")} && ${titlebar()}` },
+  { name: "b-state-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')", check: `${shell("s.view === 'none'")} && ${titlebar()}` },
   { name: "b-state-setup", query: "choice=setup", size: WINDOW, ready: "document.querySelector('#choice .setup-option')", check: titlebar("p.dialog") },
   { name: "b-state-choice", query: "choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')", check: titlebar("p.dialog") },
   { name: "b-state-dialog", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')", check: titlebar("p.dialog && p.layerExact") },

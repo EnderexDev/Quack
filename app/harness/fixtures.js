@@ -60,7 +60,7 @@
     { placeId: "98112345678901", name: "Quack Lab", folder: "E:\\Dev\\QuackLab", today: 0, conflicts: 0 },
   ];
   const sessions = [
-    { placeId: "122779716334700", name: "Anime Astral Copy", folder: places[0].folder, daemonPid: 18244, daemonPort: 51873, studioConnected: true, studioSince: now - 47 * min, daemonSince: now - 52 * min, instances: 261412, scripts: 1874, lastActivity: now - 20_000, syncedAt: now - 46 * min },
+    { placeId: "122779716334700", name: "Anime Astral Copy", folder: places[0].folder, daemonPid: 18244, daemonPort: 51873, studioConnected: true, studioSince: now - 47 * min, daemonSince: now - 52 * min, instances: 261412, scripts: 1874, lastActivity: now - 20_000, syncedAt: now - 46 * min, studioPlugin: "1.0.38" },
     { placeId: "138530444532741", name: "PA", folder: places[1].folder, daemonPid: 20410, daemonPort: 51902, studioConnected: false, daemonSince: now - 3 * 60 * min, instances: 18320, scripts: 211, syncedAt: now - 2 * 60 * min },
   ];
 

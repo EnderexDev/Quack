@@ -11,6 +11,12 @@
 // &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate"),
 // &gameOffline=1 (Roblox unreachable: every /api/game-info answers offline),
 // &linked=1 (Anime Astral Copy also shows the official game's production errors, in a tab).
+// The connect checklist and the reopen notice (app/ui/connect.js): &plugin=none (no plugin in
+// Studio's Plugins folder) or &plugin=<stamp> (the one there; 1.0.38 otherwise, which the
+// connected example Studio runs), &studio=old|current (with &noGames=1: a Studio of a place not
+// registered retrying, on an older plugin or the installed one), &oldPlugin=1 (the connected
+// Studio runs 1.0.31), &noStamp=1 (it runs a plugin too old to say its stamp: null).
+// Sessions with no studioPlugin key stand for a hub too old to say: no notice.
 (() => {
   const params = new URLSearchParams(location.search);
   const F = window.__QUACK_FIXTURES;
@@ -32,6 +38,14 @@
     state.places = [];
     state.sessions = [];
   }
+  // A refused Studio counts while it retries: its time is always now (connect.js STUDIO_FRESH_MS)
+  if (params.get("studio")) {
+    const refusal = { placeId: "55501234567890", placeName: "Tower Tycoon", why: "place 55501234567890 is not registered with the hub", plugin: params.get("studio") === "old" ? "1.0.31" : "1.0.38" };
+    Object.defineProperty(refusal, "at", { get: () => Date.now(), enumerable: true });
+    state.refused = [refusal];
+  }
+  if (params.get("oldPlugin") && state.sessions[0]) state.sessions[0].studioPlugin = "1.0.31";
+  if (params.get("noStamp") && state.sessions[0]) state.sessions[0].studioPlugin = null;
   if (params.get("choice") === "folder") {
     state.pending = [{ id: "c1", kind: "folderInUse", placeId: "138530444532741", placeName: "PA", folder: "E:\\Dev\\AnimeAstralCopy", other: { kind: "studio" }, since: now - 5000, lastSeen: now }];
   } else if (params.get("choice") === "setup") {
@@ -238,7 +252,7 @@
     pick_folder: () => null,
     project_roots: () => ["E:\\Dev"],
     make_folder: () => null,
-    plugin_version: () => "1.0.38",
+    plugin_version: () => (params.get("plugin") === "none" ? null : params.get("plugin") ?? "1.0.38"),
     read_daemon_config: () => F.daemonConfig,
     cloud_settings: () => F.cloud,
     restart_hub: () => null,
@@ -406,7 +420,7 @@
   if (params.get("manyPlaces")) {
     const more = ["Speed Run", "Tower Tycoon", "Pet Sim Lab", "Racing Test", "Map Builder", "Anime Legacy Copy"];
     more.forEach((name, i) => state.places.push({ placeId: String(70001234567890 + i), name, folder: `E:\\Dev\\${name.replace(/ /g, "")}`, today: 0, conflicts: i === 2 ? 2 : 0 }));
-    state.sessions.push({ placeId: "70001234567891", name: "Tower Tycoon", folder: "E:\\Dev\\TowerTycoon", daemonPid: 21002, daemonPort: 51990, studioConnected: true, studioSince: now - 5 * 60_000, daemonSince: now - 6 * 60_000, instances: 4210, scripts: 88 });
+    state.sessions.push({ placeId: "70001234567891", name: "Tower Tycoon", folder: "E:\\Dev\\TowerTycoon", daemonPid: 21002, daemonPort: 51990, studioConnected: true, studioSince: now - 5 * 60_000, daemonSince: now - 6 * 60_000, instances: 4210, scripts: 88, studioPlugin: "1.0.38" });
   }
   const getAnswer = commands.hub_get;
   commands.hub_get = (args) => {
