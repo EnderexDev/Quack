@@ -17,12 +17,16 @@
 // registered retrying, on an older plugin or the installed one), &oldPlugin=1 (the connected
 // Studio runs 1.0.31), &noStamp=1 (it runs a plugin too old to say its stamp: null).
 // Sessions with no studioPlugin key stand for a hub too old to say: no notice.
+// &freshPlugin=1: the app just installed the plugin there (settings pluginChanged, main.rs
+// install_plugin), so the reopen step and notice ask even with no Studio seen; &noStudio=1: no
+// Studio connected to any game.
 (() => {
   const params = new URLSearchParams(location.search);
   const F = window.__QUACK_FIXTURES;
   const problems = [];
   const listeners = new Map();
-  const settings = { hubPort: 3826, language: params.get("lang") === "pt" ? "pt" : "en", notify: true, ruleSeen: params.get("rule") ? "0f00ba11" : F.rule.version, editor: null, aiTargets: ["claude"], onboarded: !params.get("onboarding") };
+  const settings = { hubPort: 3826, language: params.get("lang") === "pt" ? "pt" : "en", notify: true, ruleSeen: params.get("rule") ? "0f00ba11" : F.rule.version, editor: null, aiTargets: ["claude"], onboarded: !params.get("onboarding"),
+    ...(params.get("freshPlugin") ? { pluginChanged: params.get("plugin") ?? "1.0.38", pluginChangedAt: Date.now() - 60_000 } : {}) };
   const state = F.state;
   const now = Date.now();
   if (params.get("paused")) state.paused = true;
@@ -44,6 +48,7 @@
     Object.defineProperty(refusal, "at", { get: () => Date.now(), enumerable: true });
     state.refused = [refusal];
   }
+  if (params.get("noStudio")) for (const s of state.sessions) s.studioConnected = false;
   if (params.get("oldPlugin") && state.sessions[0]) state.sessions[0].studioPlugin = "1.0.31";
   if (params.get("noStamp") && state.sessions[0]) state.sessions[0].studioPlugin = null;
   if (params.get("choice") === "folder") {
@@ -237,7 +242,12 @@
     // As main.rs set_settings: a field left out or null is not changed; editor "" goes back to
     // the one used last (stored as null)
     set_settings: (args) => {
-      for (const [k, v] of Object.entries(args)) if (v !== undefined && v !== null) settings[k] = k === "editor" && v === "" ? null : v;
+      for (const [k, v] of Object.entries(args)) if (v !== undefined && v !== null && k !== "pluginLoaded") settings[k] = k === "editor" && v === "" ? null : v;
+      // pluginLoaded: a Studio runs the installed plugin, the reopen ask is over
+      if (args.pluginLoaded === true) {
+        delete settings.pluginChanged;
+        delete settings.pluginChangedAt;
+      }
       setTimeout(() => emit("settings", { ...settings }), 0);
       return { ...settings };
     },

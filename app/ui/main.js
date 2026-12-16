@@ -10,6 +10,7 @@ import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 import { cardView, lookupRunner, prefillName } from "./gamecard.js";
 import { connectChecklist, pluginBehind } from "./connect.js";
+import { freshNotice, freshPlugin, pluginLoaded } from "./connect.js";
 
 const LOG_LINES_KEPT = 3000;
 const LOG_POLL_MS = 1000;
@@ -569,14 +570,33 @@ let pluginNoticeKey = "";
 function renderPluginNotice() {
   const bar = document.getElementById("pluginReopen");
   if (!bar) return;
+  // Each render, so the installed plugin read after the state (readPlugin) counts too
+  notePluginLoaded();
   const behind = ui.hub.online ? pluginBehind(state(), ui.plugin) : [];
-  const key = JSON.stringify([behind.map((b) => b.name), getLanguage()]);
+  // Just installed, no Studio seen, over a game or Settings (the empty screen's checklist says it
+  // there itself)
+  const fresh = !behind.length && ui.hub.online && (ui.view === "settings" || !!placeOf(ui.placeId))
+    && freshNotice(state(), ui.plugin, freshPlugin(ui.settings, ui.plugin));
+  const key = JSON.stringify([behind.map((b) => b.name), fresh, getLanguage()]);
   if (key === pluginNoticeKey) return;
   pluginNoticeKey = key;
-  bar.classList.toggle("hidden", !behind.length);
-  if (!behind.length) return;
+  bar.classList.toggle("hidden", !behind.length && !fresh);
+  if (!behind.length && !fresh) return;
   bar.replaceChildren(h("span", { class: "pill" }, t("reopenLabel")),
-    h("span", { class: "grow" }, t("reopenNotice", { names: behind.map((b) => b.name).join(", ") })));
+    h("span", { class: "grow" }, fresh ? t("reopenFresh") : t("reopenNotice", { names: behind.map((b) => b.name).join(", ") })));
+}
+
+let pluginLoadedSent = "";
+
+/**
+ * A Studio seen running the plugin this app just installed ends the reopen ask: the settings
+ * forget it (main.rs set_settings pluginLoaded), once per installed stamp
+ */
+function notePluginLoaded() {
+  if (!freshPlugin(ui.settings, ui.plugin) || pluginLoadedSent === ui.plugin) return;
+  if (!ui.hub.online || !pluginLoaded(state(), ui.plugin)) return;
+  pluginLoadedSent = ui.plugin;
+  invoke("set_settings", { pluginLoaded: true }).catch(() => { pluginLoadedSent = ""; });
 }
 
 let pluginReadAt = 0;
@@ -630,7 +650,7 @@ function renderMain() {
   if (ui.view === "settings") return renderContent();
   const place = placeOf(ui.placeId);
   if (!place) {
-    const checklist = connectChecklist(state(), ui.plugin);
+    const checklist = connectChecklist(state(), ui.plugin, Date.now(), freshPlugin(ui.settings, ui.plugin));
     const key = `none|${JSON.stringify([state().places.length, checklist, ui.plugin, getLanguage()])}`;
     if (contentKey === key) return;
     stopContent();

@@ -233,6 +233,14 @@ struct Settings {
      */
     ai_targets: Option<Vec<String>>,
     /**
+     * The plugin stamp this app last wrote into Studio's Plugins folder (a first install or new
+     * code), until a Studio is seen running it: a place open from before must be reopened, and
+     * the window says so (ui/connect.js). Unset: nothing pending
+     */
+    plugin_changed: Option<String>,
+    /** When that write happened, in ms since the epoch */
+    plugin_changed_at: Option<u64>,
+    /**
      * The first-run tour was finished or skipped. Unset on a settings file from before the tour:
      * the window opens it only while no game is registered either (ui/onboarding.js), so an
      * install that already syncs a game never sees it on update
@@ -253,6 +261,8 @@ impl Default for Settings {
             rule_seen: None,
             editor: None,
             ai_targets: None,
+            plugin_changed: None,
+            plugin_changed_at: None,
             onboarded: false,
         }
     }
@@ -528,7 +538,7 @@ fn get_settings(app: AppHandle) -> Settings {
 }
 
 #[tauri::command]
-fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, rule_seen: Option<String>, editor: Option<String>, ai_targets: Option<Vec<String>>, onboarded: Option<bool>) -> Result<Settings, String> {
+fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, rule_seen: Option<String>, editor: Option<String>, ai_targets: Option<Vec<String>>, plugin_loaded: Option<bool>, onboarded: Option<bool>) -> Result<Settings, String> {
     if let Some(ids) = &ai_targets {
         if !valid_ai_targets(ids) {
             return Err("ai_targets must be connect-ai ids".into());
@@ -568,14 +578,26 @@ fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, 
         if let Some(done) = onboarded {
             settings.onboarded = done;
         }
+        // A Studio was seen running the plugin this app installed: the reopen ask is over
+        if plugin_loaded == Some(true) {
+            settings.plugin_changed = None;
+            settings.plugin_changed_at = None;
+        }
         settings.clone()
     };
+    save_settings(&app, &settings)?;
+    Ok(settings)
+}
+
+/** Writes the settings file and tells every window the new settings */
+fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+    let shared = app.state::<Shared>();
     if let Some(dir) = shared.settings_file.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    fs::write(&shared.settings_file, serde_json::to_string_pretty(&settings).unwrap()).map_err(|e| e.to_string())?;
-    let _ = app.emit("settings", &settings);
-    Ok(settings)
+    fs::write(&shared.settings_file, serde_json::to_string_pretty(settings).unwrap()).map_err(|e| e.to_string())?;
+    let _ = app.emit("settings", settings);
+    Ok(())
 }
 
 #[tauri::command]
@@ -945,6 +967,20 @@ fn install_plugin_file(shipped: &[u8], version: &str, to: &Path) -> std::io::Res
     Ok(if same_code { PluginInstall::Unchanged } else { PluginInstall::Updated })
 }
 
+/**
+ * Remembers a plugin install or update in the settings (the stamp written and when), so the
+ * window asks to reopen a place Studio had open from before, even before any Studio is seen.
+ * An unchanged plugin leaves them alone. True when the settings changed and must be saved.
+ */
+fn note_plugin_install(settings: &mut Settings, result: &PluginInstall, version: &str, now_ms: u64) -> bool {
+    if *result != PluginInstall::Updated {
+        return false;
+    }
+    settings.plugin_changed = Some(version.to_string());
+    settings.plugin_changed_at = Some(now_ms);
+    true
+}
+
 /** Writes `new` to `to` when the file holds other bytes, through a temporary file; true if it wrote */
 fn write_if_changed(new: &[u8], to: &Path) -> std::io::Result<bool> {
     if fs::read(to).ok().as_deref() == Some(new) {
@@ -975,6 +1011,17 @@ fn install_plugin(app: &AppHandle) {
     let version = app.package_info().version.to_string();
     match fs::read(&from).and_then(|shipped| install_plugin_file(&shipped, &version, &to)) {
         Ok(PluginInstall::Updated) => {
+            let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            let shared = app.state::<Shared>();
+            let noted = {
+                let mut settings = shared.settings.lock().unwrap();
+                note_plugin_install(&mut settings, &PluginInstall::Updated, &version, now_ms).then(|| settings.clone())
+            };
+            if let Some(settings) = noted {
+                if let Err(error) = save_settings(app, &settings) {
+                    eprintln!("Could not save the plugin install in the settings: {error}");
+                }
+            }
             let pt = app.state::<Shared>().settings.lock().unwrap().language == "pt";
             let body = if pt {
                 "Plugin atualizado. Reabra os places no Studio pra carregar."
@@ -2406,6 +2453,25 @@ mod tests {
         assert_eq!(installed(), None);
         assert_eq!(install_plugin_file(v2.as_bytes(), "1.0.10", &to).unwrap(), PluginInstall::Updated);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // A first install or new plugin code is remembered (the window asks to reopen a place open
+    // from before, even with no Studio seen yet); an unchanged plugin leaves the settings alone
+    #[test]
+    fn a_plugin_install_or_update_is_remembered_in_the_settings_and_an_unchanged_one_is_not() {
+        let mut settings = Settings::default();
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (None, None), "nothing pending by default");
+        assert!(!note_plugin_install(&mut settings, &PluginInstall::Unchanged, "1.0.60", 1000));
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (None, None));
+        assert!(note_plugin_install(&mut settings, &PluginInstall::Updated, "1.0.60", 2000));
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (Some("1.0.60"), Some(2000)));
+        assert!(!note_plugin_install(&mut settings, &PluginInstall::Unchanged, "1.0.61", 3000), "an update that left the plugin alone");
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (Some("1.0.60"), Some(2000)));
+        // Saved under camelCase keys, read back from an older file without them
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains("\"pluginChanged\":\"1.0.60\"") && text.contains("\"pluginChangedAt\":2000"), "{text}");
+        let old: Settings = serde_json::from_str("{\"language\":\"pt\"}").unwrap();
+        assert_eq!(old.plugin_changed, None);
     }
 
     #[test]

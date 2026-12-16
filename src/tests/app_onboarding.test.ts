@@ -128,10 +128,13 @@ test("onboarding: the choice and the approval dialogs stay over the tour", () =>
 type Seen = { placeId: string; name?: string; plugin: string | null; connected: boolean };
 type Checklist = { steps: { id: string; title: string; how: string; hotHow?: string; hot: boolean; done: boolean }[]; unregistered: { placeId: string; placeName?: string } | null };
 type Connect = {
-  CONNECT_STEPS: { id: string; title: string; how: string; hotHow?: string }[];
+  CONNECT_STEPS: { id: string; title: string; how: string; hotHow?: string; freshHow?: string }[];
   STUDIO_FRESH_MS: number;
   studiosSeen: (state: unknown, now?: number) => Seen[];
-  connectChecklist: (state: unknown, installed: unknown, now?: number) => Checklist;
+  connectChecklist: (state: unknown, installed: unknown, now?: number, fresh?: boolean) => Checklist;
+  freshPlugin: (settings: unknown, installed: unknown) => boolean;
+  pluginLoaded: (state: unknown, installed: unknown, now?: number) => boolean;
+  freshNotice: (state: unknown, installed: unknown, fresh: unknown, now?: number) => boolean;
   pluginBehind: (state: unknown, installed: unknown) => { placeId: string; name: string; plugin: string | null }[];
 };
 const loadConnect = async (): Promise<Connect> => import(pathToFileURL(path.join(app, "ui", "connect.js")).href);
@@ -220,7 +223,7 @@ test("connect checklist: the empty screen draws it, the notice has its place, th
   const { CONNECT_STEPS } = await loadConnect();
   const en = keysOf("en");
   const pt = keysOf("pt");
-  const keys = [...CONNECT_STEPS.flatMap((s) => [s.title, s.how, s.hotHow]).filter((k): k is string => !!k), "ckTitle", "ckText", "ckAddThis", "ckDone", "reopenLabel", "reopenNotice"];
+  const keys = [...CONNECT_STEPS.flatMap((s) => [s.title, s.how, s.hotHow, s.freshHow]).filter((k): k is string => !!k), "ckTitle", "ckText", "ckAddThis", "ckDone", "reopenLabel", "reopenNotice"];
   for (const key of keys) {
     assert.ok(en.has(key), `${key} in English`);
     assert.ok(pt.has(key), `${key} in Portuguese`);
@@ -229,7 +232,7 @@ test("connect checklist: the empty screen draws it, the notice has its place, th
   assert.match(main, /import \{ connectChecklist, pluginBehind \} from "\.\/connect\.js"/);
   // The empty frame: the checklist, redrawn when a fact, the installed plugin or the language changes
   const none = main.slice(main.indexOf("  if (!place) {"), main.indexOf("  let top = document.getElementById(\"top\");"));
-  assert.match(none, /const checklist = connectChecklist\(state\(\), ui\.plugin\);/);
+  assert.match(none, /const checklist = connectChecklist\(state\(\), ui\.plugin, Date\.now\(\), freshPlugin\(ui\.settings, ui\.plugin\)\);/);
   assert.match(none, /JSON\.stringify\(\[state\(\)\.places\.length, checklist, ui\.plugin, getLanguage\(\)\]\)/);
   assert.match(none, /main\.replaceChildren\(connectPanel\(checklist\)\)/);
   // One brand-coloured button on the screen, the one that adds a game
@@ -242,10 +245,87 @@ test("connect checklist: the empty screen draws it, the notice has its place, th
   assert.match(read("ui/index.html"), /<div class="update row kit-panel hidden" id="pluginReopen"><\/div>/);
   // Driven in a browser by the harness
   const capture = read("harness/capture.mjs");
-  for (const shot of ["connect-fresh", "connect-reopen", "connect-current", "connect-reopen-pt-820", "reopen-notice", "reopen-notice-nostamp", "reopen-notice-current"]) {
+  for (const shot of ["connect-fresh", "connect-reopen", "connect-current", "connect-reopen-pt-820", "reopen-notice", "reopen-notice-nostamp", "reopen-notice-current",
+    "connect-fresh-install", "connect-fresh-install-pt-820", "reopen-fresh", "reopen-fresh-pt", "reopen-fresh-loaded"]) {
     assert.ok(capture.includes(`"${shot}"`), shot);
   }
   // The plugin says its stamp, only when the app stamped it
   const plugin = fs.readFileSync(path.join(app, "..", "plugin", "sync", "ReplicatedFirst", "QuackPlugin", "SyncSession.luau"), "utf8");
   assert.match(plugin, /plugin = if QuackService\.APP_VERSION:sub\(1, 2\) == "@@" then nil else QuackService\.APP_VERSION,/);
+});
+
+// 16/12/26 (Spec section 2, fresh-install): the friend's first run had Studio already open when the
+// app installed the plugin, so the hub saw no Studio and the reopen step showed its plain how-to.
+// The app now remembers an install or update in its settings (pluginChanged, main.rs
+// install_plugin) and the step is amber with an "if a place was already open" text until a Studio
+// is seen running the installed plugin, which clears it (that is its only end).
+test("fresh install: the reopen step is amber right after a plugin install, until a Studio runs it", async () => {
+  const { connectChecklist, freshPlugin, pluginLoaded, freshNotice } = await loadConnect();
+  const reopen = (c: Checklist) => c.steps.find((s) => s.id === "reopen")!;
+  // The flag counts only for the plugin still installed: a later install replaced a stale one
+  assert.equal(freshPlugin({ pluginChanged: "1.0.60" }, "1.0.60"), true);
+  assert.equal(freshPlugin({ pluginChanged: "1.0.60" }, "1.0.61"), false, "another plugin installed since");
+  assert.equal(freshPlugin({}, "1.0.60"), false, "nothing pending");
+  assert.equal(freshPlugin({ pluginChanged: "1.0.60" }, null), false, "no plugin there");
+  assert.equal(freshPlugin(null, "1.0.60"), false);
+  // Set, no Studio seen: amber, with the "if" text
+  const fresh = connectChecklist(empty, "1.0.60", NOW, true);
+  assert.equal(stateOf(fresh), "plugin:done studio:todo reopen:todo! game:todo");
+  assert.equal(reopen(fresh).hotHow, "ckReopenFresh");
+  // Cleared (or never set): the plain how-to, as before
+  assert.equal(stateOf(connectChecklist(empty, "1.0.60", NOW, false)), "plugin:done studio:todo reopen:todo game:todo");
+  assert.equal(stateOf(connectChecklist(empty, "1.0.60", NOW)), "plugin:done studio:todo reopen:todo game:todo");
+  // No plugin installed: nothing to reopen for
+  assert.equal(stateOf(connectChecklist(empty, null, NOW, true)), "plugin:todo studio:todo reopen:todo game:todo");
+  // A Studio on the old plugin: the more precise "still runs the old one" text wins
+  const behind = connectChecklist(refusedOn("1.0.59"), "1.0.60", NOW, true);
+  assert.equal(stateOf(behind), "plugin:done studio:done reopen:todo! game:todo");
+  assert.equal(reopen(behind).hotHow, "ckReopenHot");
+  // A Studio on the installed plugin: done, and the setting is cleared from there
+  assert.equal(stateOf(connectChecklist(refusedOn("1.0.60"), "1.0.60", NOW, true)), "plugin:done studio:done reopen:done game:todo");
+  assert.equal(pluginLoaded(refusedOn("1.0.60"), "1.0.60", NOW), true);
+  assert.equal(pluginLoaded({ ...empty, sessions: [session({ studioPlugin: "1.0.60" })] }, "1.0.60", NOW), true, "a connected game too");
+  assert.equal(pluginLoaded(refusedOn("1.0.59"), "1.0.60", NOW), false, "the old plugin does not end it");
+  assert.equal(pluginLoaded(refusedOn(undefined), "1.0.60", NOW), false, "an unknown one neither");
+  assert.equal(pluginLoaded(empty, "1.0.60", NOW), false);
+  // A Studio whose plugin is unknown (an older hub): neither ticked nor hot, as round 1
+  assert.equal(stateOf(connectChecklist(refusedOn(undefined), "1.0.60", NOW, true)), "plugin:done studio:done reopen:todo game:todo");
+
+  // The notice over a registered game: only while no Studio is seen at all
+  const places = [{ placeId: "111", name: "Anime Astral Copy", folder: "E:\\A" }];
+  const registered = { ...empty, places, sessions: [session({ studioConnected: false })] };
+  assert.equal(freshNotice(registered, "1.0.60", true, NOW), true);
+  assert.equal(freshNotice(registered, "1.0.60", false, NOW), false, "cleared");
+  assert.equal(freshNotice(empty, "1.0.60", true, NOW), false, "no game: the checklist says it");
+  assert.equal(freshNotice({ ...registered, sessions: [session({ studioPlugin: "1.0.60" })] }, "1.0.60", true, NOW), false, "a Studio on it ends it");
+  assert.equal(freshNotice({ ...registered, sessions: [session({})] }, "1.0.60", true, NOW), false, "an unknown plugin: no reopen could clear it");
+  assert.equal(freshNotice({ ...registered, sessions: [session({ studioPlugin: "1.0.59" })] }, "1.0.60", true, NOW), false, "the old plugin: pluginBehind's notice names it");
+  assert.equal(freshNotice(registered, null, true, NOW), false);
+});
+
+test("fresh install: the app saves the install in its settings and the window clears it", () => {
+  const rust = read("src-tauri/src/main.rs");
+  assert.match(rust, /\n {4}plugin_changed: Option<String>,\n/);
+  assert.match(rust, /\n {4}plugin_changed_at: Option<u64>,\n/);
+  // Only Updated writes it (an unchanged plugin keeps the settings), saved and sent to the windows
+  const note = rust.slice(rust.indexOf("fn note_plugin_install("), rust.indexOf("/** Writes `new` to `to`"));
+  assert.match(note, /if \*result != PluginInstall::Updated \{\n\s+return false;/);
+  assert.match(note, /settings\.plugin_changed = Some\(version\.to_string\(\)\);/);
+  const install = rust.slice(rust.indexOf("fn install_plugin(app: &AppHandle)"), rust.indexOf("fn install_cli("));
+  const updated = install.slice(install.indexOf("Ok(PluginInstall::Updated) =>"), install.indexOf("Ok(PluginInstall::Unchanged) =>"));
+  assert.match(updated, /note_plugin_install\(&mut settings, &PluginInstall::Updated, &version, now_ms\)/);
+  assert.match(updated, /save_settings\(app, &settings\)/);
+  assert.match(rust, /fn save_settings\(app: &AppHandle, settings: &Settings\)[^]*?let _ = app\.emit\("settings", settings\);/);
+  assert.match(rust, /fn a_plugin_install_or_update_is_remembered_in_the_settings_and_an_unchanged_one_is_not\(\)/, "the cargo test");
+  // set_settings pluginLoaded clears both fields
+  assert.match(rust, /fn set_settings\([^)]*plugin_loaded: Option<bool>, onboarded: Option<bool>\)/);
+  assert.match(rust, /if plugin_loaded == Some\(true\) \{\n\s+settings\.plugin_changed = None;\n\s+settings\.plugin_changed_at = None;/);
+  const main = read("ui/main.js");
+  const clear = main.slice(main.indexOf("function notePluginLoaded("), main.indexOf("let pluginReadAt"));
+  assert.match(clear, /pluginLoaded\(state\(\), ui\.plugin\)/);
+  assert.match(clear, /invoke\("set_settings", \{ pluginLoaded: true \}\)/);
+  const notice = main.slice(main.indexOf("function renderPluginNotice("), main.indexOf("let pluginLoadedSent"));
+  assert.match(notice, /notePluginLoaded\(\);/);
+  assert.match(notice, /freshNotice\(state\(\), ui\.plugin, freshPlugin\(ui\.settings, ui\.plugin\)\)/);
+  for (const lang of ["en", "pt"] as const) for (const key of ["ckReopenFresh", "reopenFresh"]) assert.ok(keysOf(lang).has(key), `${key} in ${lang}`);
 });

@@ -20,7 +20,7 @@ export const STUDIO_FRESH_MS = 20_000;
 export const CONNECT_STEPS = [
   { id: "plugin", title: "ckPlugin", how: "ckPluginHow" },
   { id: "studio", title: "ckStudio", how: "ckStudioHow" },
-  { id: "reopen", title: "ckReopen", how: "ckReopenHow", hotHow: "ckReopenHot" },
+  { id: "reopen", title: "ckReopen", how: "ckReopenHow", hotHow: "ckReopenHot", freshHow: "ckReopenFresh" },
   { id: "game", title: "ckGame", how: "ckGameHow" },
 ];
 
@@ -38,12 +38,33 @@ export function studiosSeen(state, now = Date.now()) {
 }
 
 /**
+ * The app just installed or updated the plugin (settings pluginChanged, written by main.rs
+ * install_plugin) and that is still the plugin in Studio's Plugins folder: a Studio left open
+ * from before runs the old one, or none, until its place is reopened. A stamp another install
+ * has since replaced is over.
+ */
+export function freshPlugin(settings, installed) {
+  return typeof installed === "string" && installed.length > 0 && settings?.pluginChanged === installed;
+}
+
+/**
+ * A Studio is seen running the installed plugin: the "just installed" ask is over, and the app
+ * clears it from its settings. This is its only end: with no Studio open at all it stays, worded
+ * as an "if" (ckReopenFresh), until the first Studio opens on the new plugin.
+ */
+export function pluginLoaded(state, installed, now = Date.now()) {
+  return typeof installed === "string" && installed.length > 0 && studiosSeen(state, now).some((s) => s.plugin === installed);
+}
+
+/**
  * The checklist: each step done or not, and the reopen step "hot" when a Studio is seen running
  * another plugin than the installed one (the plugin was just installed or updated and the place
- * still has the old one). `installed` is the installed plugin's stamp, null when there is none,
- * undefined while the app has not said yet.
+ * still has the old one), or when the plugin was just installed (`fresh`, freshPlugin) and no
+ * Studio is seen yet: one open from before has not loaded it (the step then says so as an "if").
+ * `installed` is the installed plugin's stamp, null when there is none, undefined while the app
+ * has not said yet.
  */
-export function connectChecklist(state, installed, now = Date.now()) {
+export function connectChecklist(state, installed, now = Date.now(), fresh = false) {
   const studios = studiosSeen(state, now);
   const hasPlugin = typeof installed === "string" && installed.length > 0;
   // Every Studio whose plugin is known runs the installed one: one still on the old plugin keeps
@@ -59,12 +80,16 @@ export function connectChecklist(state, installed, now = Date.now()) {
     // Connected and through its first full sync (a big place takes seconds to send its snapshot)
     game: (state?.sessions ?? []).some((s) => s.studioConnected && s.syncedAt != null),
   };
-  const hot = behind;
+  // Just installed with no Studio seen: one open from before may run no plugin at all, so it never
+  // shows up. A Studio seen on an unknown plugin (an older hub) is neither ticked nor hot
+  const waiting = fresh === true && hasPlugin && studios.length === 0;
+  const hot = behind || waiting;
   // The Studio of a place not registered yet (the hub lists only those): the last step offers to
   // register that one. A place never saved to Roblox has no id to register
   const unregistered = (state?.refused ?? []).find((r) => now - (r.at ?? 0) < STUDIO_FRESH_MS && /^[1-9]\d*$/.test(String(r.placeId ?? ""))) ?? null;
   return {
-    steps: CONNECT_STEPS.map((step) => ({ ...step, done: done[step.id], hot: step.id === "reopen" && hot })),
+    steps: CONNECT_STEPS.map((step) => ({ ...step, done: done[step.id], hot: step.id === "reopen" && hot,
+      ...(step.freshHow && !behind && waiting ? { hotHow: step.freshHow } : {}) })),
     unregistered,
   };
 }
@@ -79,4 +104,15 @@ export function pluginBehind(state, installed) {
   if (typeof installed !== "string" || !installed) return [];
   return (state?.sessions ?? []).filter((s) => s.studioConnected && stampOf(s, "studioPlugin") !== undefined && s.studioPlugin !== installed)
     .map((s) => ({ placeId: s.placeId, name: s.name ?? s.placeId, plugin: s.studioPlugin ?? null }));
+}
+
+/**
+ * The notice over a registered game while the plugin was just installed and no Studio is seen:
+ * a place open in Studio from before must be reopened (the case of a game registered in
+ * Settings, which never shows the checklist). Not shown while any Studio is seen: one on the old
+ * plugin gets pluginBehind's notice, one on the installed plugin ends it, and one whose plugin
+ * is unknown could not be cleared by a reopen.
+ */
+export function freshNotice(state, installed, fresh, now = Date.now()) {
+  return fresh === true && typeof installed === "string" && installed.length > 0 && (state?.places ?? []).length > 0 && studiosSeen(state, now).length === 0;
 }
