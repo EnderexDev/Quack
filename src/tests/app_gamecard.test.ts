@@ -248,7 +248,7 @@ test("app: Settings wires the card, the icons and Open in Roblox; every string i
   const settings = main.slice(main.indexOf("async function renderSettings("), main.indexOf("const placeInput"));
   assert.doesNotMatch(settings.slice(0, settings.indexOf("if (mine !== generation) return;")), /game-info/);
 
-  const rust = fs.readFileSync(path.join(app, "src-tauri", "src", "main.rs"), "utf8");
+  const rust = read("src-tauri/src/main.rs");
   assert.match(rust, /\n\s+open_game,\n/, "open_game is registered with Tauri");
   assert.match(rust, /"\/api\/game-info" => Duration::from_secs\(12\)/, "the relay waits for three 3 s reads");
 
