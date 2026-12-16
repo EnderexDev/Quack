@@ -7,7 +7,9 @@
  * Endpoints as measured on 16/12/26:
  *   apis.roblox.com/universes/v1/places/<place>/universe -> { universeId } (null: no such place, still 200)
  *   games.roblox.com/v1/games?universeIds=<u> -> { data: [{ id, name, creator: { name, type } }] }
- *     (an unknown universe answers id 0 and "[TITLE UNAVAILABLE]")
+ *     (an unknown universe, and a private one, answers id 0 and "[TITLE UNAVAILABLE]")
+ *   develop.roblox.com/v1/universes/<u> -> { id, name, privacyType: "Private" | "Public", creatorType, creatorName }
+ *     (no key needed, private universes included; an unknown universe answers 400)
  *   thumbnails.roblox.com/v1/games/icons?universeIds=<u>&size=150x150&format=Png
  *     -> { data: [{ targetId, state: "Completed", imageUrl: "https://tr.rbxcdn.com/..." }] }
  */
@@ -52,6 +54,8 @@ export interface GameInfo {
   universeId?: string;
   name?: string;
   creator?: { name: string; type: string };
+  /** Roblox says the game is private (only read for a game whose public listing has no name) */
+  private?: boolean;
   /** A data: URI (the app's CSP takes images only from itself and data:) */
   icon?: string;
 }
@@ -105,13 +109,35 @@ export async function lookupGame(env: { fetch: Fetch }, placeId: string): Promis
     iconData(env.fetch, universeId),
   ]);
   if (game.status === "fulfilled") {
-    // An unknown universe answers id 0 and "[TITLE UNAVAILABLE]": only the entry with our id counts
+    // An unknown or private universe answers id 0 and "[TITLE UNAVAILABLE]": only the entry with our id counts
     const entry = (game.value?.data ?? []).find((d: any) => String(d?.id) === universeId);
-    if (typeof entry?.name === "string" && entry.name) info.name = entry.name;
-    if (typeof entry?.creator?.name === "string") info.creator = { name: entry.creator.name, type: String(entry.creator.type ?? "") };
+    if (usable(entry?.name)) info.name = entry.name;
+    if (usable(entry?.creator?.name)) info.creator = { name: entry.creator.name, type: String(entry.creator.type ?? "") };
+  }
+  if (!info.name) {
+    // A private or unpublished game (a new user's first place) has no public listing; the
+    // universe's own page still says its name and creator without a key
+    try {
+      const body = await getJson(env.fetch, `https://develop.roblox.com/v1/universes/${universeId}`);
+      if (String(body?.id) === universeId) {
+        if (usable(body.name)) info.name = body.name;
+        if (!info.creator && usable(body.creatorName)) info.creator = { name: body.creatorName, type: String(body.creatorType ?? "") };
+        if (body.privacyType === "Private") info.private = true;
+      }
+    } catch {
+      // The card shows what it has
+    }
   }
   if (icon.status === "fulfilled" && icon.value) info.icon = icon.value;
   return info;
+}
+
+/** Roblox's stand-ins for a name it will not show */
+const PLACEHOLDERS = new Set(["[TITLE UNAVAILABLE]", "[UNKNOWN]", "[DESCRIPTION UNAVAILABLE]"]);
+
+/** A name worth showing: text, not empty, not one of Roblox's stand-ins */
+function usable(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "" && !PLACEHOLDERS.has(value.trim());
 }
 
 /**

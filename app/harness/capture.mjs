@@ -656,6 +656,7 @@ SHOTS.push(
 // Open in Roblox button that asks the app for that place's page
 const typePlace = (text) => `(() => { const p = document.querySelector('.set-form input'); p.focus(); p.value = ${JSON.stringify(text)}; p.dispatchEvent(new Event('input')); })()`;
 const nameField = "document.querySelector('.set-form input:nth-child(2)')";
+const FOUND_CARD = "(() => { const c = document.querySelector('.game-card.found img'); if (c) c.closest('.game-card').scrollIntoView({ block: 'end' }); return !!c; })()";
 const ROWS_DRAWN = "document.querySelectorAll('#set-games .place .game-icon img').length === 3 && [...document.querySelectorAll('#set-games .place .btn')].filter((b) => b.textContent === 'Open in Roblox').length === 3";
 SHOTS.push(
   { name: "set-game-card", query: "view=settings", size: WINDOW, ready: SET_READY,
@@ -670,6 +671,14 @@ SHOTS.push(
   { name: "set-game-card-typed", query: "view=settings", size: WINDOW, ready: SET_READY,
     then: `${setClick("games")}; ${nameField}.value = 'My test'; ${nameField}.dispatchEvent(new Event('input')); ${typePlace("55501234567890")}`,
     settle: setStill("document.querySelector('.game-card.found')"), check: `${nameField}.value === 'My test'` },
+  // A private or unpublished game (a new user's first place): its name and creator, marked private
+  // (the card sits under the fold at the window's size: scrolled into view)
+  { name: "set-game-card-private", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("66601234567890")}`, settle: setStill(FOUND_CARD),
+    check: `document.querySelector('.game-card b').textContent === 'My First Game' && document.querySelector('.game-card').textContent.includes('by NewDev · Private game') && ${nameField}.value === 'My First Game'` },
+  { name: "set-pt-game-card-private", query: "view=settings&lang=pt", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("66601234567890")}`, settle: setStill(FOUND_CARD),
+    check: "document.querySelector('.game-card').textContent.includes('de NewDev · Jogo privado')" },
   { name: "set-game-card-unknown", query: "view=settings", size: WINDOW, ready: SET_READY,
     then: `${setClick("games")}; ${typePlace("404404")}`, settle: setStill("document.querySelector('.game-card.unknown')"),
     check: `document.querySelector('.game-card').textContent.includes('Roblox has no place 404404') && ${nameField}.value === ''` },

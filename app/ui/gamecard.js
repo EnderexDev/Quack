@@ -27,7 +27,8 @@ export function cardView(answer, t) {
   return {
     kind: "found",
     title: info.name || t("gameUnnamed", { id: info.placeId }),
-    lines: [info.creator?.name ? t("gameBy", { name: info.creator.name }) : null, ids].filter(Boolean),
+    // A private game (a new user's unpublished place) says so next to its creator
+    lines: [[info.creator?.name ? t("gameBy", { name: info.creator.name }) : null, info.private === true ? t("gamePrivate") : null].filter(Boolean).join(" · ") || null, ids].filter(Boolean),
     icon: typeof info.icon === "string" && info.icon.startsWith("data:image/") ? info.icon : null,
   };
 }
