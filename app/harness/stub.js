@@ -8,7 +8,8 @@
 // &noGames=1, &onboarding=1 (a first run: no game, the tour never finished), &approval=1 (a write waiting for the user), &choice=folder|setup (a connection
 // waiting for a choice), &unfocused=1 (the window shown without the focus: body.idle),
 // &errors=examples (Anime Astral Copy's production errors: one of each shape, fixtures.js),
-// &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate").
+// &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate"),
+// &gameOffline=1 (Roblox unreachable: every /api/game-info answers offline).
 (() => {
   const params = new URLSearchParams(location.search);
   const F = window.__QUACK_FIXTURES;
@@ -49,6 +50,13 @@
     ? { online: false, error: "the hub is not answering" }
     : { online: true, state, approvals, approvalsAnswerable: true });
 
+  // As src/cloud/gameInfo.ts parsePlaceRef, for the harness's answers: an id or a roblox.com game link
+  const placeRef = (text) => {
+    const value = String(text ?? "").trim();
+    const id = /^\d+$/.test(value) ? value : value.match(/^(?:https?:\/\/)?(?:www\.|web\.|m\.)?roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?games\/(\d+)(?:[/?#]|$)/i)?.[1];
+    return id && !/^0+$/.test(id) ? id.replace(/^0+/, "") : null;
+  };
+
   function hubGet(path) {
     const url = new URL(path, "http://hub");
     const placeId = url.searchParams.get("placeId");
@@ -70,6 +78,12 @@
       case "/api/queue": return F.queue;
       case "/api/queue/settings": return { settings: F.queueSettings };
       case "/api/ai": return F.ai;
+      case "/api/game-info": {
+        const id = placeRef(placeId);
+        if (!id) throw new Error("placeId must be a place id or a roblox.com game link");
+        if (params.get("gameOffline")) return { placeId: id, state: "offline" };
+        return F.gameInfo[id] ?? { placeId: id, state: "unknown" };
+      }
       case "/api/setup-candidates": return { existing: [], folderName: url.searchParams.get("name") ?? "Game" };
       default: throw new Error(`harness: no answer for GET ${url.pathname}`);
     }
@@ -118,11 +132,13 @@
         state.places = state.places.filter((p) => p.placeId !== body.placeId);
         state.sessions = state.sessions.filter((s) => s.placeId !== body.placeId);
         break;
-      case "/api/registry":
-        if (!/^\d+$/.test(String(body.placeId)) || !body.folder) throw new Error("placeId and folder are required");
-        state.places = [...state.places.filter((p) => p.placeId !== body.placeId), { placeId: String(body.placeId), name: body.name, folder: body.folder, today: 0, conflicts: 0 }];
-        state.pending = state.pending.filter((c) => c.placeId !== String(body.placeId));
+      case "/api/registry": {
+        const id = placeRef(body.placeId);
+        if (!id || !body.folder) throw new Error("placeId and folder are required");
+        state.places = [...state.places.filter((p) => p.placeId !== id), { placeId: id, name: body.name, folder: body.folder, today: 0, conflicts: 0 }];
+        state.pending = state.pending.filter((c) => c.placeId !== id);
         break;
+      }
       case "/api/choice":
         state.pending = state.pending.filter((c) => c.id !== body.id);
         break;
@@ -178,6 +194,10 @@
     set_autostart: ({ enabled }) => enabled,
     editors: () => F.editors,
     open_path: () => null,
+    open_game: ({ placeId }) => {
+      if (!/^\d+$/.test(String(placeId))) throw new Error("not a place id");
+      return null;
+    },
     pick_folder: () => null,
     project_roots: () => ["E:\\Dev"],
     make_folder: () => null,

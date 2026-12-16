@@ -8,6 +8,7 @@ import { modelChoice, modelLabel, modelPill } from "./aiview.js";
 import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "./queueview.js";
 import { errorSubline } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
+import { cardView, lookupRunner, prefillName } from "./gamecard.js";
 
 const LOG_LINES_KEPT = 3000;
 const LOG_POLL_MS = 1000;
@@ -1926,6 +1927,81 @@ function searchUnits(section) {
     .flatMap((c) => (!c.classList.contains("field") && c.querySelector(":scope > .field, :scope > .place") ? [...c.children] : [c]));
 }
 
+/** A registered game's icon, empty until fillGameIcons gets it from Roblox */
+function gameIcon(placeId) {
+  return h("span", { class: "game-icon", dataset: { place: placeId }, "aria-hidden": "true" });
+}
+
+/** The icons of the registered games, after the rows are drawn: Settings never waits on Roblox */
+function fillGameIcons(list, mine) {
+  for (const slot of list.querySelectorAll(".game-icon[data-place]")) {
+    api.get(`/api/game-info?placeId=${encodeURIComponent(slot.dataset.place)}`).then((info) => {
+      if (mine !== generation || typeof info?.icon !== "string" || !info.icon.startsWith("data:image/")) return;
+      slot.replaceChildren(h("img", { src: info.icon, alt: "" }));
+      if (info.name) slot.title = info.name;
+    }).catch(() => {});
+  }
+}
+
+/** "Open in Roblox": the game's page in the default browser (main.rs open_game builds the URL) */
+function openInRoblox(place) {
+  return h("button", {
+    class: "btn press",
+    "aria-label": `${t("openInRoblox")} ${nameOf(place)}`,
+    onclick: () => invoke("open_game", { placeId: place.placeId }).catch(fail),
+  }, t("openInRoblox"));
+}
+
+/**
+ * The last card's answer and the text it answered: Settings redraws on every hub change, and a
+ * card drawn again as "looking up" grew back later, under a reader scrolled further down
+ */
+let lastGameCard = null;
+
+/**
+ * The card under the place id field: the game Roblox has for the id or link typed (gamecard.js),
+ * its name filled into Name unless the user typed one. Register never waits for it.
+ */
+function registerCard(placeInput, nameInput, mine) {
+  const card = h("div", { class: "game-card hidden", role: "status", "aria-live": "polite" });
+  // The name this card filled in last: still that, it is not the user's own
+  let filled = null;
+  const show = (answer) => {
+    if (mine !== generation) return;
+    if (!answer) {
+      card.className = "game-card hidden";
+      card.replaceChildren();
+      return;
+    }
+    if (answer.pending) {
+      card.className = "game-card pending";
+      card.replaceChildren(h("span", { class: "game-icon" }), h("div", { class: "grow" }, h("span", { class: "muted" }, t("gameLooking"))));
+      return;
+    }
+    const view = cardView(answer, t);
+    card.className = `game-card ${view.kind}`;
+    card.replaceChildren(
+      h("span", { class: "game-icon" }, view.icon ? h("img", { src: view.icon, alt: "" }) : null),
+      h("div", { class: "grow" }, view.title ? h("b", {}, view.title) : null, ...view.lines.map((line) => h("span", {}, line))));
+    const name = prefillName(nameInput.value, filled, answer.info);
+    if (name !== null) {
+      nameInput.value = name;
+      filled = name;
+    }
+  };
+  const run = lookupRunner(async (text) => {
+    const info = await api.get(`/api/game-info?placeId=${encodeURIComponent(text)}`);
+    lastGameCard = { text, answer: { info } };
+    return info;
+  }, show);
+  placeInput.addEventListener("input", () => run(placeInput.value));
+  // A form drawn again shows the card it had; a refusal's prefill asks at once
+  const text = placeInput.value.trim();
+  if (text && lastGameCard?.text === text) show(lastGameCard.answer);
+  else if (text) run(text);
+  return card;
+}
+
 async function renderSettings(target) {
   const s = state();
   const mine = generation;
@@ -1972,11 +2048,13 @@ async function renderSettings(target) {
       }
       await api.post("/api/unregister", { placeId: place.placeId }).then(() => toast(t("done"))).catch(fail);
     });
-    games.append(h("div", { class: "place" }, h("div", { class: "grow" }, h("b", {}, nameOf(place)), h("span", { class: "mono" }, `${place.placeId} · ${place.folder}`)), remove));
+    const icon = gameIcon(place.placeId);
+    games.append(h("div", { class: "place" }, icon, h("div", { class: "grow" }, h("b", {}, nameOf(place)), h("span", { class: "mono" }, `${place.placeId} · ${place.folder}`)), openInRoblox(place), remove));
   }
+  fillGameIcons(games, mine);
   if (!s?.places.length) games.append(h("p", { class: "note" }, t("noGames")));
 
-  const placeInput = h("input", { class: "field-input mono", placeholder: t("placeId"), value: ui.register?.placeId ?? "", inputmode: "numeric", "aria-label": t("placeId") });
+  const placeInput = h("input", { class: "field-input mono", placeholder: t("placeIdOrLink"), value: ui.register?.placeId ?? "", "aria-label": t("placeIdOrLink") });
   const nameInput = h("input", { class: "field-input", placeholder: t("name"), value: ui.register?.placeName ?? "", "aria-label": t("name") });
   let folder = null;
   const folderLabel = h("span", { class: "mono muted grow set-folder" }, t("noFolder"));
@@ -2005,6 +2083,7 @@ async function renderSettings(target) {
   const form = h("div", { class: "set-form" },
     h("span", { class: "set-sub" }, t("setAddGame")),
     h("div", { class: "set-pair" }, placeInput, nameInput),
+    registerCard(placeInput, nameInput, mine),
     h("div", { class: "row" }, choose, folderLabel, save));
 
   const lang = (code, label) => h("button", {

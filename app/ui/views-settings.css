@@ -73,6 +73,16 @@
 .set-sub { font-size: 0.78125rem; font-weight: 650; color: var(--text-soft); }
 .set-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.625rem; }
 .set-folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A game's icon from Roblox (a data: image the hub fetched): a plain tile until it arrives */
+.game-icon { flex: none; width: 2rem; height: 2rem; border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; }
+.game-icon img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* The game behind the id or link typed, before Register */
+.game-card { display: flex; align-items: center; gap: 0.75rem; padding: 0.625rem 0.75rem; border-radius: var(--r-sm); background: var(--surface-1); border: 1px solid var(--line); }
+.game-card .game-icon { width: 3rem; height: 3rem; }
+.game-card b { display: block; color: var(--text); font-size: 0.84375rem; }
+.game-card .grow > span { display: block; color: var(--muted); font-size: 0.75rem; overflow-wrap: anywhere; }
+.game-card.unknown .grow > span, .game-card.bad .grow > span { color: var(--warn); }
+.game-card.unknown .game-icon, .game-card.offline .game-icon, .game-card.bad .game-icon { display: none; }
 
 /* Fields: a number, the Open Cloud key and its owner's id */
 .field-input.set-num { width: 6rem; text-align: right; }
