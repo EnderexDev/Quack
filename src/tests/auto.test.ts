@@ -615,6 +615,7 @@ test("linked games: kept in automation-dev.json with the place's settings, a wri
   const good = fs.readFileSync(file, "utf8");
   fs.writeFileSync(file, good.slice(0, -5));
   assert.throws(() => writeLinkedGames(file, "555", []), /not valid JSON/);
+  assert.deepEqual(readLinkedGames(file), {}, "nothing to read, and not kept: the next read tries again");
   assert.equal(fs.readFileSync(file, "utf8"), good.slice(0, -5), "left as it was");
   fs.writeFileSync(file, good);
   // A long name is cut; a caller cannot change the cached list

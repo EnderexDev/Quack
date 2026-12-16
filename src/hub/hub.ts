@@ -25,7 +25,7 @@ import { HubAutomation } from "../auto/hubAuto.js";
 import { HubTests } from "../quacktest/hubTests.js";
 import { AUTO_FEATURES, autoSettingsPath, flavorFile, type AutoFeature, type AutoPatch } from "../auto/settings.js";
 import { ErrorsWatch } from "../auto/errorsWatch.js";
-import { LINKED_MAX, readLinkedGames, writeLinkedGames } from "../auto/linkedGames.js";
+import { LINKED_MAX, readLinkedGames, updateLinkedGames } from "../auto/linkedGames.js";
 import { GameInfoCache, parsePlaceRef } from "../cloud/gameInfo.js";
 import type { PrecommitEntry } from "../auto/precommit.js";
 
@@ -819,10 +819,12 @@ export class QuackHub {
     if (info.state !== "found" || !info.universeId) throw new ApiError(503, "Roblox could not be asked which game that is; try again in a moment");
     const ownUniverse = this.errorsWatch.view(placeId).universeId ?? own.universeId;
     if (info.universeId === ownUniverse) throw new ApiError(400, "that is this game's own experience: its errors are already here");
-    const list = readLinkedGames(this.autoSettingsFile)[placeId] ?? [];
-    if (list.some((g) => g.universeId === info.universeId)) throw new ApiError(400, `${info.name ?? `place ${ref}`} is already linked`);
-    if (list.length >= LINKED_MAX) throw new ApiError(400, `at most ${LINKED_MAX} games are linked to one`);
-    writeLinkedGames(this.autoSettingsFile, placeId, [...list, { placeId: ref, universeId: info.universeId, name: info.name ?? `Place ${ref}` }]);
+    // From the file as it is now: a list read from a cache, or a read that failed, never overwrites the saved one
+    updateLinkedGames(this.autoSettingsFile, placeId, (list) => {
+      if (list.some((g) => g.universeId === info.universeId)) throw new ApiError(400, `${info.name ?? `place ${ref}`} is already linked`);
+      if (list.length >= LINKED_MAX) throw new ApiError(400, `at most ${LINKED_MAX} games are linked to one`);
+      return [...list, { placeId: ref, universeId: info.universeId!, name: info.name ?? `Place ${ref}` }];
+    });
     if (this.auto.enabled("errors", placeId)) void this.errorsWatch.check(placeId, info.universeId).catch(() => {});
     return this.errorsWatch.games(placeId);
   }
@@ -1186,8 +1188,7 @@ export class QuackHub {
             this.folderOf(placeId);
             const universe = typeof body.universe === "string" && /^\d+$/.test(body.universe) ? body.universe : null;
             if (!universe) throw new ApiError(400, "universe must be a universe id");
-            const list = readLinkedGames(this.autoSettingsFile)[placeId!] ?? [];
-            writeLinkedGames(this.autoSettingsFile, placeId!, list.filter((g) => g.universeId !== universe));
+            updateLinkedGames(this.autoSettingsFile, placeId!, (list) => list.filter((g) => g.universeId !== universe));
             this.errorsWatch.forget(placeId!, universe);
             return send(200, { games: this.errorsWatch.games(placeId!) });
           }

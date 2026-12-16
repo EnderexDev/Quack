@@ -59,7 +59,9 @@ test("a test profile keeps the app away from the installed one", () => {
   // writes through alert_approval
   const poll = body(main, "fn poll_loop(app: AppHandle) {");
   assert.doesNotMatch(poll, /\.notification\(\)/);
-  assert.equal([...poll.matchAll(/notify_user\(&app, /g)].length, 3);
+  // A new conflict, a new production error, a key that cannot read a game's errors, and the same
+  // for a linked game (16/12/26)
+  assert.equal([...poll.matchAll(/notify_user\(&app, /g)].length, 4);
   const testWindow = body(main, "fn test_window(app: &AppHandle, config:");
   assert.match(testWindow, /config\.focus = false;\n\s+config\.focusable = false;/);
   // Off every screen (04/12/26: tao drops a start on no monitor and opens the window on screen):
