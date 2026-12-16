@@ -419,6 +419,8 @@ fn hub_call(port: u16, method: &str, path: &str, body: Option<&Value>) -> Result
 fn hub_timeout(path: &str) -> Duration {
     match path.split(['?', '#']).next().unwrap_or(path) {
         "/api/queue/unstick" => Duration::from_secs(45),
+        // Roblox's public web, three reads of 3 s at most in a row (src/cloud/gameInfo.ts)
+        "/api/game-info" => Duration::from_secs(12),
         _ => Duration::from_secs(5),
     }
 }
@@ -1596,6 +1598,34 @@ async fn open_path(app: AppHandle, path: String, editor: bool) -> Result<(), Str
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/** A game's page on roblox.com, only for a place id (digits): nothing else reaches the shell */
+fn game_url(place_id: &str) -> Option<String> {
+    let ok = !place_id.is_empty() && place_id.len() <= 20 && place_id.bytes().all(|b| b.is_ascii_digit()) && place_id.bytes().any(|b| b != b'0');
+    ok.then(|| format!("https://www.roblox.com/games/{place_id}"))
+}
+
+/** "Open in Roblox": the game's page in the default browser */
+#[tauri::command]
+async fn open_game(place_id: String) -> Result<(), String> {
+    let url = game_url(&place_id).ok_or("not a place id")?;
+    tauri::async_runtime::spawn_blocking(move || Command::new("explorer").arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod game_url_tests {
+    use super::game_url;
+
+    #[test]
+    fn only_a_place_id_makes_a_url() {
+        assert_eq!(game_url("122779716334700").as_deref(), Some("https://www.roblox.com/games/122779716334700"));
+        for bad in ["", "0", "000", "12a", "https://evil.example", "1 2", "1&calc", "123456789012345678901"] {
+            assert_eq!(game_url(bad), None, "{bad}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -3211,6 +3241,7 @@ fn main() {
             cloud_settings,
             editors,
             open_path,
+            open_game,
             show_main,
             hide_window,
             tray_fit,

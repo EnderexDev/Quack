@@ -25,6 +25,7 @@ import { HubAutomation } from "../auto/hubAuto.js";
 import { HubTests } from "../quacktest/hubTests.js";
 import { AUTO_FEATURES, autoSettingsPath, flavorFile, type AutoFeature, type AutoPatch } from "../auto/settings.js";
 import { ErrorsWatch } from "../auto/errorsWatch.js";
+import { GameInfoCache, parsePlaceRef } from "../cloud/gameInfo.js";
 import type { PrecommitEntry } from "../auto/precommit.js";
 
 /**
@@ -370,6 +371,7 @@ export class QuackHub {
       approve: options.cloud?.approve ?? this.approvals.approver(),
       log: (line) => this.log(line),
     };
+    this.gameInfo = new GameInfoCache(this.cloud.env);
     this.errorsWatch = new ErrorsWatch({
       file: options.auto?.errorsFile ?? flavorFile(options.registryFile, "production-errors"),
       env: this.cloud.env,
@@ -382,6 +384,8 @@ export class QuackHub {
 
   /** The alert of a new production error, an hour apart per place */
   readonly errorsWatch: ErrorsWatch;
+  /** Roblox's public game info (name, creator, icon) for Settings' register card and game rows */
+  private readonly gameInfo: GameInfoCache;
 
   private readonly cloud: CloudContext;
   /** The writes waiting for the user's answer in the app, and the token only the app holds */
@@ -964,6 +968,13 @@ export class QuackHub {
             this.folderOf(placeId);
             return send(200, this.auto.panel(placeId!));
           }
+          case "/api/game-info": {
+            // A place id or a pasted roblox.com link; no Open Cloud key (src/cloud/gameInfo.ts)
+            const placeId = parsePlaceRef(q.get("placeId"));
+            if (!placeId) throw new ApiError(400, "placeId must be a place id or a roblox.com game link");
+            this.gameInfo.get(placeId).then((info) => send(200, info), fail);
+            return;
+          }
           case "/api/production-errors": {
             const placeId = q.get("placeId");
             this.folderOf(placeId);
@@ -1257,8 +1268,10 @@ export class QuackHub {
         return;
       }
       case "/api/registry": {
-        const { placeId, folder, name } = body;
-        if (typeof placeId !== "string" || !/^\d+$/.test(placeId) || placeId === "0") throw new ApiError(400, "placeId must be a place id");
+        const { folder, name } = body;
+        // A pasted roblox.com link registers its place, the same as the id
+        const placeId = parsePlaceRef(body.placeId);
+        if (!placeId) throw new ApiError(400, "placeId must be a place id or a roblox.com game link");
         if (typeof folder !== "string" || !path.isAbsolute(folder)) throw new ApiError(400, "folder must be an absolute path");
         if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ApiError(400, `folder ${folder} does not exist`);
         if (name !== undefined && typeof name !== "string") throw new ApiError(400, "name must be text");

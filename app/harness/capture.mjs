@@ -595,6 +595,44 @@ SHOTS.push(
     check: "Math.abs(document.querySelector('.set-list').scrollTop - window.__keptTop) < 2 && document.querySelector('.set-index .on')?.dataset.sec === 'auto' && document.activeElement !== document.querySelector('.set-form input') && document.querySelector('.set-form input').value === '77001234567890'" },
 );
 
+// Registering with a preview (Spec 16/12/26, section 1): a pasted roblox.com link shows the game's
+// card (icon, name, creator, universe) and fills Name; each registered game has its icon and an
+// Open in Roblox button that asks the app for that place's page
+const typePlace = (text) => `(() => { const p = document.querySelector('.set-form input'); p.focus(); p.value = ${JSON.stringify(text)}; p.dispatchEvent(new Event('input')); })()`;
+const nameField = "document.querySelector('.set-form input:nth-child(2)')";
+const ROWS_DRAWN = "document.querySelectorAll('#set-games .place .game-icon img').length === 3 && [...document.querySelectorAll('#set-games .place .btn')].filter((b) => b.textContent === 'Open in Roblox').length === 3";
+SHOTS.push(
+  { name: "set-game-card", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon?gameSetTypeId=1")}`,
+    settle: setStill("document.querySelector('.game-card.found img')"),
+    check: `${ROWS_DRAWN} && document.querySelector('.game-card b').textContent === 'Tower Tycoon' && document.querySelector('.game-card').textContent.includes('by Brick Forge Games') && document.querySelector('.game-card').textContent.includes('universe 7055566677') && ${nameField}.value === 'Tower Tycoon' && ${SET_NO_BRAND}` },
+  { name: "set-pt-game-card", query: "view=settings&lang=pt", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com/pt/games/55501234567890/")}`,
+    settle: setStill("document.querySelector('.game-card.found img')"),
+    check: `document.querySelector('.game-card').textContent.includes('de Brick Forge Games') && [...document.querySelectorAll('#set-games .place .btn')].filter((b) => b.textContent === 'Abrir no Roblox').length === 3` },
+  // A name the user typed is kept; the card still shows the game
+  { name: "set-game-card-typed", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${nameField}.value = 'My test'; ${nameField}.dispatchEvent(new Event('input')); ${typePlace("55501234567890")}`,
+    settle: setStill("document.querySelector('.game-card.found')"), check: `${nameField}.value === 'My test'` },
+  { name: "set-game-card-unknown", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("404404")}`, settle: setStill("document.querySelector('.game-card.unknown')"),
+    check: `document.querySelector('.game-card').textContent.includes('Roblox has no place 404404') && ${nameField}.value === ''` },
+  { name: "set-game-card-offline", query: "view=settings&gameOffline=1", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("55501234567890")}`, settle: setStill("document.querySelector('.game-card.offline')"),
+    check: "document.querySelector('.game-card').textContent.includes('Could not reach Roblox')" },
+  { name: "set-game-card-bad", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com.evil.com/games/123")}`, settle: setStill("document.querySelector('.game-card.bad')"),
+    check: "document.querySelector('.game-card').textContent.includes('Paste a place id or a roblox.com/games link')" },
+  // The second game's button opens the second game's page, and nothing else is asked
+  { name: "set-game-open", query: "view=settings", size: WINDOW, ready: `${SET_READY} && ${ROWS_DRAWN}`,
+    then: `${setClick("games")}; [...document.querySelectorAll('#set-games .place .btn')].filter((b) => b.textContent === 'Open in Roblox')[1].click()`,
+    settle: setStill(setCalled("c === 'open_game'")),
+    check: `window.__harness.calls.filter((c) => c.command === 'open_game').map((c) => c.args.placeId).join() === '138530444532741'` },
+  { name: "set-game-card-820", query: "view=settings", size: SMALL, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://web.roblox.com/games/55501234567890/Tower-Tycoon/")}`,
+    settle: setStill("document.querySelector('.game-card.found img')"), check: ROWS_DRAWN },
+);
+
 // The model pill says the menu's name for the model ("Opus"), or the default with none known; an
 // older hub's single infraWaitSec still draws the queue card
 SHOTS.push(

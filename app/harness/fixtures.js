@@ -183,8 +183,19 @@
     ],
   };
 
+  // /api/game-info (src/cloud/gameInfo.ts): Roblox's public data for a place, the icon a data: URI
+  const tile = (a, b, letter) => `data:image/svg+xml;base64,${btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="150" height="150" fill="url(#g)"/><text x="75" y="98" font-family="Segoe UI, sans-serif" font-size="72" font-weight="700" fill="#fff" text-anchor="middle">${letter}</text></svg>`)}`;
+  const gameInfo = {
+    "122779716334700": { placeId: "122779716334700", state: "found", universeId: "7012345678", name: "ANIME ASTRAL COPY", creator: { name: "StarX Studio", type: "Group" }, icon: tile("#7b3fe4", "#f25fa8", "A") },
+    "138530444532741": { placeId: "138530444532741", state: "found", universeId: "7098765432", name: "PA", creator: { name: "Enderex", type: "User" }, icon: tile("#1f8f6a", "#7fd36b", "P") },
+    "98112345678901": { placeId: "98112345678901", state: "found", universeId: "7011122233", name: "Quack Lab", creator: { name: "Enderex", type: "User" }, icon: tile("#e0a21b", "#ff6b3d", "Q") },
+    "55501234567890": { placeId: "55501234567890", state: "found", universeId: "7055566677", name: "Tower Tycoon", creator: { name: "Brick Forge Games", type: "Group" }, icon: tile("#2f6fe0", "#36c6d9", "T") },
+    "77001234567890": { placeId: "77001234567890", state: "found", universeId: "7077788899", name: "Obby Rush", creator: { name: "Jumpy Studio", type: "Group" }, icon: tile("#d6364f", "#ff9b3d", "O") },
+  };
+
   window.__QUACK_FIXTURES = {
     state,
+    gameInfo,
     logs: { "122779716334700": astralLog, "138530444532741": `${daemon("11:40:02.100", "info", "Watching E:\\Dev\\Scratch\\PA")}\n${daemon("11:52:13.448", "info", "Studio disconnected")}\n` },
     merges,
     conflict,
