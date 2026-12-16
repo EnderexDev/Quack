@@ -723,6 +723,27 @@ SHOTS.push(
     check: "!document.querySelector('.elink').textContent.includes('Restart hub')" },
 );
 
+// The same older hub while an app update waits (&update=1.0.41): the Restart hub bar gives way to
+// Install and restart (main.js renderUpdate), and installing restarts the hub (main.rs
+// finish_update), so the two lines name that button instead of one the window does not show
+const INSTALL_BAR = "!document.getElementById('appUpdate').classList.contains('hidden') && document.getElementById('hubUpdate').classList.contains('hidden')";
+SHOTS.push(
+  { name: "old-hub-update-card", query: "view=settings&oldHubApis=1&update=1.0.41", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon")}`, settle: setStill(OLD_CARD),
+    check: `${INSTALL_BAR} && document.querySelector('.game-card.restart').textContent.includes('"Install and restart"') && !document.querySelector('.game-card').textContent.includes('Restart hub')` },
+  { name: "old-hub-update-card-pt-820", query: "view=settings&oldHubApis=1&update=1.0.41&lang=pt", size: SMALL, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com/pt/games/55501234567890/")}`, settle: setStill(OLD_CARD),
+    check: `${INSTALL_BAR} && document.querySelector('.game-card.restart').textContent.includes('"Instalar e reiniciar"') && !document.querySelector('.game-card').textContent.includes('Reiniciar hub')` },
+  { name: "old-hub-update-linked", query: "view=analysis&oldHubApis=1&update=1.0.41", size: WINDOW, ready: LINK_SHOWN,
+    check: `${INSTALL_BAR} && document.querySelector('.elink').textContent.includes('"Install and restart"') && !document.querySelector('.elink').textContent.includes('Restart hub')` },
+  // The update arrives with the screen open: the line follows the bar on the next state tick, and
+  // the screen is not drawn again (a half-typed register form would be lost)
+  { name: "old-hub-update-arrives", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
+    then: "(() => { window.__sameLink = document.querySelector('.elink'); window.__harness.emit('update-ready', { version: '1.0.41' }); window.__harness.emit('hub-state', window.__harness.hubState()); })()",
+    settle: `(() => { const ok = ${INSTALL_BAR} && document.querySelector('.elink')?.textContent.includes('"Install and restart"'); if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()`,
+    check: "document.querySelector('.elink') === window.__sameLink && !document.querySelector('.elink').textContent.includes('Restart hub')" },
+);
+
 // The model pill says the menu's name for the model ("Opus"), or the default with none known; an
 // older hub's single infraWaitSec still draws the queue card
 SHOTS.push(

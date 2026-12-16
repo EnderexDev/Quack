@@ -43,3 +43,16 @@ export function placeIdOf(text) {
   if (parts[0]?.toLowerCase() !== "games" || !/^\d{1,20}$/.test(parts[1] ?? "") || /^0+$/.test(parts[1])) return null;
   return parts[1].replace(/^0+/, "");
 }
+
+/** Each restart line's wording for when an app update waits (i18n.js, right after its own key) */
+const UPDATE_LINES = { gameNeedsRestart: "gameNeedsUpdate", errorsLinkedNeedsRestart: "errorsLinkedNeedsUpdate" };
+
+/**
+ * A line asking for the restart that brings what the hub lacks, naming the button the window
+ * shows. While an app update waits (`update`, main.js ui.update) the Restart hub bar is hidden
+ * (renderUpdate) and Install and restart takes its place: installing restarts the hub with the
+ * new version (main.rs install_update, then finish_update), so the line names that button.
+ */
+export function restartLine(key, update, t) {
+  return update && UPDATE_LINES[key] ? t(UPDATE_LINES[key], { install: t("installUpdate") }) : t(key, { restart: t("restartHub") });
+}

@@ -2,6 +2,8 @@
 // typed so far (src/cloud/gameInfo.ts), as text the form draws. No DOM here, so the node tests
 // run it as the page does (src/tests/app_gamecard.test.ts).
 
+import { restartLine } from "./oldhub.js";
+
 /** The pause after the last key before Roblox is asked */
 export const LOOKUP_DELAY_MS = 400;
 
@@ -10,13 +12,13 @@ const BAD_REF = /^placeId must be/;
 
 /**
  * The card for one answer. `answer` is { info } (the hub's GameInfo) or { error } (the message of
- * a failed call) or { restart: true } (the hub cannot look games up): { kind, title?, lines[],
+ * a failed call) or { restart: true, update? } (the hub cannot look games up; `update` an app update waiting): { kind, title?, lines[],
  * icon? }, kind one of found, unknown, offline, bad, restart.
  */
 export function cardView(answer, t) {
   // A hub left running by an older install has no /api/game-info (oldhub.js): the card says the
   // hub needs a restart, never that Roblox could not be reached
-  if (answer?.restart) return { kind: "restart", lines: [t("gameNeedsRestart", { restart: t("restartHub") })] };
+  if (answer?.restart) return { kind: "restart", lines: [restartLine("gameNeedsRestart", answer.update, t)] };
   if (answer?.error !== undefined) {
     return BAD_REF.test(String(answer.error)) ? { kind: "bad", lines: [t("gameBadRef")] } : { kind: "offline", lines: [t("gameOffline")] };
   }

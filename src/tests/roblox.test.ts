@@ -1276,6 +1276,9 @@ test("products and passes: pages read through, create puts a product on sale and
       const refused = await run("product", "list", "666");
       assert.equal(refused.code, 1);
       assert.match(refused.out, /Roblox refused the key \(HTTP 403.*It needs developer-product:read/);
+      // The sentence ends whole (it ended "for the experience named" with no name until 16/12/26)
+      assert.match(refused.out, /It needs developer-product:read, for this experience: the user adds it to the key in the Creator Hub \(Open Cloud, API Keys\)/);
+      assert.doesNotMatch(refused.out, /experience named/);
       assert.match((await run("gamepass", "create", "666", "--name", "P", "--price", "1")).out, /It needs game-pass:write/);
     });
   } finally {

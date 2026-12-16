@@ -9,7 +9,7 @@ import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "
 import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 import { cardView, lookupRunner, prefillName } from "./gamecard.js";
-import { GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf } from "./oldhub.js";
+import { GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf, restartLine } from "./oldhub.js";
 import { connectChecklist, pluginBehind } from "./connect.js";
 import { freshNotice, freshPlugin, pluginLoaded } from "./connect.js";
 
@@ -436,6 +436,8 @@ let restartArmed = false;
 let restarting = false;
 let disarmTimer;
 function renderUpdate() {
+  // The lines elsewhere that point at this bar (or at Install and restart in its place) follow it
+  restartLines();
   const bar = document.getElementById("hubUpdate");
   // A hub from before build ids reports none: that one is outdated too. Not shown while a new
   // version waits: installing it restarts the hub anyway
@@ -477,6 +479,18 @@ function renderUpdate() {
     renderUpdate();
   });
   bar.replaceChildren(h("span", { class: "pill brand" }, t("updateLabel")), h("span", { class: "grow" }, outdated ? t("hubOutdated") : t("approvalNeedsRestart")), restart);
+}
+
+/**
+ * The lines asking for a restart against an older hub (data-restart: their i18n key) follow the
+ * bar over them: Restart hub, or Install and restart once an update waits (oldhub.js
+ * restartLine). Rewritten in place, so an update arriving never redraws a half-typed form.
+ */
+function restartLines() {
+  for (const line of document.querySelectorAll("[data-restart]")) {
+    const text = restartLine(line.dataset.restart, ui.update, t);
+    if (line.textContent !== text) line.textContent = text;
+  }
 }
 
 /**
@@ -1078,14 +1092,15 @@ function renderErrorTabs(row, list, current, pick) {
  * remove button, and a field taking a place id or a roblox.com link. The hub resolves the game
  * (src/hub/hub.ts linkGame) and refuses what it cannot link, with the reason. `changed` redraws
  * the errors card; `update(view)` takes the list from the hub's answer. Against a hub that lacks
- * linked games (oldhub.js) it is one line asking for Restart hub instead
+ * linked games (oldhub.js) it is one line asking for Restart hub instead (Install and restart
+ * while an app update waits)
  */
 function linkedErrorsSlot(placeId, changed) {
   if (!hubLacks(state(), LINKED_ERRORS)) return linkedErrorsField(placeId, changed);
   // A hub left running by an older install cannot link games (its /api/production-errors/link is
   // a 404): one line saying a restart brings it, in place of a field whose Add would fail
   const node = h("div", { class: "elink" },
-    h("div", { class: "elink-head" }, h("span", { class: "label" }, t("errorsLinked")), h("span", { class: "elink-restart" }, t("errorsLinkedNeedsRestart", { restart: t("restartHub") }))));
+    h("div", { class: "elink-head" }, h("span", { class: "label" }, t("errorsLinked")), h("span", { class: "elink-restart", "data-restart": "errorsLinkedNeedsRestart" }, restartLine("errorsLinkedNeedsRestart", ui.update, t))));
   return { node, update: () => {} };
 }
 
@@ -2182,7 +2197,7 @@ function registerCard(placeInput, nameInput, mine) {
     card.className = `game-card ${view.kind}`;
     card.replaceChildren(
       h("span", { class: "game-icon" }, view.icon ? h("img", { src: view.icon, alt: "" }) : null),
-      h("div", { class: "grow" }, view.title ? h("b", {}, view.title) : null, ...view.lines.map((line) => h("span", {}, line))));
+      h("div", { class: "grow" }, view.title ? h("b", {}, view.title) : null, ...view.lines.map((line) => h("span", view.kind === "restart" ? { "data-restart": "gameNeedsRestart" } : {}, line))));
     const name = prefillName(nameInput.value, filled, answer.info);
     if (name !== null) {
       nameInput.value = name;
@@ -2194,7 +2209,7 @@ function registerCard(placeInput, nameInput, mine) {
   if (hubLacks(state(), GAME_INFO)) {
     const local = () => {
       const typed = placeInput.value.trim();
-      show(!typed ? null : placeIdOf(typed) ? { restart: true } : { error: "placeId must be a place id or a roblox.com game link" });
+      show(!typed ? null : placeIdOf(typed) ? { restart: true, update: ui.update } : { error: "placeId must be a place id or a roblox.com game link" });
     };
     placeInput.addEventListener("input", local);
     local();

@@ -77,7 +77,8 @@ export async function cloudRequest(env: RobloxEnv, request: CloudRequest): Promi
       continue;
     }
     if (response.status === 401 || response.status === 403) {
-      throw new RobloxError(`${request.what}: Roblox refused the key (HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ""}). It needs ${request.permission}, for the experience named`);
+      // `what` names the experience (universe N); the sentence ends as http.ts's refusal does
+      throw new RobloxError(`${request.what}: Roblox refused the key (HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ""}). It needs ${request.permission}, for this experience: the user adds it to the key in the Creator Hub (Open Cloud, API Keys)`);
     }
     if (response.status === 404) throw new RobloxError(`${request.what}: not found (404)${text ? ` ${text.slice(0, 200)}` : ""}`);
     if (!response.ok) {
