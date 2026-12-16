@@ -18,6 +18,8 @@ has release notes with the details and the source commits.
 
 - The whole app is about 10% more compact: text, spacing and controls shrink together.
 - The Studio plugin now tells the hub its version, so this update asks once to reopen your places.
+- Right after Quack installs or updates the Studio plugin, the reopen step of the connect checklist turns amber, and with games registered a notice asks you to close and reopen any place already open in Studio. Both go away once a Studio connects with the installed plugin.
+- When the hub left running is older than the app, the game card in Settings and "Also show errors from" in Analysis ask you to use Restart hub instead of failing, and registering a game by its roblox.com link works against that hub too.
 
 ## [1.0.58] - 2026-12-15
 
