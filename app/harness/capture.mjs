@@ -689,6 +689,31 @@ SHOTS.push(
     settle: setStill("document.querySelector('.game-card.found img')"), check: ROWS_DRAWN },
 );
 
+// A hub left running by the previous install (&oldHubApis=1: no /api/game-info, no linked games,
+// /api/registry takes only an id). The card says the hub needs a restart instead of blaming
+// Roblox, a pasted link still registers (the app sends its id), the linked games field is one
+// line, and once the restarted hub lists both capabilities the field comes back by itself
+const OLD_CARD = "(() => { const c = document.querySelector('.game-card:not(.pending):not(.hidden)'); if (c) c.scrollIntoView({ block: 'end' }); return !!c; })()";
+const LINK_SHOWN = "(() => { const p = document.querySelectorAll('.apanel')[1]; const ok = !!p && !!p.querySelector('.elink'); if (ok) p.scrollIntoView({ block: 'end' }); return ok; })()";
+SHOTS.push(
+  { name: "old-hub-card", query: "view=settings&oldHubApis=1", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon")}`, settle: setStill(OLD_CARD),
+    check: "document.querySelector('.game-card.restart') && document.querySelector('.game-card').textContent.includes('Restart hub') && !document.querySelector('.game-card').textContent.includes('Roblox') && document.querySelectorAll('#set-games .game-icon img').length === 0" },
+  { name: "old-hub-card-pt-820", query: "view=settings&oldHubApis=1&lang=pt", size: SMALL, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com/pt/games/55501234567890/")}`, settle: setStill(OLD_CARD),
+    check: "document.querySelector('.game-card.restart') && document.querySelector('.game-card').textContent.includes('Reiniciar hub')" },
+  { name: "old-hub-register-link", query: "view=settings&oldHubApis=1&picked=E:%5CDev%5CTowerTycoon", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon")}; document.querySelector('.set-form input:nth-child(2)').value = 'Tower Tycoon'; [...document.querySelectorAll('.set-form .btn')].find((b) => b.textContent === 'Choose folder').click(); setTimeout(() => [...document.querySelectorAll('.set-form .btn')].find((b) => b.textContent === 'Register').click(), 300)`,
+    settle: setStill(setCalled("c === 'hub_post' && a.path === '/api/registry'")),
+    check: "(() => { const c = window.__harness.calls.filter((x) => x.command === 'hub_post' && x.args.path === '/api/registry'); return c.length === 1 && c[0].args.body.placeId === '55501234567890' && window.__harness.hubState().state.places.some((p) => p.placeId === '55501234567890'); })()" },
+  { name: "old-hub-linked", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
+    check: "!document.querySelector('.elink input') && document.querySelector('.elink').textContent.includes('Restart hub')" },
+  { name: "old-hub-linked-restarted", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
+    then: "(() => { const s = window.__harness.hubState(); s.state.capabilities.push('game-info', 'linked-errors'); window.__harness.emit('hub-state', s); })()",
+    settle: "(() => { const ok = !!document.querySelector('.elink input'); if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    check: "!document.querySelector('.elink').textContent.includes('Restart hub')" },
+);
+
 // The model pill says the menu's name for the model ("Opus"), or the default with none known; an
 // older hub's single infraWaitSec still draws the queue card
 SHOTS.push(

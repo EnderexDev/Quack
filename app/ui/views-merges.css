@@ -137,3 +137,5 @@
 .elink-x .ico { width: 0.625rem; height: 0.625rem; }
 .elink-row { display: flex; gap: 0.5rem; }
 .elink-row .field-input { flex: 1; max-width: 24rem; }
+/* A hub left running by an older install cannot link games: one line instead of the field (oldhub.js) */
+.elink-restart { color: var(--warn); font-size: 0.75rem; }

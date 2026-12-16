@@ -10,9 +10,13 @@ const BAD_REF = /^placeId must be/;
 
 /**
  * The card for one answer. `answer` is { info } (the hub's GameInfo) or { error } (the message of
- * a failed call): { kind, title?, lines[], icon? }, kind one of found, unknown, offline, bad.
+ * a failed call) or { restart: true } (the hub cannot look games up): { kind, title?, lines[],
+ * icon? }, kind one of found, unknown, offline, bad, restart.
  */
 export function cardView(answer, t) {
+  // A hub left running by an older install has no /api/game-info (oldhub.js): the card says the
+  // hub needs a restart, never that Roblox could not be reached
+  if (answer?.restart) return { kind: "restart", lines: [t("gameNeedsRestart", { restart: t("restartHub") })] };
   if (answer?.error !== undefined) {
     return BAD_REF.test(String(answer.error)) ? { kind: "bad", lines: [t("gameBadRef")] } : { kind: "offline", lines: [t("gameOffline")] };
   }

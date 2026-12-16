@@ -20,6 +20,10 @@
 // &freshPlugin=1: the app just installed the plugin there (settings pluginChanged, main.rs
 // install_plugin), so the reopen step and notice ask even with no Studio seen; &noStudio=1: no
 // Studio connected to any game.
+// &oldHubApis=1: the hub left running by the previous install (before game info and linked games):
+// /api/state lists neither capability, /api/game-info and /api/production-errors/link answer its
+// 404 "not found", and /api/registry takes only a bare place id (hub.ts before 5bd8223). Its
+// build is not the app's, so the Restart hub bar shows over the screens.
 (() => {
   const params = new URLSearchParams(location.search);
   const F = window.__QUACK_FIXTURES;
@@ -232,7 +236,7 @@
   }
 
   const commands = {
-    app_info: () => ({ version: "1.0.40", build: params.get("hubOld") ? "newer01" : state.build, flavor: params.get("flavor") === "dev" ? "dev" : "official" }),
+    app_info: () => ({ version: "1.0.40", build: params.get("hubOld") || params.get("oldHubApis") ? "newer01" : state.build, flavor: params.get("flavor") === "dev" ? "dev" : "official" }),
     update_status: () => ({ ready: params.get("update") || null }),
     check_update: () => ({ ready: null }),
     install_update: () => { throw new Error("harness: installing is the app's"); },
@@ -441,6 +445,20 @@
     return getAnswer(args);
   };
   if (params.get("picked")) commands.pick_folder = () => params.get("picked");
+  if (params.get("oldHubApis")) {
+    state.capabilities = state.capabilities.filter((c) => c !== "game-info" && c !== "linked-errors");
+    const get = commands.hub_get;
+    commands.hub_get = (args) => {
+      if (new URL(args.path, "http://hub").pathname === "/api/game-info") throw new Error("not found");
+      return get(args);
+    };
+    const post = commands.hub_post;
+    commands.hub_post = (args) => {
+      if (args.path === "/api/production-errors/link") throw new Error("not found");
+      if (args.path === "/api/registry" && !/^\d+$/.test(String(args.body?.placeId ?? ""))) throw new Error("placeId must be a place id");
+      return post(args);
+    };
+  }
   window.__harness.hubState = hubState;
   // Each event a fresh copy, as the app's Rust side sends it: the tray compares the new state
   // with the last one, and the same object mutated in place read as no change

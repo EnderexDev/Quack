@@ -9,6 +9,7 @@ import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "
 import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 import { cardView, lookupRunner, prefillName } from "./gamecard.js";
+import { GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf } from "./oldhub.js";
 import { connectChecklist, pluginBehind } from "./connect.js";
 import { freshNotice, freshPlugin, pluginLoaded } from "./connect.js";
 
@@ -700,7 +701,10 @@ function renderContent() {
   liveSign();
   // Settings also redraw when the registered games change (a game added or removed)
   const games = ui.view === "settings" ? JSON.stringify(state()?.places.map((p) => [p.placeId, p.folder])) : "";
-  const key = `${ui.view}|${ui.placeId}|${ui.conflictId}|${getLanguage()}|${games}`;
+  // A hub left running by an older install lacks APIs the screens hide (oldhub.js): its restart
+  // brings them, and the screen redraws with them
+  const lacks = [GAME_INFO, LINKED_ERRORS].filter((c) => hubLacks(state(), c)).join();
+  const key = `${ui.view}|${ui.placeId}|${ui.conflictId}|${getLanguage()}|${games}|${lacks}`;
   if (key === contentKey) return;
   contentKey = key;
   stopContent();
@@ -887,7 +891,7 @@ async function renderAnalysis(target) {
   // row and the field that links another game
   let tab = null;
   const tabs = h("div", { class: "etabs hidden", role: "tablist", "aria-label": t("errorsTabsLabel") });
-  const linked = linkedErrorsField(placeId, () => {
+  const linked = linkedErrorsSlot(placeId, () => {
     lastErrors = "";
     return fill(true);
   });
@@ -1071,8 +1075,19 @@ function renderErrorTabs(row, list, current, pick) {
  * "Also show errors from": the games linked to this one for its production errors, each with a
  * remove button, and a field taking a place id or a roblox.com link. The hub resolves the game
  * (src/hub/hub.ts linkGame) and refuses what it cannot link, with the reason. `changed` redraws
- * the errors card; `update(view)` takes the list from the hub's answer
+ * the errors card; `update(view)` takes the list from the hub's answer. Against a hub that lacks
+ * linked games (oldhub.js) it is one line asking for Restart hub instead
  */
+function linkedErrorsSlot(placeId, changed) {
+  if (!hubLacks(state(), LINKED_ERRORS)) return linkedErrorsField(placeId, changed);
+  // A hub left running by an older install cannot link games (its /api/production-errors/link is
+  // a 404): one line saying a restart brings it, in place of a field whose Add would fail
+  const node = h("div", { class: "elink" },
+    h("div", { class: "elink-head" }, h("span", { class: "label" }, t("errorsLinked")), h("span", { class: "elink-restart" }, t("errorsLinkedNeedsRestart", { restart: t("restartHub") }))));
+  return { node, update: () => {} };
+}
+
+/** The field itself, with the hub's linked games over it */
 function linkedErrorsField(placeId, changed) {
   const list = h("div", { class: "elink-list hidden" });
   const input = h("input", { class: "field-input", type: "text", placeholder: t("errorsLinkedPlaceholder"), spellcheck: "false", "aria-label": t("errorsLinked") });
@@ -2115,6 +2130,8 @@ function gameIcon(placeId) {
 
 /** The icons of the registered games, after the rows are drawn: Settings never waits on Roblox */
 function fillGameIcons(list, mine) {
+  // A hub left running by an older install has no /api/game-info: plain tiles, nothing asked
+  if (hubLacks(state(), GAME_INFO)) return;
   for (const slot of list.querySelectorAll(".game-icon[data-place]")) {
     api.get(`/api/game-info?placeId=${encodeURIComponent(slot.dataset.place)}`).then((info) => {
       if (mine !== generation || typeof info?.icon !== "string" || !info.icon.startsWith("data:image/")) return;
@@ -2170,6 +2187,17 @@ function registerCard(placeInput, nameInput, mine) {
       filled = name;
     }
   };
+  // A hub left running by an older install cannot look games up (oldhub.js): text that is an id
+  // or a link gets the restart card at once, never cached (the restart brings the real card)
+  if (hubLacks(state(), GAME_INFO)) {
+    const local = () => {
+      const typed = placeInput.value.trim();
+      show(!typed ? null : placeIdOf(typed) ? { restart: true } : { error: "placeId must be a place id or a roblox.com game link" });
+    };
+    placeInput.addEventListener("input", local);
+    local();
+    return card;
+  }
   const run = lookupRunner(async (text) => {
     const info = await api.get(`/api/game-info?placeId=${encodeURIComponent(text)}`);
     lastGameCard = { text, answer: { info } };
@@ -2251,7 +2279,10 @@ async function renderSettings(target) {
   const save = h("button", { class: "btn light press" }, t("save"));
   save.addEventListener("click", async () => {
     try {
-      await api.post("/api/registry", { placeId: placeInput.value.trim(), folder: folder ?? "", name: nameInput.value.trim() || undefined });
+      // The id of a pasted link, read here: a hub left running by an older install takes only an
+      // id. Text that is neither goes as typed, for the hub's own refusal
+      const typed = placeInput.value.trim();
+      await api.post("/api/registry", { placeId: placeIdOf(typed) ?? typed, folder: folder ?? "", name: nameInput.value.trim() || undefined });
       ui.register = null;
       toast(t("done"));
       contentKey = "";
