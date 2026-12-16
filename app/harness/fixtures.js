@@ -184,7 +184,7 @@
   };
 
   // /api/game-info (src/cloud/gameInfo.ts): Roblox's public data for a place, the icon a data: URI
-  const tile = (a, b, letter) => `data:image/svg+xml;base64,${btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="150" height="150" fill="url(#g)"/><text x="75" y="98" font-family="Segoe UI, sans-serif" font-size="72" font-weight="700" fill="#fff" text-anchor="middle">${letter}</text></svg>`)}`;
+  const tile = (a, b, letter) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="150" height="150" fill="url(#g)"/><text x="75" y="98" font-family="Segoe UI, sans-serif" font-size="72" font-weight="700" fill="#fff" text-anchor="middle">${letter}</text></svg>`)}`;
   const gameInfo = {
     "122779716334700": { placeId: "122779716334700", state: "found", universeId: "7012345678", name: "ANIME ASTRAL COPY", creator: { name: "StarX Studio", type: "Group" }, icon: tile("#7b3fe4", "#f25fa8", "A") },
     "138530444532741": { placeId: "138530444532741", state: "found", universeId: "7098765432", name: "PA", creator: { name: "Enderex", type: "User" }, icon: tile("#1f8f6a", "#7fd36b", "P") },
