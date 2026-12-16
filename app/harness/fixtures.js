@@ -191,6 +191,8 @@
     "98112345678901": { placeId: "98112345678901", state: "found", universeId: "7011122233", name: "Quack Lab", creator: { name: "Enderex", type: "User" }, icon: tile("#e0a21b", "#ff6b3d", "Q") },
     "55501234567890": { placeId: "55501234567890", state: "found", universeId: "7055566677", name: "Tower Tycoon", creator: { name: "Brick Forge Games", type: "Group" }, icon: tile("#2f6fe0", "#36c6d9", "T") },
     "77001234567890": { placeId: "77001234567890", state: "found", universeId: "7077788899", name: "Obby Rush", creator: { name: "Jumpy Studio", type: "Group" }, icon: tile("#d6364f", "#ff9b3d", "O") },
+    // A new user's unpublished place: its name and creator come from develop.roblox.com (gameInfo.ts)
+    "66601234567890": { placeId: "66601234567890", state: "found", universeId: "7066600011", name: "My First Game", creator: { name: "NewDev", type: "User" }, private: true, icon: tile("#5a5f6e", "#9aa3b5", "M") },
   };
   // ?linked=1: Anime Astral Copy (the test place) shows the errors of the official game too
   // (src/auto/linkedGames.ts): one linked universe with errors of its own, apart from the copy's

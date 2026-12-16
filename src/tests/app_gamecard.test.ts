@@ -95,6 +95,69 @@ test("game info: Roblox's public reads give name, creator, universe and the icon
   assert.deepEqual(partial, { placeId: "55501234567890", state: "found", universeId: "7055566677" });
 });
 
+// 16/12/26 (round 3): measured against real Roblox, a private place (PA, universe 10771103861) came
+// back found with no name and no creator: games.roblox.com answers id 0 and "[TITLE UNAVAILABLE]"
+// for a private universe. develop.roblox.com/v1/universes/<u> answers without a key (shape below,
+// measured the same day: PA, Adopt Me, and 400 "The universe does not exist." for an unknown one).
+function privateRoblox(opts: { develop?: "ok" | "fail" | "down" | "otherId" } = {}) {
+  const calls: URL[] = [];
+  const fetchImpl: typeof globalThis.fetch = (async (input: any) => {
+    const url = new URL(String(input));
+    calls.push(url);
+    const p = url.pathname;
+    if (url.host === "apis.roblox.com") return json({ universeId: 10771103861 });
+    if (url.host === "games.roblox.com") return json({ data: [{ id: 0, rootPlaceId: 0, name: "[TITLE UNAVAILABLE]", creator: { id: 0, name: "[UNKNOWN]", type: "User" } }] });
+    if (url.host === "develop.roblox.com" && p === "/v1/universes/10771103861") {
+      if (opts.develop === "down") throw new TypeError("fetch failed");
+      if (opts.develop === "fail") return json({ errors: [{ code: 1, message: "The universe does not exist.", field: "universeId" }] }, 400);
+      return json({ id: opts.develop === "otherId" ? 1 : 10771103861, name: "PA", description: null, isArchived: false, rootPlaceId: 138530444532741, isActive: false, privacyType: "Private", creatorType: "User", creatorTargetId: 87918968, creatorName: "EnderexDev" });
+    }
+    if (url.host === "thumbnails.roblox.com") return json({ data: [{ targetId: 10771103861, state: "Completed", imageUrl: "https://tr.rbxcdn.com/x/150/150/Image/Png/noFilter" }] });
+    if (url.hostname.endsWith("rbxcdn.com")) return new Response(PNG, { headers: { "content-type": "image/png" } });
+    return json({}, 404);
+  }) as typeof globalThis.fetch;
+  return { fetch: fetchImpl, calls };
+}
+
+test("game info: a private game's name and creator come from its universe page, never Roblox's placeholder", async () => {
+  const web = privateRoblox();
+  const info = await lookupGame(web, "138530444532741");
+  assert.deepEqual({ ...info, icon: undefined }, { placeId: "138530444532741", state: "found", universeId: "10771103861", name: "PA", creator: { name: "EnderexDev", type: "User" }, private: true, icon: undefined });
+  assert.match(info.icon!, /^data:image\/png;base64,/);
+
+  // A public game with a name never asks the universe page
+  const pub = fakeRoblox();
+  const tower = await lookupGame(pub, "55501234567890");
+  assert.equal(tower.name, "Tower Tycoon");
+  assert.equal(tower.private, undefined);
+  assert.ok(!pub.calls.some((c) => c.url.host === "develop.roblox.com"), "no fallback read for a public game");
+
+  // The universe page failing (400, network down) or answering another universe: the card keeps
+  // what it has (universe and icon), and the placeholder is never a name or a creator
+  for (const develop of ["fail", "down", "otherId"] as const) {
+    const partial = await lookupGame(privateRoblox({ develop }), "138530444532741");
+    assert.equal(partial.state, "found", develop);
+    assert.equal(partial.universeId, "10771103861", develop);
+    assert.equal(partial.name, undefined, develop);
+    assert.equal(partial.creator, undefined, develop);
+    assert.equal(partial.private, undefined, develop);
+    assert.match(partial.icon!, /^data:image\/png;base64,/, develop);
+  }
+
+  // The placeholder with our own id (never measured, but it is still not a name)
+  const own = fakeRoblox();
+  const placeholder: typeof globalThis.fetch = (async (input: any, init: any) => {
+    const url = new URL(String(input));
+    if (url.host === "games.roblox.com") return json({ data: [{ id: 7055566677, name: "[TITLE UNAVAILABLE]", creator: { name: "[UNKNOWN]", type: "User" } }] });
+    if (url.host === "develop.roblox.com") return json({ id: 7055566677, name: "Tower Tycoon", privacyType: "Public", creatorType: "Group", creatorName: "Brick Forge Games" });
+    return own.fetch(input, init);
+  }) as typeof globalThis.fetch;
+  const fixed = await lookupGame({ fetch: placeholder }, "55501234567890");
+  assert.equal(fixed.name, "Tower Tycoon");
+  assert.deepEqual(fixed.creator, { name: "Brick Forge Games", type: "Group" });
+  assert.equal(fixed.private, undefined, "a public universe is not marked private");
+});
+
 test("game info: the cache keeps found and unknown answers, never an offline one", async () => {
   let down = true;
   const web = fakeRoblox();
@@ -190,6 +253,30 @@ type GameCard = {
 };
 const loadCard = async (): Promise<GameCard> => import(pathToFileURL(path.join(app, "ui", "gamecard.js")).href);
 const tt = (k: string, v: Record<string, unknown> = {}) => `${k}${Object.keys(v).length ? JSON.stringify(v) : ""}`;
+
+test("app: a private game's card shows its name and creator marked private, in English and Portuguese, and fills Name", async () => {
+  const { cardView, prefillName } = await loadCard();
+  const i18n = await import(pathToFileURL(path.join(app, "ui", "i18n.js")).href);
+  const g = globalThis as any;
+  const hadDocument = "document" in g;
+  if (!hadDocument) g.document = { documentElement: {} };
+  try {
+    const info = { placeId: "138530444532741", state: "found", universeId: "10771103861", name: "PA", creator: { name: "EnderexDev", type: "User" }, private: true, icon: "data:image/png;base64,AA" };
+    i18n.setLanguage("en");
+    const en = cardView({ info }, i18n.t);
+    assert.equal(en.title, "PA");
+    assert.deepEqual(en.lines, ["by EnderexDev · Private game", "Place id 138530444532741 · universe 10771103861"]);
+    // Private with no creator read: the label stands alone; a public game has none
+    assert.deepEqual(cardView({ info: { ...info, creator: undefined } }, i18n.t).lines[0], "Private game");
+    assert.deepEqual(cardView({ info: { ...info, private: undefined } }, i18n.t).lines[0], "by EnderexDev");
+    i18n.setLanguage("pt");
+    assert.equal(cardView({ info }, i18n.t).lines[0], "de EnderexDev · Jogo privado");
+    assert.equal(prefillName("", null, info), "PA");
+  } finally {
+    i18n.setLanguage("en");
+    if (!hadDocument) delete g.document;
+  }
+});
 
 test("app: the register card says what Roblox answered, fills Name only when the user typed none, and shows only the newest answer", async () => {
   const { cardView, prefillName, lookupRunner, LOOKUP_DELAY_MS } = await loadCard();
