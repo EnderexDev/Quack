@@ -117,6 +117,22 @@ export const SHOTS = [
       return done === '${done}' && hot === ('${name}'.startsWith('connect-reopen') ? 'reopen' : '')
         && (/studio=/.test('${query}') ? button.includes('Tower Tycoon') : /Add folder/.test(button))
         && document.querySelector('#pluginReopen').classList.contains('hidden'); })()` })),
+  // Just installed with no Studio seen (settings pluginChanged): the reopen step amber with its
+  // "if a place was already open" text, in English and Portuguese
+  ...[["connect-fresh-install", "noGames=1&freshPlugin=1", WINDOW, "already open in Studio"], ["connect-fresh-install-pt-820", "noGames=1&freshPlugin=1&lang=pt", SMALL, "estava aberto no Studio"]].map(([name, query, size, text]) => ({
+    name, query, size, ready: "document.querySelectorAll('.connect .ck-step').length === 4",
+    check: `(() => { const steps = [...document.querySelectorAll('.connect .ck-step')];
+      const done = steps.filter((s) => s.classList.contains('done')).map((s) => s.dataset.step).join(',');
+      const hot = steps.filter((s) => s.classList.contains('hot')).map((s) => s.dataset.step).join(',');
+      return done === 'plugin' && hot === 'reopen' && document.querySelector('.connect .ck-step.hot .ck-how').textContent.includes('${text}')
+        && document.querySelector('#pluginReopen').classList.contains('hidden'); })()` })),
+  // The same over a registered game with no Studio connected: the notice asks; with the example
+  // Studio connected on the installed plugin it does not, and the app clears the setting
+  ...[["reopen-fresh", "freshPlugin=1&noStudio=1", "just installed"], ["reopen-fresh-pt", "freshPlugin=1&noStudio=1&lang=pt", "acabou de ser instalado"]].map(([name, query, text]) => ({
+    name, query, size: WINDOW, ready: WAIT_LOG,
+    check: `!document.querySelector('#pluginReopen').classList.contains('hidden') && document.querySelector('#pluginReopen').textContent.includes('${text}')` })),
+  { name: "reopen-fresh-loaded", query: "freshPlugin=1", size: WINDOW, ready: WAIT_LOG,
+    check: "document.querySelector('#pluginReopen').classList.contains('hidden') && window.__harness.calls.filter((c) => c.command === 'set_settings' && c.args.pluginLoaded === true).length === 1" },
   // The reopen notice: shown while the connected Studio runs an older plugin (or one too old to
   // say it), naming the place; hidden with the installed one
   { name: "reopen-notice", query: "oldPlugin=1", size: WINDOW, ready: WAIT_LOG,
