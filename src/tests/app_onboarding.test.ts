@@ -329,3 +329,32 @@ test("fresh install: the app saves the install in its settings and the window cl
   assert.match(notice, /freshNotice\(state\(\), ui\.plugin, freshPlugin\(ui\.settings, ui\.plugin\)\)/);
   for (const lang of ["en", "pt"] as const) for (const key of ["ckReopenFresh", "reopenFresh"]) assert.ok(keysOf(lang).has(key), `${key} in ${lang}`);
 });
+
+// 16/12/26 (round 3, clear-hidden): on the installed Quack Dev 1.0.136 a Studio connected on PA with
+// the new plugin and pluginChanged never cleared: the clear lived only in the window, which gets
+// no hub-state while hidden (autostart runs --hidden, emit_hub_state skips a hidden window). The
+// poll loop now clears it on every hub state; the window's own clear stays (same rule, harmless twice).
+test("fresh install: the poll loop clears the reopen ask on the window's rule, shown or hidden", async () => {
+  const { freshPlugin, pluginLoaded } = await loadConnect();
+  // One rule, two sides: the cases cargo runs on clear_loaded_plugin, run here on the JS
+  const shared = JSON.parse(read("src-tauri/src/plugin_loaded_cases.json")) as { now: number; cases: { name: string; pluginChanged: string | null; installed: string | null; state: unknown; clears: boolean }[] };
+  assert.ok(shared.cases.length >= 15);
+  for (const c of shared.cases) {
+    const clears = freshPlugin({ pluginChanged: c.pluginChanged ?? undefined }, c.installed) && pluginLoaded(c.state, c.installed, shared.now);
+    assert.equal(clears, c.clears, c.name);
+  }
+  const rust = read("src-tauri/src/main.rs");
+  assert.match(rust, /include_str!\("plugin_loaded_cases\.json"\)/, "cargo reads the same cases");
+  assert.match(rust, /fn the_reopen_ask_clears_when_a_studio_runs_the_installed_plugin_on_the_shared_cases\(\)/);
+  assert.match(rust, /const STUDIO_FRESH_MS: u64 = 20_000;/);
+  const { STUDIO_FRESH_MS } = await import(pathToFileURL(path.join(app, "ui", "connect.js")).href);
+  assert.equal(STUDIO_FRESH_MS, 20_000, "the same window on both sides");
+  // Called from the poll loop on every online state, outside emit_hub_state and its visibility test
+  const loop = rust.slice(rust.indexOf("fn poll_loop("), rust.indexOf("fn sleep_until_own_hub_exits("));
+  assert.match(loop, /if online \{\n\s+clear_plugin_ask\(&app, state_ref\);\n\s+\}/);
+  const clear = rust.slice(rust.indexOf("fn clear_plugin_ask("), rust.indexOf("fn poll_loop("));
+  assert.match(clear, /clear_loaded_plugin\(&mut settings, state, installed\.as_deref\(\), now_ms\)/);
+  assert.match(clear, /installed_plugin_version\(\)/, "the plugin in Studio's Plugins folder, as the window's plugin_version");
+  assert.match(clear, /save_settings\(app, &settings\)/, "saved and sent to the windows");
+  assert.doesNotMatch(clear, /is_visible|is_minimized/);
+});

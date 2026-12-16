@@ -981,6 +981,39 @@ fn note_plugin_install(settings: &mut Settings, result: &PluginInstall, version:
     true
 }
 
+/** A refused or pending Studio counts as seen while it keeps retrying (connect.js STUDIO_FRESH_MS) */
+const STUDIO_FRESH_MS: u64 = 20_000;
+
+/**
+ * Whether a Studio the hub reports runs the plugin `installed`: a connected session
+ * (studioPlugin), a refused Studio (plugin, seen in the last STUDIO_FRESH_MS) or a connection
+ * waiting for a choice (plugin, lastSeen or since). The same rule as connect.js studiosSeen +
+ * pluginLoaded; plugin_loaded_cases.json feeds both. A null or absent stamp never matches.
+ */
+fn studio_runs_plugin(state: &Value, installed: &str, now_ms: u64) -> bool {
+    let fresh = |at: Option<u64>| now_ms.saturating_sub(at.unwrap_or(0)) < STUDIO_FRESH_MS;
+    let list = |key: &str| state[key].as_array().cloned().unwrap_or_default();
+    list("sessions").iter().any(|s| s["studioConnected"].as_bool() == Some(true) && s["studioPlugin"].as_str() == Some(installed))
+        || list("refused").iter().any(|r| fresh(r["at"].as_u64()) && r["plugin"].as_str() == Some(installed))
+        || list("pending").iter().any(|p| fresh(p["lastSeen"].as_u64().or(p["since"].as_u64())) && p["plugin"].as_str() == Some(installed))
+}
+
+/**
+ * Ends the "reopen the place" ask (settings pluginChanged) once a Studio is seen running the
+ * plugin it was about: run from the poll loop on every hub state, whether a window is shown or
+ * not (an app started --hidden gets no hub-state event until its window opens). True when the
+ * settings changed and must be saved. connect.js freshPlugin && pluginLoaded is the same rule.
+ */
+fn clear_loaded_plugin(settings: &mut Settings, state: &Value, installed: Option<&str>, now_ms: u64) -> bool {
+    let Some(installed) = installed.filter(|v| !v.is_empty()) else { return false };
+    if settings.plugin_changed.as_deref() != Some(installed) || !studio_runs_plugin(state, installed, now_ms) {
+        return false;
+    }
+    settings.plugin_changed = None;
+    settings.plugin_changed_at = None;
+    true
+}
+
 /** Writes `new` to `to` when the file holds other bytes, through a temporary file; true if it wrote */
 fn write_if_changed(new: &[u8], to: &Path) -> std::io::Result<bool> {
     if fs::read(to).ok().as_deref() == Some(new) {
@@ -2474,6 +2507,28 @@ mod tests {
         assert_eq!(old.plugin_changed, None);
     }
 
+    // The poll loop ends the reopen ask on the same rule as the window (connect.js): both read
+    // plugin_loaded_cases.json (src/tests/app_onboarding.test.ts feeds it to the JS)
+    #[test]
+    fn the_reopen_ask_clears_when_a_studio_runs_the_installed_plugin_on_the_shared_cases() {
+        let file: Value = serde_json::from_str(include_str!("plugin_loaded_cases.json")).unwrap();
+        let now = file["now"].as_u64().unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert!(cases.len() >= 15, "the shared cases");
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let mut settings = Settings { plugin_changed: case["pluginChanged"].as_str().map(String::from), plugin_changed_at: Some(5), ..Settings::default() };
+            let before = (settings.plugin_changed.clone(), settings.plugin_changed_at);
+            let cleared = clear_loaded_plugin(&mut settings, &case["state"], case["installed"].as_str(), now);
+            assert_eq!(cleared, case["clears"].as_bool().unwrap(), "{name}");
+            if cleared {
+                assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (None, None), "{name}: both fields cleared");
+            } else {
+                assert_eq!((settings.plugin_changed.clone(), settings.plugin_changed_at), before, "{name}: left alone");
+            }
+        }
+    }
+
     #[test]
     fn the_command_folder_joins_the_path_once_and_keeps_every_other_entry() {
         let dir = Path::new(r"C:\Users\Ender\AppData\Local\Quack Dev\bin");
@@ -2872,6 +2927,28 @@ fn alert_approval(app: &AppHandle, language: &str, approval: &Value) -> Option<a
     }
 }
 
+/**
+ * The poll loop's half of the reopen ask: clears settings pluginChanged (clear_loaded_plugin)
+ * and saves it, which tells every window. Cheap while nothing is pending: the plugin file is
+ * read only then (and cached by its date and size).
+ */
+fn clear_plugin_ask(app: &AppHandle, state: &Value) {
+    let shared = app.state::<Shared>();
+    if shared.settings.lock().unwrap().plugin_changed.is_none() {
+        return;
+    }
+    let installed = installed_plugin_version();
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let settings = {
+        let mut settings = shared.settings.lock().unwrap();
+        if !clear_loaded_plugin(&mut settings, state, installed.as_deref(), now_ms) {
+            return;
+        }
+        settings.clone()
+    };
+    let _ = save_settings(app, &settings);
+}
+
 fn poll_loop(app: AppHandle) {
     let mut shown_icon = "";
     let mut shown_tooltip = String::new();
@@ -2936,6 +3013,10 @@ fn poll_loop(app: AppHandle) {
         };
         if payload_changed {
             emit_hub_state(&app, &payload);
+        }
+        // A Studio on the plugin this app just installed ends the reopen ask, window shown or not
+        if online {
+            clear_plugin_ask(&app, state_ref);
         }
 
         let (name, bytes) = tray_icon_for(online, state_ref);
