@@ -574,6 +574,9 @@ test("production errors of linked games: each universe has its own baseline, new
   await again.check("555", "99");
   await again.check("555");
   assert.equal(again.view("555", "99").state, "problem");
+  // The Analysis screen shows this text as is: it names the linked game's universe and ends whole
+  // (it ended "for the experience named" with no name until 16/12/26)
+  assert.match(again.view("555", "99").problem!, /universe 99: Roblox refused the key \(HTTP 403[^)]*\)\. It needs universe\.analytics:read, for this experience: the user adds it to the key in the Creator Hub \(Open Cloud, API Keys\)$/);
   assert.equal(again.view("555").state, "ready");
   assert.deepEqual(again.summary("555").linkedProblems, [{ universeId: "99", name: "Official" }]);
   assert.equal(again.summary("555").errorsProblem, undefined);
