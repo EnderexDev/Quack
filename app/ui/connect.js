@@ -50,7 +50,9 @@ export function freshPlugin(settings, installed) {
 /**
  * A Studio is seen running the installed plugin: the "just installed" ask is over, and the app
  * clears it from its settings. This is its only end: with no Studio open at all it stays, worded
- * as an "if" (ckReopenFresh), until the first Studio opens on the new plugin.
+ * as an "if" (ckReopenFresh), until the first Studio opens on the new plugin. main.rs
+ * clear_loaded_plugin applies this same rule from its poll loop, so it ends while the window is
+ * hidden too; app/src-tauri/src/plugin_loaded_cases.json feeds both (keep them in step).
  */
 export function pluginLoaded(state, installed, now = Date.now()) {
   return typeof installed === "string" && installed.length > 0 && studiosSeen(state, now).some((s) => s.plugin === installed);

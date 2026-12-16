@@ -591,7 +591,9 @@ let pluginLoadedSent = "";
 
 /**
  * A Studio seen running the plugin this app just installed ends the reopen ask: the settings
- * forget it (main.rs set_settings pluginLoaded), once per installed stamp
+ * forget it (main.rs set_settings pluginLoaded), once per installed stamp. The app's poll loop
+ * clears it too (main.rs clear_plugin_ask), with the window hidden; this stays for an app whose
+ * poll has not run yet and is harmless twice
  */
 function notePluginLoaded() {
   if (!freshPlugin(ui.settings, ui.plugin) || pluginLoadedSent === ui.plugin) return;

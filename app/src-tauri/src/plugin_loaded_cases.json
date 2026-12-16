@@ -1,0 +1,24 @@
+{
+  "_doc": "When the fresh-plugin reopen ask ends: one rule, read by main.rs clear_loaded_plugin (cargo test) and by connect.js freshPlugin && pluginLoaded (src/tests/app_onboarding.test.ts). Each case: the settings, the installed plugin's stamp, the hub state, the clock, and whether the ask clears.",
+  "now": 1000000,
+  "cases": [
+    { "name": "a connected Studio on the installed plugin clears", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "sessions": [{ "placeId": "1", "studioConnected": true, "studioPlugin": "1.0.60" }] }, "clears": true },
+    { "name": "an older stamp does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "sessions": [{ "placeId": "1", "studioConnected": true, "studioPlugin": "1.0.59" }] }, "clears": false },
+    { "name": "a null stamp does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "sessions": [{ "placeId": "1", "studioConnected": true, "studioPlugin": null }] }, "clears": false },
+    { "name": "an absent key does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "sessions": [{ "placeId": "1", "studioConnected": true }] }, "clears": false },
+    { "name": "a session not connected does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "sessions": [{ "placeId": "1", "studioConnected": false, "studioPlugin": "1.0.60" }] }, "clears": false },
+    { "name": "a refused Studio on it counts", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "refused": [{ "placeId": "2", "at": 995000, "plugin": "1.0.60" }] }, "clears": true },
+    { "name": "a refused Studio past 20 s does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "refused": [{ "placeId": "2", "at": 980000, "plugin": "1.0.60" }] }, "clears": false },
+    { "name": "a refused Studio just inside 20 s counts", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "refused": [{ "placeId": "2", "at": 980001, "plugin": "1.0.60" }] }, "clears": true },
+    { "name": "a refused Studio on an older plugin does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "refused": [{ "placeId": "2", "at": 995000, "plugin": "1.0.59" }] }, "clears": false },
+    { "name": "a pending Studio on it counts (lastSeen)", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "pending": [{ "id": "a", "since": 900000, "lastSeen": 999000, "plugin": "1.0.60" }] }, "clears": true },
+    { "name": "a pending Studio without lastSeen uses since", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "pending": [{ "id": "a", "since": 990000, "plugin": "1.0.60" }] }, "clears": true },
+    { "name": "a pending Studio seen too long ago does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "pending": [{ "id": "a", "since": 900000, "lastSeen": 950000, "plugin": "1.0.60" }] }, "clears": false },
+    { "name": "one Studio on it among others clears", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "sessions": [{ "placeId": "1", "studioConnected": true, "studioPlugin": "1.0.59" }, { "placeId": "3", "studioConnected": true, "studioPlugin": "1.0.60" }] }, "clears": true },
+    { "name": "no Studio seen does not", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": { "sessions": [], "refused": [], "pending": [] }, "clears": false },
+    { "name": "nothing pending: nothing to clear", "pluginChanged": null, "installed": "1.0.60", "state": { "sessions": [{ "placeId": "1", "studioConnected": true, "studioPlugin": "1.0.60" }] }, "clears": false },
+    { "name": "another plugin installed since: not this ask", "pluginChanged": "1.0.60", "installed": "1.0.61", "state": { "sessions": [{ "placeId": "1", "studioConnected": true, "studioPlugin": "1.0.61" }] }, "clears": false },
+    { "name": "no plugin installed", "pluginChanged": "1.0.60", "installed": null, "state": { "sessions": [{ "placeId": "1", "studioConnected": true, "studioPlugin": "1.0.60" }] }, "clears": false },
+    { "name": "a hub offline (no state)", "pluginChanged": "1.0.60", "installed": "1.0.60", "state": null, "clears": false }
+  ]
+}
