@@ -6,8 +6,12 @@ import { applyStatic, duration, getLanguage, t, tn } from "./i18n.js";
 import { every } from "./idle.js";
 import { modelChoice, modelLabel, modelPill } from "./aiview.js";
 import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "./queueview.js";
-import { errorSubline } from "./errorview.js";
+import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
+import { cardView, lookupRunner, prefillName } from "./gamecard.js";
+import { GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf, restartLine } from "./oldhub.js";
+import { connectChecklist, pluginBehind } from "./connect.js";
+import { freshNotice, freshPlugin, pluginLoaded } from "./connect.js";
 
 const LOG_LINES_KEPT = 3000;
 const LOG_POLL_MS = 1000;
@@ -31,6 +35,8 @@ const ui = {
   register: null,
   /** The code editors on this computer, the one "Open in …" uses first (Rust ranks them) */
   editors: [],
+  /** The plugin in Studio's Plugins folder (its stamp), null when none, undefined until read */
+  plugin: undefined,
 };
 const logs = new Map(); // placeId -> { next, lines, reading }
 let contentKey = "";
@@ -430,6 +436,8 @@ let restartArmed = false;
 let restarting = false;
 let disarmTimer;
 function renderUpdate() {
+  // The lines elsewhere that point at this bar (or at Install and restart in its place) follow it
+  restartLines();
   const bar = document.getElementById("hubUpdate");
   // A hub from before build ids reports none: that one is outdated too. Not shown while a new
   // version waits: installing it restarts the hub anyway
@@ -471,6 +479,18 @@ function renderUpdate() {
     renderUpdate();
   });
   bar.replaceChildren(h("span", { class: "pill brand" }, t("updateLabel")), h("span", { class: "grow" }, outdated ? t("hubOutdated") : t("approvalNeedsRestart")), restart);
+}
+
+/**
+ * The lines asking for a restart against an older hub (data-restart: their i18n key) follow the
+ * bar over them: Restart hub, or Install and restart once an update waits (oldhub.js
+ * restartLine). Rewritten in place, so an update arriving never redraws a half-typed form.
+ */
+function restartLines() {
+  for (const line of document.querySelectorAll("[data-restart]")) {
+    const text = restartLine(line.dataset.restart, ui.update, t);
+    if (line.textContent !== text) line.textContent = text;
+  }
 }
 
 /**
@@ -520,6 +540,101 @@ function renderAppUpdate() {
   bar.replaceChildren(h("span", { class: "pill brand" }, t("updateLabel")), h("span", { class: "grow" }, t("appUpdateReady", { version })), install);
 }
 
+// ---------- First run: the connect checklist and the reopen notice ----------
+
+/** The check of a step done, in the rail icons' stroke */
+function CHECK_ICON() {
+  const SVG = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", "M2.75 6.25l2.25 2.25 4.25-4.75");
+  svg.append(path);
+  return svg;
+}
+
+/**
+ * The empty screen (no game open): the steps from a fresh install to a synced game, each ticking
+ * itself from the hub's state (connect.js), and the button that adds a game: the Studio the hub
+ * refused (its place not registered) when there is one, the empty form otherwise
+ */
+function connectPanel(checklist) {
+  const pick = state().places.length > 0;
+  const steps = checklist.steps.map((step, i) => h("li", { class: `ck-step${step.done ? " done" : ""}${step.hot ? " hot" : ""}`, dataset: { step: step.id } },
+    h("span", { class: "ck-mark" }, step.done ? CHECK_ICON() : String(i + 1)),
+    h("div", { class: "ck-body" },
+      h("div", { class: "ck-title" }, t(step.title), step.done ? h("span", { class: "pill ck-pill" }, t("ckDone")) : null),
+      step.done ? null : h("div", { class: "ck-how" }, t(step.hot ? step.hotHow : step.how)))));
+  const asking = checklist.unregistered;
+  const add = h("button", { class: "btn yellow chunk-bright press", onclick: () => openRegister(asking) },
+    asking ? t("ckAddThis", { name: asking.placeName ?? asking.placeId }) : t("addFolder"));
+  return h("div", { class: "connect" },
+    h("h2", { class: "display" }, t("ckTitle")),
+    h("p", { class: "muted" }, pick ? t("pickGame") : t("ckText")),
+    h("ol", { class: "ck-list" }, steps),
+    add);
+}
+
+let pluginNoticeKey = "";
+
+/**
+ * A connected Studio runs another plugin than the one in Studio's Plugins folder (an update put
+ * a new one there): the notice asks to reopen those places, and goes once each reconnects with it
+ */
+function renderPluginNotice() {
+  const bar = document.getElementById("pluginReopen");
+  if (!bar) return;
+  // Each render, so the installed plugin read after the state (readPlugin) counts too
+  notePluginLoaded();
+  const behind = ui.hub.online ? pluginBehind(state(), ui.plugin) : [];
+  // Just installed, no Studio seen, over a game or Settings (the empty screen's checklist says it
+  // there itself)
+  const fresh = !behind.length && ui.hub.online && (ui.view === "settings" || !!placeOf(ui.placeId))
+    && freshNotice(state(), ui.plugin, freshPlugin(ui.settings, ui.plugin));
+  const key = JSON.stringify([behind.map((b) => b.name), fresh, getLanguage()]);
+  if (key === pluginNoticeKey) return;
+  pluginNoticeKey = key;
+  bar.classList.toggle("hidden", !behind.length && !fresh);
+  if (!behind.length && !fresh) return;
+  bar.replaceChildren(h("span", { class: "pill" }, t("reopenLabel")),
+    h("span", { class: "grow" }, fresh ? t("reopenFresh") : t("reopenNotice", { names: behind.map((b) => b.name).join(", ") })));
+}
+
+let pluginLoadedSent = "";
+
+/**
+ * A Studio seen running the plugin this app just installed ends the reopen ask: the settings
+ * forget it (main.rs set_settings pluginLoaded), once per installed stamp. The app's poll loop
+ * clears it too (main.rs clear_plugin_ask), with the window hidden; this stays for an app whose
+ * poll has not run yet and is harmless twice
+ */
+function notePluginLoaded() {
+  if (!freshPlugin(ui.settings, ui.plugin) || pluginLoadedSent === ui.plugin) return;
+  if (!ui.hub.online || !pluginLoaded(state(), ui.plugin)) return;
+  pluginLoadedSent = ui.plugin;
+  invoke("set_settings", { pluginLoaded: true }).catch(() => { pluginLoadedSent = ""; });
+}
+
+let pluginReadAt = 0;
+
+/**
+ * Reads the plugin in Studio's Plugins folder (the app caches it by the file's date and size, so
+ * this is cheap) at most every few seconds, from each hub state: the checklist's first step and
+ * the reopen notice follow an install or an update by themselves
+ */
+function readPlugin() {
+  const now = Date.now();
+  if (now - pluginReadAt < 3000) return;
+  pluginReadAt = now;
+  invoke("plugin_version").then((version) => {
+    const value = typeof version === "string" && version ? version : null;
+    if (value === ui.plugin) return;
+    ui.plugin = value;
+    renderMain();
+  }, () => {});
+}
+
 /** A notice is one line (shell.css): its whole text is its tooltip, for when the line is cut */
 function titleNotices() {
   for (const line of document.querySelectorAll(".notices .grow, .top > .card .grow")) setAttr(line, "title", line.textContent);
@@ -529,6 +644,7 @@ function renderMain() {
   renderAppUpdate();
   renderRuleNotice();
   renderUpdate();
+  renderPluginNotice();
   renderNav();
   renderSide();
   titleNotices();
@@ -551,12 +667,12 @@ function renderMain() {
   if (ui.view === "settings") return renderContent();
   const place = placeOf(ui.placeId);
   if (!place) {
-    const key = `none|${state().places.length}`;
+    const checklist = connectChecklist(state(), ui.plugin, Date.now(), freshPlugin(ui.settings, ui.plugin));
+    const key = `none|${JSON.stringify([state().places.length, checklist, ui.plugin, getLanguage()])}`;
     if (contentKey === key) return;
     stopContent();
     contentKey = key;
-    main.replaceChildren(h("div", { class: "offline" }, h("p", { class: "muted" }, state().places.length ? t("pickGame") : t("noGames")),
-      h("button", { class: "btn yellow chunk-bright press", onclick: () => openRegister(null) }, t("addFolder"))));
+    main.replaceChildren(connectPanel(checklist));
     return;
   }
   let top = document.getElementById("top");
@@ -601,7 +717,10 @@ function renderContent() {
   liveSign();
   // Settings also redraw when the registered games change (a game added or removed)
   const games = ui.view === "settings" ? JSON.stringify(state()?.places.map((p) => [p.placeId, p.folder])) : "";
-  const key = `${ui.view}|${ui.placeId}|${ui.conflictId}|${getLanguage()}|${games}`;
+  // A hub left running by an older install lacks APIs the screens hide (oldhub.js): its restart
+  // brings them, and the screen redraws with them
+  const lacks = [GAME_INFO, LINKED_ERRORS].filter((c) => hubLacks(state(), c)).join();
+  const key = `${ui.view}|${ui.placeId}|${ui.conflictId}|${getLanguage()}|${games}|${lacks}`;
   if (key === contentKey) return;
   contentKey = key;
   stopContent();
@@ -784,6 +903,14 @@ async function renderAnalysis(target) {
   const dismiss = h("button", { class: "btn sm ghost press hidden" }, t("errorsDismiss"));
   const check = h("button", { class: "btn sm press" }, t("errorsCheck"));
   const own = h("div", { class: "card aown kit-card" }, h("span", { class: "label" }, t("autoPlace")));
+  // Linked games (Spec section 3): the universe of the tab shown (null: the game's own), the tabs
+  // row and the field that links another game
+  let tab = null;
+  const tabs = h("div", { class: "etabs hidden", role: "tablist", "aria-label": t("errorsTabsLabel") });
+  const linked = linkedErrorsSlot(placeId, () => {
+    lastErrors = "";
+    return fill(true);
+  });
   // Three kit cards on the stage, one under the other: the findings, the production errors and
   // what runs on its own for this game; the view is their one scroll
   target.replaceChildren(h("div", { class: "view analysis" },
@@ -792,7 +919,9 @@ async function renderAnalysis(target) {
       findings),
     h("div", { class: "panel apanel kit-card" },
       h("div", { class: "panel-top" }, h("span", { class: "label" }, t("errorsTitle")), errorsInfo, h("span", { class: "grow" }), dismiss, check),
-      errors),
+      tabs,
+      errors,
+      linked.node),
     own));
   // A finding's file in the editor the app found or the user picked (its name and its line are buttons)
   const open = (where) => {
@@ -859,7 +988,13 @@ async function renderAnalysis(target) {
     let panel;
     let prod;
     try {
-      [panel, prod] = await Promise.all([api.get(`/api/analysis?placeId=${placeId}`), api.get(`/api/production-errors?placeId=${placeId}`)]);
+      // A linked game removed meanwhile (here or by another window) is a 400: back to the own tab
+      const errorsOf = () => api.get(`/api/production-errors?placeId=${placeId}${tab ? `&universe=${tab}` : ""}`).catch((error) => {
+        if (!tab) throw error;
+        tab = null;
+        return errorsOf();
+      });
+      [panel, prod] = await Promise.all([api.get(`/api/analysis?placeId=${placeId}`), errorsOf()]);
       hadError = false;
     } catch (error) {
       if (mine === generation && !hadError) {
@@ -889,9 +1024,15 @@ async function renderAnalysis(target) {
         // An analysis that failed says so in its info line: "nothing found" would contradict it
         : panel.state === "error" ? [] : [emptyState(t(panel.state === "off" ? "analysisOffText" : panel.at === undefined ? "analysisRunning" : "analysisNone"))]));
     }
-    const errorsKey = JSON.stringify(prod);
+    const errorsKey = JSON.stringify([tab, prod]);
     if (errorsKey !== lastErrors) {
       lastErrors = errorsKey;
+      renderErrorTabs(tabs, errorTabs(prod), tab, (universe) => {
+        tab = universe;
+        lastErrors = "";
+        fill(true);
+      });
+      linked.update(prod);
       lastProdOff = prod.state === "off";
       check.disabled = lastProdOff;
       dismiss.classList.toggle("hidden", !prod.fresh.length);
@@ -913,11 +1054,11 @@ async function renderAnalysis(target) {
     }
   };
   rerun.addEventListener("click", () => api.post("/api/analysis/run", { placeId }).then(() => fill(true)).catch(fail));
-  dismiss.addEventListener("click", () => api.post("/api/production-errors/dismiss", { placeId }).then(() => fill(true)).catch(fail));
+  dismiss.addEventListener("click", () => api.post("/api/production-errors/dismiss", { placeId, ...(tab ? { universe: tab } : {}) }).then(() => fill(true)).catch(fail));
   check.addEventListener("click", async () => {
     check.disabled = true;
     try {
-      await api.post("/api/production-errors/check", { placeId });
+      await api.post("/api/production-errors/check", { placeId, ...(tab ? { universe: tab } : {}) });
       lastErrors = "";
       await fill(true);
     } catch (error) {
@@ -930,6 +1071,79 @@ async function renderAnalysis(target) {
   if (mine !== generation) return;
   if (view) own.append(...autoRows(view, placeId), h("p", { class: "note" }, t("autoPlaceNote")));
   if (mine === generation) analysisTimer = every(ANALYSIS_POLL_MS, fill);
+}
+
+/**
+ * The tabs over a game's production errors, one per universe (errorview.js errorTabs): the game's
+ * own first, then each linked game by name, with its count of new errors. Hidden with none
+ */
+function renderErrorTabs(row, list, current, pick) {
+  row.classList.toggle("hidden", !list.length);
+  row.replaceChildren(...list.map((tab) => {
+    const on = tab.universe === current;
+    return h("button", { class: `chip etab${on ? " on" : ""}`, role: "tab", "aria-selected": on ? "true" : "false", title: tab.label, onclick: () => on || pick(tab.universe) },
+      h("span", { class: "etab-name" }, tab.label),
+      tab.count ? h("span", { class: "etab-count mono" }, tab.count) : null);
+  }));
+}
+
+/**
+ * "Also show errors from": the games linked to this one for its production errors, each with a
+ * remove button, and a field taking a place id or a roblox.com link. The hub resolves the game
+ * (src/hub/hub.ts linkGame) and refuses what it cannot link, with the reason. `changed` redraws
+ * the errors card; `update(view)` takes the list from the hub's answer. Against a hub that lacks
+ * linked games (oldhub.js) it is one line asking for Restart hub instead (Install and restart
+ * while an app update waits)
+ */
+function linkedErrorsSlot(placeId, changed) {
+  if (!hubLacks(state(), LINKED_ERRORS)) return linkedErrorsField(placeId, changed);
+  // A hub left running by an older install cannot link games (its /api/production-errors/link is
+  // a 404): one line saying a restart brings it, in place of a field whose Add would fail
+  const node = h("div", { class: "elink" },
+    h("div", { class: "elink-head" }, h("span", { class: "label" }, t("errorsLinked")), h("span", { class: "elink-restart", "data-restart": "errorsLinkedNeedsRestart" }, restartLine("errorsLinkedNeedsRestart", ui.update, t))));
+  return { node, update: () => {} };
+}
+
+/** The field itself, with the hub's linked games over it */
+function linkedErrorsField(placeId, changed) {
+  const list = h("div", { class: "elink-list hidden" });
+  const input = h("input", { class: "field-input", type: "text", placeholder: t("errorsLinkedPlaceholder"), spellcheck: "false", "aria-label": t("errorsLinked") });
+  const add = h("button", { class: "btn sm press" }, t("errorsLinkedAdd"));
+  const submit = async () => {
+    const game = input.value.trim();
+    if (!game || add.disabled) return;
+    add.disabled = true;
+    try {
+      const { games } = await api.post("/api/production-errors/link", { placeId, game });
+      input.value = "";
+      toast(t("errorsLinkedAdded", { name: games?.at(-1)?.name ?? game }));
+      await changed();
+    } catch (error) {
+      fail(error);
+    } finally {
+      add.disabled = false;
+    }
+  };
+  add.addEventListener("click", submit);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") submit();
+  });
+  let key = "";
+  const update = (view) => {
+    const games = linkedGamesOf(view);
+    const next = JSON.stringify(games);
+    if (next === key) return;
+    key = next;
+    list.classList.toggle("hidden", !games.length);
+    list.replaceChildren(...games.map((g) => h("span", { class: "chip elink-game" }, h("span", { class: "etab-name", title: g.name }, g.name),
+      h("button", { class: "elink-x", title: t("errorsLinkedRemove", { name: g.name }), "aria-label": t("errorsLinkedRemove", { name: g.name }),
+        onclick: () => api.post("/api/production-errors/unlink", { placeId, universe: g.universe }).then(changed).catch(fail) }, h("span", { class: "ico i-cross" })))));
+  };
+  const node = h("div", { class: "elink" },
+    h("div", { class: "elink-head" }, h("span", { class: "label" }, t("errorsLinked")), h("span", { class: "hint" }, t("errorsLinkedHint"))),
+    list,
+    h("div", { class: "elink-row" }, input, add));
+  return { node, update };
 }
 
 // ---------- Queue ----------
@@ -1926,6 +2140,94 @@ function searchUnits(section) {
     .flatMap((c) => (!c.classList.contains("field") && c.querySelector(":scope > .field, :scope > .place") ? [...c.children] : [c]));
 }
 
+/** A registered game's icon, empty until fillGameIcons gets it from Roblox */
+function gameIcon(placeId) {
+  return h("span", { class: "game-icon", dataset: { place: placeId }, "aria-hidden": "true" });
+}
+
+/** The icons of the registered games, after the rows are drawn: Settings never waits on Roblox */
+function fillGameIcons(list, mine) {
+  // A hub left running by an older install has no /api/game-info: plain tiles, nothing asked
+  if (hubLacks(state(), GAME_INFO)) return;
+  for (const slot of list.querySelectorAll(".game-icon[data-place]")) {
+    api.get(`/api/game-info?placeId=${encodeURIComponent(slot.dataset.place)}`).then((info) => {
+      if (mine !== generation || typeof info?.icon !== "string" || !info.icon.startsWith("data:image/")) return;
+      slot.replaceChildren(h("img", { src: info.icon, alt: "" }));
+      if (info.name) slot.title = info.name;
+    }).catch(() => {});
+  }
+}
+
+/** "Open in Roblox": the game's page in the default browser (main.rs open_game builds the URL) */
+function openInRoblox(place) {
+  return h("button", {
+    class: "btn press",
+    "aria-label": `${t("openInRoblox")} ${nameOf(place)}`,
+    onclick: () => invoke("open_game", { placeId: place.placeId }).catch(fail),
+  }, t("openInRoblox"));
+}
+
+/**
+ * The last card's answer and the text it answered: Settings redraws on every hub change, and a
+ * card drawn again as "looking up" grew back later, under a reader scrolled further down
+ */
+let lastGameCard = null;
+
+/**
+ * The card under the place id field: the game Roblox has for the id or link typed (gamecard.js),
+ * its name filled into Name unless the user typed one. Register never waits for it.
+ */
+function registerCard(placeInput, nameInput, mine) {
+  const card = h("div", { class: "game-card hidden", role: "status", "aria-live": "polite" });
+  // The name this card filled in last: still that, it is not the user's own
+  let filled = null;
+  const show = (answer) => {
+    if (mine !== generation) return;
+    if (!answer) {
+      card.className = "game-card hidden";
+      card.replaceChildren();
+      return;
+    }
+    if (answer.pending) {
+      card.className = "game-card pending";
+      card.replaceChildren(h("span", { class: "game-icon" }), h("div", { class: "grow" }, h("span", { class: "muted" }, t("gameLooking"))));
+      return;
+    }
+    const view = cardView(answer, t);
+    card.className = `game-card ${view.kind}`;
+    card.replaceChildren(
+      h("span", { class: "game-icon" }, view.icon ? h("img", { src: view.icon, alt: "" }) : null),
+      h("div", { class: "grow" }, view.title ? h("b", {}, view.title) : null, ...view.lines.map((line) => h("span", view.kind === "restart" ? { "data-restart": "gameNeedsRestart" } : {}, line))));
+    const name = prefillName(nameInput.value, filled, answer.info);
+    if (name !== null) {
+      nameInput.value = name;
+      filled = name;
+    }
+  };
+  // A hub left running by an older install cannot look games up (oldhub.js): text that is an id
+  // or a link gets the restart card at once, never cached (the restart brings the real card)
+  if (hubLacks(state(), GAME_INFO)) {
+    const local = () => {
+      const typed = placeInput.value.trim();
+      show(!typed ? null : placeIdOf(typed) ? { restart: true, update: ui.update } : { error: "placeId must be a place id or a roblox.com game link" });
+    };
+    placeInput.addEventListener("input", local);
+    local();
+    return card;
+  }
+  const run = lookupRunner(async (text) => {
+    const info = await api.get(`/api/game-info?placeId=${encodeURIComponent(text)}`);
+    lastGameCard = { text, answer: { info } };
+    return info;
+  }, show);
+  placeInput.addEventListener("input", () => run(placeInput.value));
+  // A form drawn again shows the card it had; a refusal's prefill asks at once
+  const text = placeInput.value.trim();
+  if (text && lastGameCard?.text === text) show(lastGameCard.answer);
+  else if (text) run(text);
+  return card;
+}
+
 async function renderSettings(target) {
   const s = state();
   const mine = generation;
@@ -1972,11 +2274,13 @@ async function renderSettings(target) {
       }
       await api.post("/api/unregister", { placeId: place.placeId }).then(() => toast(t("done"))).catch(fail);
     });
-    games.append(h("div", { class: "place" }, h("div", { class: "grow" }, h("b", {}, nameOf(place)), h("span", { class: "mono" }, `${place.placeId} · ${place.folder}`)), remove));
+    const icon = gameIcon(place.placeId);
+    games.append(h("div", { class: "place" }, icon, h("div", { class: "grow" }, h("b", {}, nameOf(place)), h("span", { class: "mono" }, `${place.placeId} · ${place.folder}`)), openInRoblox(place), remove));
   }
+  fillGameIcons(games, mine);
   if (!s?.places.length) games.append(h("p", { class: "note" }, t("noGames")));
 
-  const placeInput = h("input", { class: "field-input mono", placeholder: t("placeId"), value: ui.register?.placeId ?? "", inputmode: "numeric", "aria-label": t("placeId") });
+  const placeInput = h("input", { class: "field-input mono", placeholder: t("placeIdOrLink"), value: ui.register?.placeId ?? "", "aria-label": t("placeIdOrLink") });
   const nameInput = h("input", { class: "field-input", placeholder: t("name"), value: ui.register?.placeName ?? "", "aria-label": t("name") });
   let folder = null;
   const folderLabel = h("span", { class: "mono muted grow set-folder" }, t("noFolder"));
@@ -1992,7 +2296,10 @@ async function renderSettings(target) {
   const save = h("button", { class: "btn light press" }, t("save"));
   save.addEventListener("click", async () => {
     try {
-      await api.post("/api/registry", { placeId: placeInput.value.trim(), folder: folder ?? "", name: nameInput.value.trim() || undefined });
+      // The id of a pasted link, read here: a hub left running by an older install takes only an
+      // id. Text that is neither goes as typed, for the hub's own refusal
+      const typed = placeInput.value.trim();
+      await api.post("/api/registry", { placeId: placeIdOf(typed) ?? typed, folder: folder ?? "", name: nameInput.value.trim() || undefined });
       ui.register = null;
       toast(t("done"));
       contentKey = "";
@@ -2005,6 +2312,7 @@ async function renderSettings(target) {
   const form = h("div", { class: "set-form" },
     h("span", { class: "set-sub" }, t("setAddGame")),
     h("div", { class: "set-pair" }, placeInput, nameInput),
+    registerCard(placeInput, nameInput, mine),
     h("div", { class: "row" }, choose, folderLabel, save));
 
   const lang = (code, label) => h("button", {
@@ -2731,6 +3039,7 @@ await start({
       }
     }
     if (wasOnline !== payload.online) contentKey = "";
+    readPlugin();
     renderMain();
     renderChoice();
     renderApproval();

@@ -70,6 +70,24 @@ export const SHOTS = [
     then: "window.__copied = []; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (s) => { window.__copied.push(s); return w(s).catch(() => {}); }; document.querySelector('.fsub .sid').click()",
     settle: "document.querySelector('.toast')",
     check: "window.__copied.length === 1 && window.__copied[0] === '3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17' && document.querySelector('.toast').textContent.includes('Session id copied')" },
+  // Linked games (Spec section 3): Anime Astral Copy shows the official game's errors too. Two
+  // tabs over the list (the copy's own first, lit), the linked game under the field; a click on
+  // its tab shows its two errors, and a game linked from the field gets its tab
+  { name: "errors-linked", query: "view=analysis&linked=1", size: WINDOW,
+    ready: "document.querySelectorAll('.etabs .etab').length === 2 && document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 1",
+    then: "document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' })",
+    check: "(() => { const tabs = [...document.querySelectorAll('.etabs .etab')]; return tabs[0].classList.contains('on') && tabs[0].textContent.startsWith('Anime Astral Copy') && tabs[1].textContent === 'Anime Astral2' && document.querySelectorAll('.elink-game').length === 1; })()" },
+  { name: "errors-linked-tab", query: "view=analysis&linked=1", size: WINDOW,
+    ready: "document.querySelectorAll('.etabs .etab').length === 2",
+    then: "document.querySelectorAll('.etabs .etab')[1].click()",
+    // The settle scrolls the card in once it is there (the shot is taken after the settle, the check after the shot)
+    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab')[1].classList.contains('on') && document.querySelectorAll('.apanel')[1].querySelectorAll('.frow').length === 2; if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    check: "(() => { const p = document.querySelectorAll('.apanel')[1]; return p.textContent.includes('GachaController:97') && !p.textContent.includes(\"index nil with 'Inventory'\"); })()" },
+  { name: "errors-linked-add-pt-820", query: "view=analysis&lang=pt", size: SMALL,
+    ready: "document.querySelector('.elink input') && document.querySelectorAll('.etabs .etab').length === 0",
+    then: "const i = document.querySelector('.elink input'); i.value = 'https://www.roblox.com/games/138530444532741/PA'; document.querySelector('.elink .btn').click()",
+    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab').length === 2 && document.querySelectorAll('.elink-game').length === 1; if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    check: "(() => { return document.querySelector('.elink .label').textContent === 'Ver erros também de' && document.querySelector('.elink input').value === ''; })()" },
   // Quack Test's two settings, in a game's Analysis tab (its own value off) and in Settings
   { name: "quacktest-game", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1",
     then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })",
@@ -86,7 +104,43 @@ export const SHOTS = [
   { name: "menu", query: "", size: WINDOW, ready: WAIT_LOG, then: "document.querySelector('#openCode .more').click()", settle: "document.querySelector('.menu')" },
   { name: "banners", query: "paused=1&aiChoose=1&refused=1", size: WINDOW, ready: "document.querySelectorAll('.top > .card').length === 2" },
   { name: "no-session", query: "place=98112345678901", size: WINDOW, ready: "document.querySelector('.head h1')?.textContent === 'Quack Lab'" },
-  { name: "no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')" },
+  { name: "no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')" },
+  // The connect checklist (Spec "App: primeira abertura...", section 2; app/ui/connect.js): a
+  // fresh install (no plugin, no Studio), a Studio of an unregistered place still on the old
+  // plugin (the reopen step amber, the button adds that place), and the same Studio reopened
+  ...[["connect-fresh", "noGames=1&plugin=none", "", WINDOW], ["connect-reopen", "noGames=1&studio=old", "plugin,studio", WINDOW],
+    ["connect-current", "noGames=1&studio=current", "plugin,studio,reopen", WINDOW], ["connect-reopen-pt-820", "noGames=1&studio=old&lang=pt", "plugin,studio", SMALL]].map(([name, query, done, size]) => ({
+    name, query, size, ready: "document.querySelectorAll('.connect .ck-step').length === 4",
+    check: `(() => { const steps = [...document.querySelectorAll('.connect .ck-step')]; const done = steps.filter((s) => s.classList.contains('done')).map((s) => s.dataset.step).join(',');
+      const hot = steps.filter((s) => s.classList.contains('hot')).map((s) => s.dataset.step).join(',');
+      const button = document.querySelector('.connect .btn.yellow').textContent;
+      return done === '${done}' && hot === ('${name}'.startsWith('connect-reopen') ? 'reopen' : '')
+        && (/studio=/.test('${query}') ? button.includes('Tower Tycoon') : /Add folder/.test(button))
+        && document.querySelector('#pluginReopen').classList.contains('hidden'); })()` })),
+  // Just installed with no Studio seen (settings pluginChanged): the reopen step amber with its
+  // "if a place was already open" text, in English and Portuguese
+  ...[["connect-fresh-install", "noGames=1&freshPlugin=1", WINDOW, "already open in Studio"], ["connect-fresh-install-pt-820", "noGames=1&freshPlugin=1&lang=pt", SMALL, "estava aberto no Studio"]].map(([name, query, size, text]) => ({
+    name, query, size, ready: "document.querySelectorAll('.connect .ck-step').length === 4",
+    check: `(() => { const steps = [...document.querySelectorAll('.connect .ck-step')];
+      const done = steps.filter((s) => s.classList.contains('done')).map((s) => s.dataset.step).join(',');
+      const hot = steps.filter((s) => s.classList.contains('hot')).map((s) => s.dataset.step).join(',');
+      return done === 'plugin' && hot === 'reopen' && document.querySelector('.connect .ck-step.hot .ck-how').textContent.includes('${text}')
+        && document.querySelector('#pluginReopen').classList.contains('hidden'); })()` })),
+  // The same over a registered game with no Studio connected: the notice asks; with the example
+  // Studio connected on the installed plugin it does not, and the app clears the setting
+  ...[["reopen-fresh", "freshPlugin=1&noStudio=1", "just installed"], ["reopen-fresh-pt", "freshPlugin=1&noStudio=1&lang=pt", "acabou de ser instalado"]].map(([name, query, text]) => ({
+    name, query, size: WINDOW, ready: WAIT_LOG,
+    check: `!document.querySelector('#pluginReopen').classList.contains('hidden') && document.querySelector('#pluginReopen').textContent.includes('${text}')` })),
+  { name: "reopen-fresh-loaded", query: "freshPlugin=1", size: WINDOW, ready: WAIT_LOG,
+    check: "document.querySelector('#pluginReopen').classList.contains('hidden') && window.__harness.calls.filter((c) => c.command === 'set_settings' && c.args.pluginLoaded === true).length === 1" },
+  // The reopen notice: shown while the connected Studio runs an older plugin (or one too old to
+  // say it), naming the place; hidden with the installed one
+  { name: "reopen-notice", query: "oldPlugin=1", size: WINDOW, ready: WAIT_LOG,
+    check: "!document.querySelector('#pluginReopen').classList.contains('hidden') && document.querySelector('#pluginReopen').textContent.includes('Anime Astral Copy')" },
+  { name: "reopen-notice-nostamp", query: "noStamp=1&lang=pt", size: WINDOW, ready: WAIT_LOG,
+    check: "!document.querySelector('#pluginReopen').classList.contains('hidden') && document.querySelector('#pluginReopen').textContent.includes('Reabre o place')" },
+  { name: "reopen-notice-current", query: "", size: WINDOW, ready: WAIT_LOG,
+    check: "document.querySelector('#pluginReopen').classList.contains('hidden')" },
   { name: "approval", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')" },
   // Shown without the focus: body.idle pauses every animation, and a dialog must still be visible
   { name: "approval-unfocused", query: "approval=1&unfocused=1", size: WINDOW, ready: "document.body.classList.contains('idle') && document.querySelector('#approval textarea')",
@@ -99,18 +153,18 @@ export const SHOTS = [
   { name: "choice-setup", query: "choice=setup", size: WINDOW, ready: "document.querySelector('#choice .setup-option')" },
   { name: "connect-ai", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
     then: "[...document.querySelectorAll('button')].find((b) => b.textContent === 'Connect to AI').click()", settle: "document.querySelectorAll('#aiConnect .ai-option').length > 2" },
-  // Every shared control (app/ui/controls.css) in its states, at the window's width (taller, so all of it shows; 1rem is still 16 px) and on a big screen
+  // Every shared control (app/ui/controls.css) in its states, at the window's width (taller, so all of it shows; 1rem is still 14.4 px) and on a big screen
   { name: "controls", page: "__harness/controls.html", query: "", size: { width: 1120, height: 1400 }, ready: "document.readyState === 'complete' && document.fonts.status === 'loaded'" },
   { name: "controls-1920", page: "__harness/controls.html", query: "", size: { width: 1920, height: 1300 }, ready: "document.readyState === 'complete' && document.fonts.status === 'loaded'" },
   { name: "tray", page: "tray.html", query: "", size: { width: 320, height: 400 }, ready: "document.querySelectorAll('#list .game').length > 1", background: { r: 32, g: 36, b: 44, a: 1 } },
   // The Queue in each state (stub.js &queue=), at the three sizes, Dev and Portuguese, and its two danger buttons driven
   { name: "queue-busy", query: "view=queue&queue=busy", size: WINDOW, ready: "document.querySelector('.queue .qalert, .queue .qlock') && document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
-  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 3) },
+  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3) },
   { name: "queue-busy-1920", query: "view=queue&queue=busy", size: BIG, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
   { name: "queue-820", query: "view=queue", size: SMALL, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 3) },
   { name: "queue-1920", query: "view=queue", size: BIG, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
   { name: "queue-2560", query: "view=queue", size: HUGE, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
-  { name: "queue-busy-pt-820", query: "lang=pt&view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 3) },
+  { name: "queue-busy-pt-820", query: "lang=pt&view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 1) },
   // While the first answer is out (stub.js &queueSlow=1 holds it 4 s): the view is there, empty, and unframed
   { name: "queue-loading", query: "view=queue&queueSlow=1", size: WINDOW, ready: "document.querySelector('#content > .queue') && document.querySelector('.head h1')",
     check: "!document.getElementById('content').classList.contains('kit-card') && document.querySelector('.queue').childElementCount === 0" },
@@ -180,7 +234,7 @@ export const SHOTS = [
   { name: "onboarding-pt-820-4", query: "onboarding=1&lang=pt", size: SMALL, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelectorAll('#onboarding .kit-seg button')[1]?.click(); new Promise((r) => setTimeout(r, 300)).then(() => (async () => { for (let i = 0; i < 3; i++) { document.querySelector('#onboarding .btn.yellow').click(); await new Promise((r) => setTimeout(r, 60)); } })())", settle: "document.documentElement.lang === 'pt-BR' && document.querySelectorAll('#onboarding .ob-dots span')[3]?.classList.contains('on')" },
   { name: "onboarding-pt-820-5", query: "onboarding=1&lang=pt", size: SMALL, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelectorAll('#onboarding .kit-seg button')[1]?.click(); new Promise((r) => setTimeout(r, 300)).then(() => (async () => { for (let i = 0; i < 4; i++) { document.querySelector('#onboarding .btn.yellow').click(); await new Promise((r) => setTimeout(r, 60)); } })())", settle: "document.documentElement.lang === 'pt-BR' && document.querySelectorAll('#onboarding .ob-dots span')[4]?.classList.contains('on')" },
   // Skipped: the tour goes and the empty home shows
-  { name: "onboarding-skipped", query: "onboarding=1", size: WINDOW, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelector('#onboarding .btn.ghost').click()", settle: "!document.querySelector('#onboarding') && document.querySelector('.offline .btn')" },
+  { name: "onboarding-skipped", query: "onboarding=1", size: WINDOW, ready: "document.querySelector('#onboarding .dialog')", then: "document.querySelector('#onboarding .btn.ghost').click()", settle: "!document.querySelector('#onboarding') && document.querySelector('.connect .btn')" },
 ];
 
 /**
@@ -323,11 +377,13 @@ function stageCheck(cards, tiles = 0, cols = 0, minCut = 0) {
     // list's padding leaves room for the focus ring (2 px + 2 px offset) on every side the scroll clips
     ...[["dlg-setup-one", WINDOW], ["dlg-setup-one-820", SMALL]].map(([name, size]) => ({ name, query: "choice=setup", size, ready: "document.querySelectorAll('#choice .setup-option').length === 1",
       check: "(() => { const o = document.querySelectorAll('#choice .setup-option'); if (o.length !== 1) return false; const l = document.querySelector('#choice .setup-options'); const lr = l.getBoundingClientRect(); const c = o[0].getBoundingClientRect(); const pad = parseFloat(getComputedStyle(l).paddingBottom); return Math.abs(lr.bottom - pad - c.bottom) < 0.5 && c.top - lr.top >= 3.5 && c.left - lr.left >= 3.5 && lr.bottom - c.bottom >= 3.5; })()" })),
-    // Ten AI folders at the smallest size: the list shrinks and scrolls, the title and the buttons
-    // stay, and the dialog itself is not scrolled (before 04/12/26 the title went out of sight)
-    { name: "dlg-ai-many-820", query: "view=settings&aiMany=1", size: SMALL, ready: "document.querySelectorAll('.card').length > 5",
+    // Ten AI folders in a window shorter than the minimum (820 x 480: at the 0.9 scale ten fit in
+    // 820 x 560): the list shrinks and scrolls, the title and the buttons stay, and the dialog
+    // itself is not scrolled (before 04/12/26 the title went out of sight). The list and the foot
+    // end within 1 px: the scrollbar takes whole pixels of its 0.75rem
+    { name: "dlg-ai-many-820", query: "view=settings&aiMany=1", size: { width: 820, height: 480 }, ready: "document.querySelectorAll('.card').length > 5",
       then: clickText("Connect to AI"), settle: "document.querySelectorAll('#aiConnect .ai-option').length === 10",
-      check: `${inView("#aiConnect .btn, #aiConnect h2")} && document.querySelector('#aiConnect .dialog').scrollTop === 0 && document.querySelector('#aiConnect .setup-options').scrollHeight > document.querySelector('#aiConnect .setup-options').clientHeight && Math.abs(document.querySelector('#aiConnect .ai-option').getBoundingClientRect().right - document.querySelector('#aiConnect .dlg-foot').getBoundingClientRect().right) < 0.5` },
+      check: `${inView("#aiConnect .btn, #aiConnect h2")} && document.querySelector('#aiConnect .dialog').scrollTop === 0 && document.querySelector('#aiConnect .setup-options').scrollHeight > document.querySelector('#aiConnect .setup-options').clientHeight && Math.abs(document.querySelector('#aiConnect .ai-option').getBoundingClientRect().right - document.querySelector('#aiConnect .dlg-foot').getBoundingClientRect().right) < 1` },
     // Not installed: greyed, and nothing to tick (the box keeps its place, unseen); two of the ten
     { name: "dlg-ai-off", query: "view=settings&aiMany=1", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
       then: clickText("Connect to AI"), settle: "document.querySelectorAll('#aiConnect .ai-option').length === 10",
@@ -354,7 +410,7 @@ function stageCheck(cards, tiles = 0, cols = 0, minCut = 0) {
     // A long error at the smallest size wraps inside the pill, whole and inside the window
     { name: "dlg-toast-long-820", query: "lang=pt", size: SMALL, ready: WAIT_LOG,
       then: "import('/common.js').then((m) => m.toast('Erro: não foi possível gravar ServerScriptService/Services/TradeService.luau: EBUSY, o recurso está ocupado ou bloqueado por outro programa', true))", settle: "document.querySelector('.toast.error')",
-      check: `${inView(".toast")} && document.querySelector('.toast').getBoundingClientRect().height > 48 && document.querySelector('.toast-text').scrollWidth <= document.querySelector('.toast-text').clientWidth` },
+      check: `${inView(".toast")} && document.querySelector('.toast').getBoundingClientRect().height > 3 * parseFloat(getComputedStyle(document.documentElement).fontSize) && document.querySelector('.toast-text').scrollWidth <= document.querySelector('.toast-text').clientWidth` },
     { name: "dlg-toast-over-dialog-820", query: "approval=1&unfocused=1", size: SMALL, ready: "document.querySelector('#approval textarea')",
       then: "import('/common.js').then((m) => m.toast('Error: the hub did not answer on port 3826', true))", settle: "document.querySelector('.toast.error')",
       check: "getComputedStyle(document.querySelector('.toast')).opacity === '1' && document.elementFromPoint(innerWidth / 2, document.querySelector('.toast').getBoundingClientRect().top + 8)?.closest('.toast')" },
@@ -402,11 +458,11 @@ function G1_SHOTS() {
   const C = (extra = "true") => ({ c1: [3, "conflict", extra] });
   const A = (extra = "true") => ({ c1: [3, "analysis", extra] });
   return [
-    { name: "g1-merges-820", query: "view=merges", size: SMALL, ready: merges, ...M("s.c1.scrolls") },
+    { name: "g1-merges-820", query: "view=merges", size: SMALL, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-1920", query: "view=merges", size: BIG, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-2560", query: "view=merges", size: HUGE, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-dev", query: "view=merges&flavor=dev", size: WINDOW, ready: merges, ...M("s.c1.fits") },
-    { name: "g1-merges-pt-820", query: "view=merges&lang=pt", size: SMALL, ready: merges, ...M("s.c1.scrolls") },
+    { name: "g1-merges-pt-820", query: "view=merges&lang=pt", size: SMALL, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-empty", query: "view=merges&place=138530444532741", size: WINDOW, ready: "document.querySelector('.mlist .empty strong')", c1: [1, "", "s.c1.fits"] },
     // The hub slow (the list before its first answer) and failing (an error toast, the list empty)
     { name: "g1-merges-loading", query: "view=merges&hold=/api/merges", size: WINDOW, ready: "document.querySelector('.mpanel') && window.__harness.calls.some((c) => c.args?.path?.startsWith('/api/merges'))",
@@ -595,6 +651,99 @@ SHOTS.push(
     check: "Math.abs(document.querySelector('.set-list').scrollTop - window.__keptTop) < 2 && document.querySelector('.set-index .on')?.dataset.sec === 'auto' && document.activeElement !== document.querySelector('.set-form input') && document.querySelector('.set-form input').value === '77001234567890'" },
 );
 
+// Registering with a preview (Spec 16/12/26, section 1): a pasted roblox.com link shows the game's
+// card (icon, name, creator, universe) and fills Name; each registered game has its icon and an
+// Open in Roblox button that asks the app for that place's page
+const typePlace = (text) => `(() => { const p = document.querySelector('.set-form input'); p.focus(); p.value = ${JSON.stringify(text)}; p.dispatchEvent(new Event('input')); })()`;
+const nameField = "document.querySelector('.set-form input:nth-child(2)')";
+const FOUND_CARD = "(() => { const c = document.querySelector('.game-card.found img'); if (c) c.closest('.game-card').scrollIntoView({ block: 'end' }); return !!c; })()";
+const ROWS_DRAWN = "document.querySelectorAll('#set-games .place .game-icon img').length === 3 && [...document.querySelectorAll('#set-games .place .btn')].filter((b) => b.textContent === 'Open in Roblox').length === 3";
+SHOTS.push(
+  { name: "set-game-card", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon?gameSetTypeId=1")}`,
+    settle: setStill("document.querySelector('.game-card.found img')"),
+    check: `${ROWS_DRAWN} && document.querySelector('.game-card b').textContent === 'Tower Tycoon' && document.querySelector('.game-card').textContent.includes('by Brick Forge Games') && document.querySelector('.game-card').textContent.includes('universe 7055566677') && ${nameField}.value === 'Tower Tycoon' && ${SET_NO_BRAND}` },
+  { name: "set-pt-game-card", query: "view=settings&lang=pt", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com/pt/games/55501234567890/")}`,
+    settle: setStill("document.querySelector('.game-card.found img')"),
+    check: `document.querySelector('.game-card').textContent.includes('de Brick Forge Games') && [...document.querySelectorAll('#set-games .place .btn')].filter((b) => b.textContent === 'Abrir no Roblox').length === 3` },
+  // A name the user typed is kept; the card still shows the game
+  { name: "set-game-card-typed", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${nameField}.value = 'My test'; ${nameField}.dispatchEvent(new Event('input')); ${typePlace("55501234567890")}`,
+    settle: setStill("document.querySelector('.game-card.found')"), check: `${nameField}.value === 'My test'` },
+  // A private or unpublished game (a new user's first place): its name and creator, marked private
+  // (the card sits under the fold at the window's size: scrolled into view)
+  { name: "set-game-card-private", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("66601234567890")}`, settle: setStill(FOUND_CARD),
+    check: `document.querySelector('.game-card b').textContent === 'My First Game' && document.querySelector('.game-card').textContent.includes('by NewDev · Private game') && ${nameField}.value === 'My First Game'` },
+  { name: "set-pt-game-card-private", query: "view=settings&lang=pt", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("66601234567890")}`, settle: setStill(FOUND_CARD),
+    check: "document.querySelector('.game-card').textContent.includes('de NewDev · Jogo privado')" },
+  { name: "set-game-card-unknown", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("404404")}`, settle: setStill("document.querySelector('.game-card.unknown')"),
+    check: `document.querySelector('.game-card').textContent.includes('Roblox has no place 404404') && ${nameField}.value === ''` },
+  { name: "set-game-card-offline", query: "view=settings&gameOffline=1", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("55501234567890")}`, settle: setStill("document.querySelector('.game-card.offline')"),
+    check: "document.querySelector('.game-card').textContent.includes('Could not reach Roblox')" },
+  { name: "set-game-card-bad", query: "view=settings", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com.evil.com/games/123")}`, settle: setStill("document.querySelector('.game-card.bad')"),
+    check: "document.querySelector('.game-card').textContent.includes('Paste a place id or a roblox.com/games link')" },
+  // The second game's button opens the second game's page, and nothing else is asked
+  { name: "set-game-open", query: "view=settings", size: WINDOW, ready: `${SET_READY} && ${ROWS_DRAWN}`,
+    then: `${setClick("games")}; [...document.querySelectorAll('#set-games .place .btn')].filter((b) => b.textContent === 'Open in Roblox')[1].click()`,
+    settle: setStill(setCalled("c === 'open_game'")),
+    check: `window.__harness.calls.filter((c) => c.command === 'open_game').map((c) => c.args.placeId).join() === '138530444532741'` },
+  { name: "set-game-card-820", query: "view=settings", size: SMALL, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://web.roblox.com/games/55501234567890/Tower-Tycoon/")}`,
+    settle: setStill("document.querySelector('.game-card.found img')"), check: ROWS_DRAWN },
+);
+
+// A hub left running by the previous install (&oldHubApis=1: no /api/game-info, no linked games,
+// /api/registry takes only an id). The card says the hub needs a restart instead of blaming
+// Roblox, a pasted link still registers (the app sends its id), the linked games field is one
+// line, and once the restarted hub lists both capabilities the field comes back by itself
+const OLD_CARD = "(() => { const c = document.querySelector('.game-card:not(.pending):not(.hidden)'); if (c) c.scrollIntoView({ block: 'end' }); return !!c; })()";
+const LINK_SHOWN = "(() => { const p = document.querySelectorAll('.apanel')[1]; const ok = !!p && !!p.querySelector('.elink'); if (ok) p.scrollIntoView({ block: 'end' }); return ok; })()";
+SHOTS.push(
+  { name: "old-hub-card", query: "view=settings&oldHubApis=1", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon")}`, settle: setStill(OLD_CARD),
+    check: "document.querySelector('.game-card.restart') && document.querySelector('.game-card').textContent.includes('Restart hub') && !document.querySelector('.game-card').textContent.includes('Roblox') && document.querySelectorAll('#set-games .game-icon img').length === 0" },
+  { name: "old-hub-card-pt-820", query: "view=settings&oldHubApis=1&lang=pt", size: SMALL, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com/pt/games/55501234567890/")}`, settle: setStill(OLD_CARD),
+    check: "document.querySelector('.game-card.restart') && document.querySelector('.game-card').textContent.includes('Reiniciar hub')" },
+  { name: "old-hub-register-link", query: "view=settings&oldHubApis=1&picked=E:%5CDev%5CTowerTycoon", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon")}; document.querySelector('.set-form input:nth-child(2)').value = 'Tower Tycoon'; [...document.querySelectorAll('.set-form .btn')].find((b) => b.textContent === 'Choose folder').click(); setTimeout(() => [...document.querySelectorAll('.set-form .btn')].find((b) => b.textContent === 'Register').click(), 300)`,
+    settle: setStill(setCalled("c === 'hub_post' && a.path === '/api/registry'")),
+    check: "(() => { const c = window.__harness.calls.filter((x) => x.command === 'hub_post' && x.args.path === '/api/registry'); return c.length === 1 && c[0].args.body.placeId === '55501234567890' && window.__harness.hubState().state.places.some((p) => p.placeId === '55501234567890'); })()" },
+  { name: "old-hub-linked", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
+    check: "!document.querySelector('.elink input') && document.querySelector('.elink').textContent.includes('Restart hub')" },
+  { name: "old-hub-linked-restarted", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
+    then: "(() => { const s = window.__harness.hubState(); s.state.capabilities.push('game-info', 'linked-errors'); window.__harness.emit('hub-state', s); })()",
+    settle: "(() => { const ok = !!document.querySelector('.elink input'); if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    check: "!document.querySelector('.elink').textContent.includes('Restart hub')" },
+);
+
+// The same older hub while an app update waits (&update=1.0.41): the Restart hub bar gives way to
+// Install and restart (main.js renderUpdate), and installing restarts the hub (main.rs
+// finish_update), so the two lines name that button instead of one the window does not show
+const INSTALL_BAR = "!document.getElementById('appUpdate').classList.contains('hidden') && document.getElementById('hubUpdate').classList.contains('hidden')";
+SHOTS.push(
+  { name: "old-hub-update-card", query: "view=settings&oldHubApis=1&update=1.0.41", size: WINDOW, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon")}`, settle: setStill(OLD_CARD),
+    check: `${INSTALL_BAR} && document.querySelector('.game-card.restart').textContent.includes('"Install and restart"') && !document.querySelector('.game-card').textContent.includes('Restart hub')` },
+  { name: "old-hub-update-card-pt-820", query: "view=settings&oldHubApis=1&update=1.0.41&lang=pt", size: SMALL, ready: SET_READY,
+    then: `${setClick("games")}; ${typePlace("roblox.com/pt/games/55501234567890/")}`, settle: setStill(OLD_CARD),
+    check: `${INSTALL_BAR} && document.querySelector('.game-card.restart').textContent.includes('"Instalar e reiniciar"') && !document.querySelector('.game-card').textContent.includes('Reiniciar hub')` },
+  { name: "old-hub-update-linked", query: "view=analysis&oldHubApis=1&update=1.0.41", size: WINDOW, ready: LINK_SHOWN,
+    check: `${INSTALL_BAR} && document.querySelector('.elink').textContent.includes('"Install and restart"') && !document.querySelector('.elink').textContent.includes('Restart hub')` },
+  // The update arrives with the screen open: the line follows the bar on the next state tick, and
+  // the screen is not drawn again (a half-typed register form would be lost)
+  { name: "old-hub-update-arrives", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
+    then: "(() => { window.__sameLink = document.querySelector('.elink'); window.__harness.emit('update-ready', { version: '1.0.41' }); window.__harness.emit('hub-state', window.__harness.hubState()); })()",
+    settle: `(() => { const ok = ${INSTALL_BAR} && document.querySelector('.elink')?.textContent.includes('"Install and restart"'); if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()`,
+    check: "document.querySelector('.elink') === window.__sameLink && !document.querySelector('.elink').textContent.includes('Restart hub')" },
+);
+
 // The model pill says the menu's name for the model ("Opus"), or the default with none known; an
 // older hub's single infraWaitSec still draws the queue card
 SHOTS.push(
@@ -730,7 +879,7 @@ SHOTS.push(
     settle: "window.__harness.windowCalls.join() === 'minimize,close'", check: "!window.__harness.calls.some((c) => ['quit', 'hide_window'].includes(c.command))" },
   // Every state of the window draws the bar: no hub, no games
   { name: "titlebar-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: titlebar() },
-  { name: "titlebar-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')", check: titlebar() },
+  { name: "titlebar-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')", check: titlebar() },
   // A dialog's dim covers the bar: the buttons stay above it and clickable, the band above the
   // dialog drags the window, the tabs under the dim cannot be reached, and the dialog keeps out of
   // the band and clear of the buttons. At the minimum with a long write too
@@ -903,7 +1052,7 @@ SHOTS.push(
   { name: "b-state-connected", query: "", size: WINDOW, ready: WAIT_LOG, check: shell("document.querySelector('.head-status .pill.live')") },
   { name: "b-state-not-connected", query: "place=98112345678901", size: WINDOW, ready: "document.querySelector('.head h1')?.textContent === 'Quack Lab'", check: shell("!document.querySelector('.head-status .pill.live')") },
   { name: "b-state-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: `${shell("s.view === 'offline'")} && ${titlebar()} && document.querySelectorAll('.rail .navlink:disabled').length === 6` },
-  { name: "b-state-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.offline .btn')", check: `${shell("s.view === 'none'")} && ${titlebar()}` },
+  { name: "b-state-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')", check: `${shell("s.view === 'none'")} && ${titlebar()}` },
   { name: "b-state-setup", query: "choice=setup", size: WINDOW, ready: "document.querySelector('#choice .setup-option')", check: titlebar("p.dialog") },
   { name: "b-state-choice", query: "choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')", check: titlebar("p.dialog") },
   { name: "b-state-dialog", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')", check: titlebar("p.dialog && p.layerExact") },
@@ -916,9 +1065,9 @@ SHOTS.push(
   { name: "b-settings-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY,
     then: "(() => { const i = document.querySelector('.side .set-index'); i.style.scrollBehavior = 'auto'; i.scrollTop = 1e6; })()", settle: "document.querySelector('.side .set-index').scrollTop >= 0",
     check: shell("(() => { const side = document.querySelector('.side'); const i = document.querySelector('.side .set-index'); const r = i.getBoundingClientRect(); const o = side.getBoundingClientRect(); return getComputedStyle(i).overflowY === 'auto' && side.scrollHeight <= side.clientHeight + 1 && side.scrollTop === 0 && !document.querySelector('.side-title') && r.top >= o.top && r.top - o.top < 1.25 * parseFloat(getComputedStyle(document.documentElement).fontSize) && r.bottom <= o.bottom + 1 && document.querySelector('.set-title h1').getClientRects().length === 1; })()", 0) },
-  // A window too short for the index (820 x 420 is under the window's minimum, a stand-in for a
+  // A window too short for the index (820 x 360 is under the window's minimum, a stand-in for a
   // longer index): the index scrolls on its own and its last section is reachable
-  { name: "b-settings-index-scroll", query: "view=settings&lang=pt", size: { width: 820, height: 420 }, ready: SET_READY,
+  { name: "b-settings-index-scroll", query: "view=settings&lang=pt", size: { width: 820, height: 360 }, ready: SET_READY,
     then: "(() => { const i = document.querySelector('.side .set-index'); i.style.scrollBehavior = 'auto'; i.scrollTop = 1e6; })()", settle: "document.querySelector('.side .set-index').scrollTop > 0",
     check: "(() => { const side = document.querySelector('.side'); const i = document.querySelector('.side .set-index'); const last = [...i.querySelectorAll('button')].pop().getBoundingClientRect(); const r = i.getBoundingClientRect(); return i.scrollHeight > i.clientHeight && side.scrollTop === 0 && last.bottom <= r.bottom + 1 && !document.querySelector('.side-title') && r.top >= side.getBoundingClientRect().top; })()" },
 );

@@ -8,17 +8,37 @@
 // &noGames=1, &onboarding=1 (a first run: no game, the tour never finished), &approval=1 (a write waiting for the user), &choice=folder|setup (a connection
 // waiting for a choice), &unfocused=1 (the window shown without the focus: body.idle),
 // &errors=examples (Anime Astral Copy's production errors: one of each shape, fixtures.js),
-// &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate").
+// &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate"),
+// &gameOffline=1 (Roblox unreachable: every /api/game-info answers offline),
+// &linked=1 (Anime Astral Copy also shows the official game's production errors, in a tab).
+// The connect checklist and the reopen notice (app/ui/connect.js): &plugin=none (no plugin in
+// Studio's Plugins folder) or &plugin=<stamp> (the one there; 1.0.38 otherwise, which the
+// connected example Studio runs), &studio=old|current (with &noGames=1: a Studio of a place not
+// registered retrying, on an older plugin or the installed one), &oldPlugin=1 (the connected
+// Studio runs 1.0.31), &noStamp=1 (it runs a plugin too old to say its stamp: null).
+// Sessions with no studioPlugin key stand for a hub too old to say: no notice.
+// &freshPlugin=1: the app just installed the plugin there (settings pluginChanged, main.rs
+// install_plugin), so the reopen step and notice ask even with no Studio seen; &noStudio=1: no
+// Studio connected to any game.
+// &oldHubApis=1: the hub left running by the previous install (before game info and linked games):
+// /api/state lists neither capability, /api/game-info and /api/production-errors/link answer its
+// 404 "not found", and /api/registry takes only a bare place id (hub.ts before 5bd8223). Its
+// build is not the app's, so the Restart hub bar shows over the screens.
 (() => {
   const params = new URLSearchParams(location.search);
   const F = window.__QUACK_FIXTURES;
   const problems = [];
   const listeners = new Map();
-  const settings = { hubPort: 3826, language: params.get("lang") === "pt" ? "pt" : "en", notify: true, ruleSeen: params.get("rule") ? "0f00ba11" : F.rule.version, editor: null, aiTargets: ["claude"], onboarded: !params.get("onboarding") };
+  const settings = { hubPort: 3826, language: params.get("lang") === "pt" ? "pt" : "en", notify: true, ruleSeen: params.get("rule") ? "0f00ba11" : F.rule.version, editor: null, aiTargets: ["claude"], onboarded: !params.get("onboarding"),
+    ...(params.get("freshPlugin") ? { pluginChanged: params.get("plugin") ?? "1.0.38", pluginChangedAt: Date.now() - 60_000 } : {}) };
   const state = F.state;
   const now = Date.now();
   if (params.get("paused")) state.paused = true;
   if (params.get("errors") === "examples") F.productionErrors = F.productionErrorsExamples;
+  // The games each place links for its production errors (src/auto/linkedGames.ts): none unless &linked=1
+  const linkedErrors = params.get("linked") ? F.linkedErrors : {};
+  // The badge counts the linked games' new errors too (errorsWatch summary())
+  if (params.get("linked")) for (const p of state.places) p.newErrors = (p.newErrors ?? 0) + (F.linkedErrors[p.placeId] ?? []).reduce((n, g) => n + g.view.fresh.length, 0);
   if (params.get("aiChoose")) state.ai = { state: "choose" };
   if (params.get("refused")) state.refused = [{ placeId: "77001234567890", placeName: "Obby Rush", at: now - 60_000 }];
   // The first-run tour: never finished, and no game yet (onboarding.js onboardingDue)
@@ -26,6 +46,15 @@
     state.places = [];
     state.sessions = [];
   }
+  // A refused Studio counts while it retries: its time is always now (connect.js STUDIO_FRESH_MS)
+  if (params.get("studio")) {
+    const refusal = { placeId: "55501234567890", placeName: "Tower Tycoon", why: "place 55501234567890 is not registered with the hub", plugin: params.get("studio") === "old" ? "1.0.31" : "1.0.38" };
+    Object.defineProperty(refusal, "at", { get: () => Date.now(), enumerable: true });
+    state.refused = [refusal];
+  }
+  if (params.get("noStudio")) for (const s of state.sessions) s.studioConnected = false;
+  if (params.get("oldPlugin") && state.sessions[0]) state.sessions[0].studioPlugin = "1.0.31";
+  if (params.get("noStamp") && state.sessions[0]) state.sessions[0].studioPlugin = null;
   if (params.get("choice") === "folder") {
     state.pending = [{ id: "c1", kind: "folderInUse", placeId: "138530444532741", placeName: "PA", folder: "E:\\Dev\\AnimeAstralCopy", other: { kind: "studio" }, since: now - 5000, lastSeen: now }];
   } else if (params.get("choice") === "setup") {
@@ -49,6 +78,13 @@
     ? { online: false, error: "the hub is not answering" }
     : { online: true, state, approvals, approvalsAnswerable: true });
 
+  // As src/cloud/gameInfo.ts parsePlaceRef, for the harness's answers: an id or a roblox.com game link
+  const placeRef = (text) => {
+    const value = String(text ?? "").trim();
+    const id = /^\d+$/.test(value) ? value : value.match(/^(?:https?:\/\/)?(?:www\.|web\.|m\.)?roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?games\/(\d+)(?:[/?#]|$)/i)?.[1];
+    return id && !/^0+$/.test(id) ? id.replace(/^0+/, "") : null;
+  };
+
   function hubGet(path) {
     const url = new URL(path, "http://hub");
     const placeId = url.searchParams.get("placeId");
@@ -65,11 +101,29 @@
       case "/api/merges": return F.merges[placeId] ?? { today: 0, conflicts: [], entries: [] };
       case "/api/conflict": return F.conflict;
       case "/api/analysis": return placeId === "122779716334700" ? F.analysis : { state: "on", at: Date.now() - 300_000, ms: 300, scripts: 211, findings: [] };
-      case "/api/production-errors": return placeId === "122779716334700" ? F.productionErrors : { state: "on", checkedAt: Date.now() - 600_000, fresh: [] };
+      case "/api/production-errors": {
+        // As src/auto/errorsWatch.ts view(): `universe` picks a linked game's errors, and every
+        // answer lists the place's universes for the tabs (its own first)
+        const own = placeId === "122779716334700" ? F.productionErrors : { state: "on", checkedAt: Date.now() - 600_000, fresh: [] };
+        const linked = linkedErrors[placeId] ?? [];
+        const games = [{ placeId, name: placeOf(placeId)?.name ?? placeId, own: true, state: own.state, newErrors: own.fresh.length },
+          ...linked.map((g) => ({ placeId: g.placeId, universeId: g.universeId, name: g.name, own: false, state: g.view.state, newErrors: g.view.fresh.length }))];
+        const universe = url.searchParams.get("universe");
+        if (!universe) return { ...own, game: { placeId, name: games[0].name, own: true }, games };
+        const g = linked.find((x) => x.universeId === universe);
+        if (!g) throw new Error(`place ${placeId} does not watch the errors of universe ${universe}`);
+        return { ...g.view, game: { placeId: g.placeId, name: g.name, own: false }, games };
+      }
       case "/api/automation": return F.automation;
       case "/api/queue": return F.queue;
       case "/api/queue/settings": return { settings: F.queueSettings };
       case "/api/ai": return F.ai;
+      case "/api/game-info": {
+        const id = placeRef(placeId);
+        if (!id) throw new Error("placeId must be a place id or a roblox.com game link");
+        if (params.get("gameOffline")) return { placeId: id, state: "offline" };
+        return F.gameInfo[id] ?? { placeId: id, state: "unknown" };
+      }
       case "/api/setup-candidates": return { existing: [], folderName: url.searchParams.get("name") ?? "Game" };
       default: throw new Error(`harness: no answer for GET ${url.pathname}`);
     }
@@ -95,10 +149,30 @@
         if (place) place.conflicts = merges?.conflicts.length ?? 0;
         break;
       }
-      case "/api/production-errors/dismiss":
-        if (body.placeId === "122779716334700") F.productionErrors.fresh = [];
-        if (placeOf(body.placeId)) placeOf(body.placeId).newErrors = 0;
+      case "/api/production-errors/dismiss": {
+        const g = body.universe ? (linkedErrors[body.placeId] ?? []).find((x) => x.universeId === body.universe) : null;
+        if (g) g.view.fresh = [];
+        else if (body.placeId === "122779716334700") F.productionErrors.fresh = [];
+        if (placeOf(body.placeId)) placeOf(body.placeId).newErrors = (linkedErrors[body.placeId] ?? []).reduce((n, x) => n + x.view.fresh.length, body.placeId === "122779716334700" ? F.productionErrors.fresh.length : 0);
         break;
+      }
+      case "/api/production-errors/link": {
+        // As src/hub/hub.ts linkGame: an id or a link Roblox knows, not the game's own, not twice
+        const id = placeRef(body.game);
+        if (!id) throw new Error("game must be a place id or a roblox.com game link");
+        const info = F.gameInfo[id];
+        if (!info) throw new Error(`Roblox knows no place ${id}`);
+        const list = (linkedErrors[body.placeId] ??= []);
+        if (info.universeId === F.gameInfo[body.placeId]?.universeId) throw new Error("that is this game's own experience: its errors are already here");
+        if (list.some((g) => g.universeId === info.universeId)) throw new Error(`${info.name} is already linked`);
+        list.push({ placeId: id, universeId: info.universeId, name: info.name, view: { state: "waiting", fresh: [], universeId: info.universeId } });
+        return { games: list.map((g) => ({ placeId: g.placeId, universeId: g.universeId, name: g.name, own: false })) };
+      }
+      case "/api/production-errors/unlink": {
+        const list = linkedErrors[body.placeId] ?? [];
+        linkedErrors[body.placeId] = list.filter((g) => g.universeId !== body.universe);
+        break;
+      }
       case "/api/production-errors/check":
         if (body.placeId === "122779716334700") F.productionErrors.checkedAt = Date.now();
         break;
@@ -118,11 +192,13 @@
         state.places = state.places.filter((p) => p.placeId !== body.placeId);
         state.sessions = state.sessions.filter((s) => s.placeId !== body.placeId);
         break;
-      case "/api/registry":
-        if (!/^\d+$/.test(String(body.placeId)) || !body.folder) throw new Error("placeId and folder are required");
-        state.places = [...state.places.filter((p) => p.placeId !== body.placeId), { placeId: String(body.placeId), name: body.name, folder: body.folder, today: 0, conflicts: 0 }];
-        state.pending = state.pending.filter((c) => c.placeId !== String(body.placeId));
+      case "/api/registry": {
+        const id = placeRef(body.placeId);
+        if (!id || !body.folder) throw new Error("placeId and folder are required");
+        state.places = [...state.places.filter((p) => p.placeId !== id), { placeId: id, name: body.name, folder: body.folder, today: 0, conflicts: 0 }];
+        state.pending = state.pending.filter((c) => c.placeId !== id);
         break;
+      }
       case "/api/choice":
         state.pending = state.pending.filter((c) => c.id !== body.id);
         break;
@@ -160,7 +236,7 @@
   }
 
   const commands = {
-    app_info: () => ({ version: "1.0.40", build: params.get("hubOld") ? "newer01" : state.build, flavor: params.get("flavor") === "dev" ? "dev" : "official" }),
+    app_info: () => ({ version: "1.0.40", build: params.get("hubOld") || params.get("oldHubApis") ? "newer01" : state.build, flavor: params.get("flavor") === "dev" ? "dev" : "official" }),
     update_status: () => ({ ready: params.get("update") || null }),
     check_update: () => ({ ready: null }),
     install_update: () => { throw new Error("harness: installing is the app's"); },
@@ -170,7 +246,12 @@
     // As main.rs set_settings: a field left out or null is not changed; editor "" goes back to
     // the one used last (stored as null)
     set_settings: (args) => {
-      for (const [k, v] of Object.entries(args)) if (v !== undefined && v !== null) settings[k] = k === "editor" && v === "" ? null : v;
+      for (const [k, v] of Object.entries(args)) if (v !== undefined && v !== null && k !== "pluginLoaded") settings[k] = k === "editor" && v === "" ? null : v;
+      // pluginLoaded: a Studio runs the installed plugin, the reopen ask is over
+      if (args.pluginLoaded === true) {
+        delete settings.pluginChanged;
+        delete settings.pluginChangedAt;
+      }
       setTimeout(() => emit("settings", { ...settings }), 0);
       return { ...settings };
     },
@@ -178,10 +259,14 @@
     set_autostart: ({ enabled }) => enabled,
     editors: () => F.editors,
     open_path: () => null,
+    open_game: ({ placeId }) => {
+      if (!/^\d+$/.test(String(placeId))) throw new Error("not a place id");
+      return null;
+    },
     pick_folder: () => null,
     project_roots: () => ["E:\\Dev"],
     make_folder: () => null,
-    plugin_version: () => "1.0.38",
+    plugin_version: () => (params.get("plugin") === "none" ? null : params.get("plugin") ?? "1.0.38"),
     read_daemon_config: () => F.daemonConfig,
     cloud_settings: () => F.cloud,
     restart_hub: () => null,
@@ -349,7 +434,7 @@
   if (params.get("manyPlaces")) {
     const more = ["Speed Run", "Tower Tycoon", "Pet Sim Lab", "Racing Test", "Map Builder", "Anime Legacy Copy"];
     more.forEach((name, i) => state.places.push({ placeId: String(70001234567890 + i), name, folder: `E:\\Dev\\${name.replace(/ /g, "")}`, today: 0, conflicts: i === 2 ? 2 : 0 }));
-    state.sessions.push({ placeId: "70001234567891", name: "Tower Tycoon", folder: "E:\\Dev\\TowerTycoon", daemonPid: 21002, daemonPort: 51990, studioConnected: true, studioSince: now - 5 * 60_000, daemonSince: now - 6 * 60_000, instances: 4210, scripts: 88 });
+    state.sessions.push({ placeId: "70001234567891", name: "Tower Tycoon", folder: "E:\\Dev\\TowerTycoon", daemonPid: 21002, daemonPort: 51990, studioConnected: true, studioSince: now - 5 * 60_000, daemonSince: now - 6 * 60_000, instances: 4210, scripts: 88, studioPlugin: "1.0.38" });
   }
   const getAnswer = commands.hub_get;
   commands.hub_get = (args) => {
@@ -360,6 +445,20 @@
     return getAnswer(args);
   };
   if (params.get("picked")) commands.pick_folder = () => params.get("picked");
+  if (params.get("oldHubApis")) {
+    state.capabilities = state.capabilities.filter((c) => c !== "game-info" && c !== "linked-errors");
+    const get = commands.hub_get;
+    commands.hub_get = (args) => {
+      if (new URL(args.path, "http://hub").pathname === "/api/game-info") throw new Error("not found");
+      return get(args);
+    };
+    const post = commands.hub_post;
+    commands.hub_post = (args) => {
+      if (args.path === "/api/production-errors/link") throw new Error("not found");
+      if (args.path === "/api/registry" && !/^\d+$/.test(String(args.body?.placeId ?? ""))) throw new Error("placeId must be a place id");
+      return post(args);
+    };
+  }
   window.__harness.hubState = hubState;
   // Each event a fresh copy, as the app's Rust side sends it: the tray compares the new state
   // with the last one, and the same object mutated in place read as no change

@@ -233,6 +233,14 @@ struct Settings {
      */
     ai_targets: Option<Vec<String>>,
     /**
+     * The plugin stamp this app last wrote into Studio's Plugins folder (a first install or new
+     * code), until a Studio is seen running it: a place open from before must be reopened, and
+     * the window says so (ui/connect.js). Unset: nothing pending
+     */
+    plugin_changed: Option<String>,
+    /** When that write happened, in ms since the epoch */
+    plugin_changed_at: Option<u64>,
+    /**
      * The first-run tour was finished or skipped. Unset on a settings file from before the tour:
      * the window opens it only while no game is registered either (ui/onboarding.js), so an
      * install that already syncs a game never sees it on update
@@ -253,6 +261,8 @@ impl Default for Settings {
             rule_seen: None,
             editor: None,
             ai_targets: None,
+            plugin_changed: None,
+            plugin_changed_at: None,
             onboarded: false,
         }
     }
@@ -419,6 +429,8 @@ fn hub_call(port: u16, method: &str, path: &str, body: Option<&Value>) -> Result
 fn hub_timeout(path: &str) -> Duration {
     match path.split(['?', '#']).next().unwrap_or(path) {
         "/api/queue/unstick" => Duration::from_secs(45),
+        // Roblox's public web, three reads of 3 s at most in a row (src/cloud/gameInfo.ts)
+        "/api/game-info" => Duration::from_secs(12),
         _ => Duration::from_secs(5),
     }
 }
@@ -526,7 +538,7 @@ fn get_settings(app: AppHandle) -> Settings {
 }
 
 #[tauri::command]
-fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, rule_seen: Option<String>, editor: Option<String>, ai_targets: Option<Vec<String>>, onboarded: Option<bool>) -> Result<Settings, String> {
+fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, rule_seen: Option<String>, editor: Option<String>, ai_targets: Option<Vec<String>>, plugin_loaded: Option<bool>, onboarded: Option<bool>) -> Result<Settings, String> {
     if let Some(ids) = &ai_targets {
         if !valid_ai_targets(ids) {
             return Err("ai_targets must be connect-ai ids".into());
@@ -566,14 +578,26 @@ fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, 
         if let Some(done) = onboarded {
             settings.onboarded = done;
         }
+        // A Studio was seen running the plugin this app installed: the reopen ask is over
+        if plugin_loaded == Some(true) {
+            settings.plugin_changed = None;
+            settings.plugin_changed_at = None;
+        }
         settings.clone()
     };
+    save_settings(&app, &settings)?;
+    Ok(settings)
+}
+
+/** Writes the settings file and tells every window the new settings */
+fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+    let shared = app.state::<Shared>();
     if let Some(dir) = shared.settings_file.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    fs::write(&shared.settings_file, serde_json::to_string_pretty(&settings).unwrap()).map_err(|e| e.to_string())?;
-    let _ = app.emit("settings", &settings);
-    Ok(settings)
+    fs::write(&shared.settings_file, serde_json::to_string_pretty(settings).unwrap()).map_err(|e| e.to_string())?;
+    let _ = app.emit("settings", settings);
+    Ok(())
 }
 
 #[tauri::command]
@@ -943,6 +967,53 @@ fn install_plugin_file(shipped: &[u8], version: &str, to: &Path) -> std::io::Res
     Ok(if same_code { PluginInstall::Unchanged } else { PluginInstall::Updated })
 }
 
+/**
+ * Remembers a plugin install or update in the settings (the stamp written and when), so the
+ * window asks to reopen a place Studio had open from before, even before any Studio is seen.
+ * An unchanged plugin leaves them alone. True when the settings changed and must be saved.
+ */
+fn note_plugin_install(settings: &mut Settings, result: &PluginInstall, version: &str, now_ms: u64) -> bool {
+    if *result != PluginInstall::Updated {
+        return false;
+    }
+    settings.plugin_changed = Some(version.to_string());
+    settings.plugin_changed_at = Some(now_ms);
+    true
+}
+
+/** A refused or pending Studio counts as seen while it keeps retrying (connect.js STUDIO_FRESH_MS) */
+const STUDIO_FRESH_MS: u64 = 20_000;
+
+/**
+ * Whether a Studio the hub reports runs the plugin `installed`: a connected session
+ * (studioPlugin), a refused Studio (plugin, seen in the last STUDIO_FRESH_MS) or a connection
+ * waiting for a choice (plugin, lastSeen or since). The same rule as connect.js studiosSeen +
+ * pluginLoaded; plugin_loaded_cases.json feeds both. A null or absent stamp never matches.
+ */
+fn studio_runs_plugin(state: &Value, installed: &str, now_ms: u64) -> bool {
+    let fresh = |at: Option<u64>| now_ms.saturating_sub(at.unwrap_or(0)) < STUDIO_FRESH_MS;
+    let list = |key: &str| state[key].as_array().cloned().unwrap_or_default();
+    list("sessions").iter().any(|s| s["studioConnected"].as_bool() == Some(true) && s["studioPlugin"].as_str() == Some(installed))
+        || list("refused").iter().any(|r| fresh(r["at"].as_u64()) && r["plugin"].as_str() == Some(installed))
+        || list("pending").iter().any(|p| fresh(p["lastSeen"].as_u64().or(p["since"].as_u64())) && p["plugin"].as_str() == Some(installed))
+}
+
+/**
+ * Ends the "reopen the place" ask (settings pluginChanged) once a Studio is seen running the
+ * plugin it was about: run from the poll loop on every hub state, whether a window is shown or
+ * not (an app started --hidden gets no hub-state event until its window opens). True when the
+ * settings changed and must be saved. connect.js freshPlugin && pluginLoaded is the same rule.
+ */
+fn clear_loaded_plugin(settings: &mut Settings, state: &Value, installed: Option<&str>, now_ms: u64) -> bool {
+    let Some(installed) = installed.filter(|v| !v.is_empty()) else { return false };
+    if settings.plugin_changed.as_deref() != Some(installed) || !studio_runs_plugin(state, installed, now_ms) {
+        return false;
+    }
+    settings.plugin_changed = None;
+    settings.plugin_changed_at = None;
+    true
+}
+
 /** Writes `new` to `to` when the file holds other bytes, through a temporary file; true if it wrote */
 fn write_if_changed(new: &[u8], to: &Path) -> std::io::Result<bool> {
     if fs::read(to).ok().as_deref() == Some(new) {
@@ -973,6 +1044,17 @@ fn install_plugin(app: &AppHandle) {
     let version = app.package_info().version.to_string();
     match fs::read(&from).and_then(|shipped| install_plugin_file(&shipped, &version, &to)) {
         Ok(PluginInstall::Updated) => {
+            let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+            let shared = app.state::<Shared>();
+            let noted = {
+                let mut settings = shared.settings.lock().unwrap();
+                note_plugin_install(&mut settings, &PluginInstall::Updated, &version, now_ms).then(|| settings.clone())
+            };
+            if let Some(settings) = noted {
+                if let Err(error) = save_settings(app, &settings) {
+                    eprintln!("Could not save the plugin install in the settings: {error}");
+                }
+            }
             let pt = app.state::<Shared>().settings.lock().unwrap().language == "pt";
             let body = if pt {
                 "Plugin atualizado. Reabra os places no Studio pra carregar."
@@ -1596,6 +1678,34 @@ async fn open_path(app: AppHandle, path: String, editor: bool) -> Result<(), Str
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/** A game's page on roblox.com, only for a place id (digits): nothing else reaches the shell */
+fn game_url(place_id: &str) -> Option<String> {
+    let ok = !place_id.is_empty() && place_id.len() <= 20 && place_id.bytes().all(|b| b.is_ascii_digit()) && place_id.bytes().any(|b| b != b'0');
+    ok.then(|| format!("https://www.roblox.com/games/{place_id}"))
+}
+
+/** "Open in Roblox": the game's page in the default browser */
+#[tauri::command]
+async fn open_game(place_id: String) -> Result<(), String> {
+    let url = game_url(&place_id).ok_or("not a place id")?;
+    tauri::async_runtime::spawn_blocking(move || Command::new("explorer").arg(&url).spawn().map(|_| ()).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod game_url_tests {
+    use super::game_url;
+
+    #[test]
+    fn only_a_place_id_makes_a_url() {
+        assert_eq!(game_url("122779716334700").as_deref(), Some("https://www.roblox.com/games/122779716334700"));
+        for bad in ["", "0", "000", "12a", "https://evil.example", "1 2", "1&calc", "123456789012345678901"] {
+            assert_eq!(game_url(bad), None, "{bad}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -2378,6 +2488,47 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // A first install or new plugin code is remembered (the window asks to reopen a place open
+    // from before, even with no Studio seen yet); an unchanged plugin leaves the settings alone
+    #[test]
+    fn a_plugin_install_or_update_is_remembered_in_the_settings_and_an_unchanged_one_is_not() {
+        let mut settings = Settings::default();
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (None, None), "nothing pending by default");
+        assert!(!note_plugin_install(&mut settings, &PluginInstall::Unchanged, "1.0.60", 1000));
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (None, None));
+        assert!(note_plugin_install(&mut settings, &PluginInstall::Updated, "1.0.60", 2000));
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (Some("1.0.60"), Some(2000)));
+        assert!(!note_plugin_install(&mut settings, &PluginInstall::Unchanged, "1.0.61", 3000), "an update that left the plugin alone");
+        assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (Some("1.0.60"), Some(2000)));
+        // Saved under camelCase keys, read back from an older file without them
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains("\"pluginChanged\":\"1.0.60\"") && text.contains("\"pluginChangedAt\":2000"), "{text}");
+        let old: Settings = serde_json::from_str("{\"language\":\"pt\"}").unwrap();
+        assert_eq!(old.plugin_changed, None);
+    }
+
+    // The poll loop ends the reopen ask on the same rule as the window (connect.js): both read
+    // plugin_loaded_cases.json (src/tests/app_onboarding.test.ts feeds it to the JS)
+    #[test]
+    fn the_reopen_ask_clears_when_a_studio_runs_the_installed_plugin_on_the_shared_cases() {
+        let file: Value = serde_json::from_str(include_str!("plugin_loaded_cases.json")).unwrap();
+        let now = file["now"].as_u64().unwrap();
+        let cases = file["cases"].as_array().unwrap();
+        assert!(cases.len() >= 15, "the shared cases");
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let mut settings = Settings { plugin_changed: case["pluginChanged"].as_str().map(String::from), plugin_changed_at: Some(5), ..Settings::default() };
+            let before = (settings.plugin_changed.clone(), settings.plugin_changed_at);
+            let cleared = clear_loaded_plugin(&mut settings, &case["state"], case["installed"].as_str(), now);
+            assert_eq!(cleared, case["clears"].as_bool().unwrap(), "{name}");
+            if cleared {
+                assert_eq!((settings.plugin_changed.as_deref(), settings.plugin_changed_at), (None, None), "{name}: both fields cleared");
+            } else {
+                assert_eq!((settings.plugin_changed.clone(), settings.plugin_changed_at), before, "{name}: left alone");
+            }
+        }
+    }
+
     #[test]
     fn the_command_folder_joins_the_path_once_and_keeps_every_other_entry() {
         let dir = Path::new(r"C:\Users\Ender\AppData\Local\Quack Dev\bin");
@@ -2776,6 +2927,28 @@ fn alert_approval(app: &AppHandle, language: &str, approval: &Value) -> Option<a
     }
 }
 
+/**
+ * The poll loop's half of the reopen ask: clears settings pluginChanged (clear_loaded_plugin)
+ * and saves it, which tells every window. Cheap while nothing is pending: the plugin file is
+ * read only then (and cached by its date and size).
+ */
+fn clear_plugin_ask(app: &AppHandle, state: &Value) {
+    let shared = app.state::<Shared>();
+    if shared.settings.lock().unwrap().plugin_changed.is_none() {
+        return;
+    }
+    let installed = installed_plugin_version();
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let settings = {
+        let mut settings = shared.settings.lock().unwrap();
+        if !clear_loaded_plugin(&mut settings, state, installed.as_deref(), now_ms) {
+            return;
+        }
+        settings.clone()
+    };
+    let _ = save_settings(app, &settings);
+}
+
 fn poll_loop(app: AppHandle) {
     let mut shown_icon = "";
     let mut shown_tooltip = String::new();
@@ -2841,6 +3014,10 @@ fn poll_loop(app: AppHandle) {
         if payload_changed {
             emit_hub_state(&app, &payload);
         }
+        // A Studio on the plugin this app just installed ends the reopen ask, window shown or not
+        if online {
+            clear_plugin_ask(&app, state_ref);
+        }
 
         let (name, bytes) = tray_icon_for(online, state_ref);
         let tooltip = tooltip_for(&language, online, state_ref);
@@ -2894,7 +3071,9 @@ fn poll_loop(app: AppHandle) {
                             // The version the error first appeared in, when the hub knows it (an older
                             // hub sends none, and the body stays as it was)
                             let version = latest["version"].as_u64().map(|v| format!(", v{v}")).unwrap_or_default();
-                            let title = if language == "pt" { format!("{name}: erro novo em produção") } else { format!("{name}: new production error") };
+                            // A linked game's error (the hub names it) goes by that game's name
+                            let game = latest["game"].as_str().unwrap_or(&name);
+                            let title = if language == "pt" { format!("{game}: erro novo em produção") } else { format!("{game}: new production error") };
                             notify_user(&app, &title, &format!("{message}{at}{version}"));
                         }
                     }
@@ -2908,7 +3087,22 @@ fn poll_loop(app: AppHandle) {
                             };
                             notify_user(&app, flavor::NAME, &body);
                         }
-                        problems_now.insert(id);
+                        problems_now.insert(id.clone());
+                    }
+                    // A linked game whose errors the key cannot read: told once per game, by its own name
+                    for linked in place["linkedProblems"].as_array().into_iter().flatten() {
+                        let universe = linked["universeId"].as_str().unwrap_or_default();
+                        let key = format!("{id}:{universe}");
+                        if known_errors.is_some() && !known_problems.contains(&key) {
+                            let game = linked["name"].as_str().unwrap_or(universe);
+                            let body = if language == "pt" {
+                                format!("{game} (ligado a {name}): a chave da Open Cloud não lê os erros deste jogo (falta universe.analytics:read)")
+                            } else {
+                                format!("{game} (linked to {name}): the Open Cloud key cannot read this game's errors (it lacks universe.analytics:read)")
+                            };
+                            notify_user(&app, flavor::NAME, &body);
+                        }
+                        problems_now.insert(key);
                     }
                 }
                 known_errors = Some(errors_now);
@@ -3211,6 +3405,7 @@ fn main() {
             cloud_settings,
             editors,
             open_path,
+            open_game,
             show_main,
             hide_window,
             tray_fit,

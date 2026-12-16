@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
 import { log, addLogSink, type LogLevel } from "../util/log.js";
 import type { StudioMessage, DaemonMessage, DaemonLogLine, DaemonLogMessage } from "./messages.js";
+import { pluginStamp } from "./messages.js";
 import { isStudioOutputMessage } from "../studioOutput.js";
 import type { SnapshotRequestOptions, PlayVerifyMessage, ToolResultMessage, ToolRequestMessage, StudioOutputMessage } from "./messages.js";
 
@@ -64,6 +65,11 @@ export interface StudioLink {
   connected: boolean;
   /** The plugin's session id, from its handshake */
   session?: string;
+  /**
+   * The app version stamped on its plugin (handshake `plugin`), null when the plugin said none
+   * (never stamped, or older than the field); absent with no Studio, and from an older daemon
+   */
+  plugin?: string | null;
   since?: number;
   /** The last message either way, pings left out */
   lastActivity?: number;
@@ -88,6 +94,7 @@ export class IPCServer {
   private closePromise: Promise<void> | null = null;
   private handshakeComplete = false;
   private studioSession?: string;
+  private studioPlugin?: string;
   private studioSince?: number;
   private lastActivity?: number;
   /**
@@ -203,6 +210,7 @@ export class IPCServer {
       this.setLogToStudio(false);
       this.resumed = false;
       this.studioSession = undefined;
+      this.studioPlugin = undefined;
       this.studioSince = Date.now();
 
       if (this.connectionHandler) {
@@ -217,6 +225,7 @@ export class IPCServer {
 
           if (message.type === "handshakeStudio") {
             if (typeof message.session === "string" && message.session.length <= 100) this.studioSession = message.session;
+            this.studioPlugin = pluginStamp(message.plugin);
             this.setLogToStudio(message.daemonLog === true);
             const handshake = () => this.handleHandshake(message.version, { session: this.studioSession, resume: message.resume === true });
             // On standby: answered once this daemon has taken over, the moment it can resume
@@ -262,6 +271,7 @@ export class IPCServer {
         this.handshakeComplete = false;
         this.setLogToStudio(false);
         this.studioSession = undefined;
+        this.studioPlugin = undefined;
         this.studioSince = undefined;
         this.closeOutputClients();
       });
@@ -643,6 +653,7 @@ export class IPCServer {
     return {
       connected,
       session: connected ? this.studioSession : undefined,
+      plugin: connected ? (this.studioPlugin ?? null) : undefined,
       since: connected ? this.studioSince : undefined,
       lastActivity: this.lastActivity,
     };

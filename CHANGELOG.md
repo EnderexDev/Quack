@@ -6,6 +6,27 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.59] - 2026-12-16
+
+### Added
+
+- Settings > Add a game takes a roblox.com game link as well as a place id, and shows a card of the game (icon, name, creator, place id and universe id) before Register, so you can confirm it is the right game. The card fills Name unless you typed one. A private or unpublished game shows its name and creator too, marked "Private game". An unknown id, a bad link or Roblox being unreachable each say so, and Register still works.
+- Each registered game in Settings shows its icon and an Open in Roblox button.
+- With no game registered, the main screen is a live checklist of the four steps to connect one: plugin installed, Studio open, place reopened with the installed plugin, game connected and synced. The reopen step turns amber while a Studio runs an older plugin, and the add button offers the place a refused Studio has open.
+- A notice names the connected games whose Studio runs another plugin than the installed one and asks you to reopen the place. It goes away by itself once Studio reconnects with the installed plugin.
+- Analysis > Production errors can follow other games too, such as the published game next to the test place you sync: add one by place id or link under "Also show errors from", and each game gets its own tab with its count of new errors. The new-error alert names the game it came from, and a linked game the Open Cloud key cannot read is reported once. Quack and Quack Dev each keep their own list.
+
+### Changed
+
+- The whole app is about 10% more compact: text, spacing and controls shrink together.
+- The Studio plugin now tells the hub its version, so this update asks once to reopen your places.
+- Right after Quack installs or updates the Studio plugin, the reopen step of the connect checklist turns amber, and with games registered a notice asks you to close and reopen any place already open in Studio. Both go away once a Studio connects with the installed plugin, also while the window is hidden in the tray.
+- When the hub left running is older than the app, the game card in Settings and "Also show errors from" in Analysis ask you to use Restart hub instead of failing, and registering a game by its roblox.com link works against that hub too. While an app update waits, they point to Install and restart instead, which restarts the hub with the new version.
+
+### Fixed
+
+- When Open Cloud refuses the key (HTTP 401 or 403), the message no longer stops mid-sentence at "for the experience named": it names the permission the key needs for that experience and says to add it to the key in the Creator Hub.
+
 ## [1.0.58] - 2026-12-15
 
 ### Changed
@@ -559,7 +580,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.58...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.59...HEAD
+[1.0.59]: https://github.com/EnderexDev/Quack/compare/v1.0.58...v1.0.59
 [1.0.58]: https://github.com/EnderexDev/Quack/compare/v1.0.57...v1.0.58
 [1.0.57]: https://github.com/EnderexDev/Quack/compare/v1.0.56...v1.0.57
 [1.0.56]: https://github.com/EnderexDev/Quack/compare/v1.0.55...v1.0.56

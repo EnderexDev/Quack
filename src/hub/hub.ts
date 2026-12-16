@@ -11,6 +11,7 @@ import { CLAUDE_MODELS, codexModels, detectAiCached, resolveAi, usable, type Det
 import { ApiError, readConflict, readLogChunk, readMerges, resolveConflict } from "./api.js";
 import { findStampedFolders, folderNameFor } from "./candidates.js";
 import type { DaemonStatus } from "../hubLink.js";
+import { pluginStamp } from "../ipc/messages.js";
 import { clearHubLock, folderOwner, isAlive, readHubLock, stopOwner, writeHubLock, type FolderOwner, type HubLock } from "./owners.js";
 import { loadRegistry, saveRegistry, type Registry } from "./registry.js";
 import { HubQueues, QueueError } from "../queue/hubQueues.js";
@@ -25,6 +26,8 @@ import { HubAutomation } from "../auto/hubAuto.js";
 import { HubTests } from "../quacktest/hubTests.js";
 import { AUTO_FEATURES, autoSettingsPath, flavorFile, type AutoFeature, type AutoPatch } from "../auto/settings.js";
 import { ErrorsWatch } from "../auto/errorsWatch.js";
+import { LINKED_MAX, readLinkedGames, updateLinkedGames } from "../auto/linkedGames.js";
+import { GameInfoCache, parsePlaceRef } from "../cloud/gameInfo.js";
 import type { PrecommitEntry } from "../auto/precommit.js";
 
 /**
@@ -176,6 +179,8 @@ interface Session {
   studioSince?: number;
   /** The connected Studio's plugin session id (new plugins send one) and its relay to the daemon */
   studioSession?: string;
+  /** The relayed Studio's plugin stamp (its handshake's `plugin`), null when it said none */
+  studioPlugin?: string | null;
   studioUpstream?: WebSocket;
   /** From the daemon's last "Sync complete" line */
   instances?: number;
@@ -206,6 +211,13 @@ export interface SessionInfo {
   syncedAt: number | null;
   /** False while the daemon has not answered its /status for DAEMON_SILENT_MS */
   daemonAnswering?: boolean;
+  /**
+   * The app version stamped on the connected Studio's plugin, null when the plugin says none
+   * (never stamped, or older than 1.0.59). Absent with no Studio, and when its daemon is older
+   * than the field (unknown, not old). The app compares it with the plugin in Studio's Plugins
+   * folder: another one, or null, means "reopen the place"
+   */
+  studioPlugin?: string | null;
 }
 
 export interface Refusal {
@@ -213,6 +225,8 @@ export interface Refusal {
   placeName?: string;
   why: string;
   at: number;
+  /** The refused Studio's plugin stamp, null when it said none: the app's first-run checklist reads it */
+  plugin?: string | null;
 }
 
 /**
@@ -229,6 +243,8 @@ export interface PendingChoice {
   folder: string;
   /** The connection that would be stopped: another Quack on the folder, or the other Studio */
   other: { kind: "standalone" | "hub" | "studio" | "none"; pid?: number; port?: number };
+  /** The asking Studio's plugin stamp, as Refusal's */
+  plugin?: string | null;
   since: number;
   lastSeen: number;
 }
@@ -252,6 +268,8 @@ interface Handshake {
   setup: boolean;
   /** The plugin follows a redirect to its daemon, so a hub restart does not drop it */
   redirect: boolean;
+  /** The app version stamped on the plugin, when it says it */
+  plugin?: string;
 }
 
 /** The app lists a refused place for this long after its last attempt */
@@ -370,11 +388,14 @@ export class QuackHub {
       approve: options.cloud?.approve ?? this.approvals.approver(),
       log: (line) => this.log(line),
     };
+    this.gameInfo = new GameInfoCache(this.cloud.env);
+    this.autoSettingsFile = options.auto?.settingsFile ?? autoSettingsPath(options.registryFile);
     this.errorsWatch = new ErrorsWatch({
       file: options.auto?.errorsFile ?? flavorFile(options.registryFile, "production-errors"),
       env: this.cloud.env,
       places: () => this.registry().places,
       enabled: (placeId) => this.auto.enabled("errors", placeId),
+      linked: (placeId) => readLinkedGames(this.autoSettingsFile)[placeId] ?? [],
       log: (line) => this.log(line),
       ...(options.auto?.errorsEveryMs !== undefined ? { everyMs: options.auto.errorsEveryMs } : {}),
     });
@@ -382,6 +403,10 @@ export class QuackHub {
 
   /** The alert of a new production error, an hour apart per place */
   readonly errorsWatch: ErrorsWatch;
+  /** Roblox's public game info (name, creator, icon) for Settings' register card and game rows */
+  private readonly gameInfo: GameInfoCache;
+  /** automation(-dev).json: the features of each place, and the games whose errors it shows too */
+  private readonly autoSettingsFile: string;
 
   private readonly cloud: CloudContext;
   /** The writes waiting for the user's answer in the app, and the token only the app holds */
@@ -767,6 +792,8 @@ export class QuackHub {
       const answering = Date.now() - (s.statusAt ?? s.startedAt) < DAEMON_SILENT_MS;
       const direct = answering ? s.status?.studio : undefined;
       const activity = Math.max(s.lastActivity ?? 0, direct?.lastActivity ?? 0);
+      // undefined: a daemon older than the field cannot say (the app then shows no notice)
+      const plugin = relayed ? (s.studioPlugin ?? null) : direct?.connected ? direct.plugin : undefined;
       return {
         placeId: s.placeId,
         name: s.name,
@@ -781,8 +808,44 @@ export class QuackHub {
         scripts: s.scripts,
         lastActivity: activity || undefined,
         syncedAt: s.syncedAt ?? null,
+        ...(plugin !== undefined ? { studioPlugin: plugin } : {}),
       };
     });
+  }
+
+  /** A place's errors of one universe for the API; a universe it does not watch is a 400 */
+  private errorsView(placeId: string, universe: string | null) {
+    if (universe !== null && !/^\d+$/.test(universe)) throw new ApiError(400, "universe must be a universe id");
+    try {
+      return this.errorsWatch.view(placeId, universe);
+    } catch (error) {
+      throw new ApiError(400, (error as Error).message);
+    }
+  }
+
+  /**
+   * Links a game to a registered one for its production errors: a place id or a roblox.com link,
+   * resolved through Roblox's public endpoints (src/cloud/gameInfo.ts). Refused: text that is
+   * neither, a place Roblox does not know, Roblox unreachable, the place's own experience, a game
+   * already linked, and more than LINKED_MAX. Its errors are checked at once (the first check only
+   * learns what is there)
+   */
+  private async linkGame(placeId: string, text: unknown) {
+    const ref = parsePlaceRef(text);
+    if (!ref) throw new ApiError(400, "game must be a place id or a roblox.com game link");
+    const [info, own] = await Promise.all([this.gameInfo.get(ref), this.gameInfo.get(placeId)]);
+    if (info.state === "unknown") throw new ApiError(400, `Roblox knows no place ${ref}`);
+    if (info.state !== "found" || !info.universeId) throw new ApiError(503, "Roblox could not be asked which game that is; try again in a moment");
+    const ownUniverse = this.errorsWatch.view(placeId).universeId ?? own.universeId;
+    if (info.universeId === ownUniverse) throw new ApiError(400, "that is this game's own experience: its errors are already here");
+    // From the file as it is now: a list read from a cache, or a read that failed, never overwrites the saved one
+    updateLinkedGames(this.autoSettingsFile, placeId, (list) => {
+      if (list.some((g) => g.universeId === info.universeId)) throw new ApiError(400, `${info.name ?? `place ${ref}`} is already linked`);
+      if (list.length >= LINKED_MAX) throw new ApiError(400, `at most ${LINKED_MAX} games are linked to one`);
+      return [...list, { placeId: ref, universeId: info.universeId!, name: info.name ?? `Place ${ref}` }];
+    });
+    if (this.auto.enabled("errors", placeId)) void this.errorsWatch.check(placeId, info.universeId).catch(() => {});
+    return this.errorsWatch.games(placeId);
   }
 
   /** Everything the app's tray and window show, in one poll */
@@ -804,8 +867,11 @@ export class QuackHub {
     for (const [id, choice] of this.pending) if (now - choice.lastSeen > PENDING_STALE_MS) this.pending.delete(id);
     return {
       build: BUNDLED_BUILD ?? "dist",
-      // What this hub can do beyond syncing: clients look here before using an API
-      capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors"],
+      // What this hub can do beyond syncing: clients look here before using an API. "game-info":
+      // GET /api/game-info, and /api/registry taking a roblox.com link; "linked-errors": the
+      // production errors of linked games (/api/production-errors/link, unlink, ?universe=). The
+      // app hides what a hub left running by an older install lacks (app/ui/oldhub.js)
+      capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors"],
       queues: this.queues.summary(),
       startedAt: this.startedAt,
       paused: this.paused,
@@ -964,10 +1030,18 @@ export class QuackHub {
             this.folderOf(placeId);
             return send(200, this.auto.panel(placeId!));
           }
+          case "/api/game-info": {
+            // A place id or a pasted roblox.com link; no Open Cloud key (src/cloud/gameInfo.ts)
+            const placeId = parsePlaceRef(q.get("placeId"));
+            if (!placeId) throw new ApiError(400, "placeId must be a place id or a roblox.com game link");
+            this.gameInfo.get(placeId).then((info) => send(200, info), fail);
+            return;
+          }
           case "/api/production-errors": {
+            // universe: one of the place's linked games (left out: the place's own experience)
             const placeId = q.get("placeId");
             this.folderOf(placeId);
-            return send(200, this.errorsWatch.view(placeId!));
+            return send(200, this.errorsView(placeId!, q.get("universe")));
           }
           case "/api/unsynced": {
             const session = this.playSession(q.get("placeId"));
@@ -1115,13 +1189,30 @@ export class QuackHub {
           if (url.pathname === "/api/production-errors/dismiss" || url.pathname === "/api/production-errors/check") {
             const placeId = typeof body.placeId === "string" ? body.placeId : null;
             this.folderOf(placeId);
+            const universe = body.universe === undefined || body.universe === null ? null : String(body.universe);
+            this.errorsView(placeId!, universe);
             if (url.pathname.endsWith("/dismiss")) {
-              this.errorsWatch.dismiss(placeId!);
-              return send(200, this.errorsWatch.view(placeId!));
+              this.errorsWatch.dismiss(placeId!, universe);
+              return send(200, this.errorsWatch.view(placeId!, universe));
             }
             if (!this.auto.enabled("errors", placeId)) throw new ApiError(409, "the production errors alert is off for this place");
-            this.errorsWatch.check(placeId!).then((view) => send(200, view), fail);
+            this.errorsWatch.check(placeId!, universe).then((view) => send(200, view), fail);
             return;
+          }
+          if (url.pathname === "/api/production-errors/link") {
+            const placeId = typeof body.placeId === "string" ? body.placeId : null;
+            this.folderOf(placeId);
+            this.linkGame(placeId!, body.game).then((games) => send(200, { games }), fail);
+            return;
+          }
+          if (url.pathname === "/api/production-errors/unlink") {
+            const placeId = typeof body.placeId === "string" ? body.placeId : null;
+            this.folderOf(placeId);
+            const universe = typeof body.universe === "string" && /^\d+$/.test(body.universe) ? body.universe : null;
+            if (!universe) throw new ApiError(400, "universe must be a universe id");
+            updateLinkedGames(this.autoSettingsFile, placeId!, (list) => list.filter((g) => g.universeId !== universe));
+            this.errorsWatch.forget(placeId!, universe);
+            return send(200, { games: this.errorsWatch.games(placeId!) });
           }
           if (url.pathname === "/api/analysis/run") {
             const placeId = typeof body.placeId === "string" ? body.placeId : null;
@@ -1257,8 +1348,10 @@ export class QuackHub {
         return;
       }
       case "/api/registry": {
-        const { placeId, folder, name } = body;
-        if (typeof placeId !== "string" || !/^\d+$/.test(placeId) || placeId === "0") throw new ApiError(400, "placeId must be a place id");
+        const { folder, name } = body;
+        // A pasted roblox.com link registers its place, the same as the id
+        const placeId = parsePlaceRef(body.placeId);
+        if (!placeId) throw new ApiError(400, "placeId must be a place id or a roblox.com game link");
         if (typeof folder !== "string" || !path.isAbsolute(folder)) throw new ApiError(400, "folder must be an absolute path");
         if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ApiError(400, `folder ${folder} does not exist`);
         if (name !== undefined && typeof name !== "string") throw new ApiError(400, "name must be text");
@@ -1377,7 +1470,7 @@ export class QuackHub {
       }
       if (routed) return;
 
-      let message: { type?: string; placeId?: unknown; placeName?: unknown; session?: unknown; explicit?: unknown; setup?: unknown; redirect?: unknown } | undefined;
+      let message: { type?: string; placeId?: unknown; placeName?: unknown; session?: unknown; explicit?: unknown; setup?: unknown; redirect?: unknown; plugin?: unknown } | undefined;
       try {
         message = JSON.parse(data.toString());
       } catch {
@@ -1393,6 +1486,7 @@ export class QuackHub {
         explicit: message.explicit === true,
         setup: message.setup === true,
         redirect: message.redirect === true,
+        plugin: pluginStamp(message.plugin),
       };
       void this.route(ws, handshake, held, (socket) => (upstream = socket)).catch((error) => {
         this.log(`Routing failed: ${(error as Error).message}`);
@@ -1401,11 +1495,11 @@ export class QuackHub {
     });
   }
 
-  private refuse(ws: WebSocket, placeId: string, placeName: string | undefined, why: string): void {
+  private refuse(ws: WebSocket, placeId: string, placeName: string | undefined, why: string, plugin?: string): void {
     // Auto-connect retries every few seconds: log a refused place once a minute, not every time
     const now = Date.now();
     if (this.refusals.size > 200) this.refusals.clear();
-    this.refusals.set(placeId, { placeId, placeName, why, at: now });
+    this.refusals.set(placeId, { placeId, placeName, why, at: now, plugin: plugin ?? null });
     if (this.refusedLogged.size > 200) {
       for (const [id, at] of this.refusedLogged) if (now - at > 60_000) this.refusedLogged.delete(id);
       if (this.refusedLogged.size > 200) this.refusedLogged.clear();
@@ -1478,7 +1572,7 @@ export class QuackHub {
       this.refuseQuietly(ws, `${folder} stays with ${label}. Connect again to choose again.`);
       return false;
     }
-    this.ask(ws, { id, kind: "folderInUse", placeId, placeName: name, folder, other: { kind: owner.kind, pid: owner.pid, port: owner.port } },
+    this.ask(ws, { id, kind: "folderInUse", placeId, placeName: name, folder, other: { kind: owner.kind, pid: owner.pid, port: owner.port }, plugin: handshake.plugin ?? null },
       `${folder} is already synced by ${label}. Choose in the Quack app whether this Studio takes it over.`);
     return false;
   }
@@ -1513,7 +1607,7 @@ export class QuackHub {
       return false;
     }
     if (decision !== "continue") {
-      this.ask(ws, { id, kind: "secondStudio", placeId, placeName: session.name ?? handshake.placeName, folder: session.folder, other: { kind: "studio" } },
+      this.ask(ws, { id, kind: "secondStudio", placeId, placeName: session.name ?? handshake.placeName, folder: session.folder, other: { kind: "studio" }, plugin: handshake.plugin ?? null },
         "another Studio is syncing this place. Choose in the Quack app whether this one takes over.");
       return false;
     }
@@ -1564,11 +1658,11 @@ export class QuackHub {
   ): Promise<void> {
     const { placeId, placeName } = handshake;
     if (this.paused) {
-      this.refuse(ws, placeId, placeName, "Quack is paused");
+      this.refuse(ws, placeId, placeName, "Quack is paused", handshake.plugin);
       return;
     }
     if (!placeId || placeId === "0") {
-      this.refuse(ws, placeId, placeName, "this place is not saved to Roblox yet (no place id)");
+      this.refuse(ws, placeId, placeName, "this place is not saved to Roblox yet (no place id)", handshake.plugin);
       return;
     }
     const entry = this.registry().places[placeId];
@@ -1578,12 +1672,12 @@ export class QuackHub {
       if (handshake.setup || this.pending.has(id)) {
         const decision = this.takeDecision(id, handshake.explicit);
         if (decision !== "cancel") {
-          this.ask(ws, { id, kind: "setup", placeId, placeName, folder: "", other: { kind: "none" } },
+          this.ask(ws, { id, kind: "setup", placeId, placeName, folder: "", other: { kind: "none" }, plugin: handshake.plugin ?? null },
             "finish setting this place up in the Quack app; it connects on its own after.");
           return;
         }
       }
-      this.refuse(ws, placeId, placeName, `place ${placeId} is not registered with the hub`);
+      this.refuse(ws, placeId, placeName, `place ${placeId} is not registered with the hub`, handshake.plugin);
       return;
     }
 
@@ -1598,11 +1692,11 @@ export class QuackHub {
       session = await this.sessionFor(placeId, entry.folder, entry.name ?? placeName);
       await session.ready;
     } catch (error) {
-      this.refuse(ws, placeId, placeName, this.paused ? "Quack is paused" : `the daemon for ${entry.folder} did not start: ${(error as Error).message}`);
+      this.refuse(ws, placeId, placeName, this.paused ? "Quack is paused" : `the daemon for ${entry.folder} did not start: ${(error as Error).message}`, handshake.plugin);
       return;
     }
     if (this.paused) {
-      this.refuse(ws, placeId, placeName, "Quack is paused");
+      this.refuse(ws, placeId, placeName, "Quack is paused", handshake.plugin);
       return;
     }
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -1615,7 +1709,7 @@ export class QuackHub {
         session = await this.sessionFor(placeId, entry.folder, entry.name ?? placeName);
         await session.ready;
       } catch (error) {
-        this.refuse(ws, placeId, placeName, `the daemon for ${entry.folder} did not start: ${(error as Error).message}`);
+        this.refuse(ws, placeId, placeName, `the daemon for ${entry.folder} did not start: ${(error as Error).message}`, handshake.plugin);
         return;
       }
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -1647,6 +1741,7 @@ export class QuackHub {
             session.studio = ws;
             session.studioSince = Date.now();
             session.studioSession = handshake.session;
+            session.studioPlugin = handshake.plugin ?? null;
             session.studioUpstream = upstream;
             this.log(`${session.name ?? placeId} connected -> ${session.folder}`);
           }
@@ -1668,6 +1763,7 @@ export class QuackHub {
         session.studio = undefined;
         session.studioSince = undefined;
         session.studioSession = undefined;
+        session.studioPlugin = undefined;
         session.studioUpstream = undefined;
         this.log(`${session.name ?? placeId} disconnected (its daemon keeps running)`);
       }

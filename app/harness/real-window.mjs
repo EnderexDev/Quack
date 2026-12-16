@@ -98,7 +98,7 @@ const SETTINGS_SHOTS = [
   { name: "connect-ai-none", prepare: (profile) => fs.rmSync(aiFile(profile)), then: `(async () => { ${cancelAi}; await new Promise((r) => setTimeout(r, 300)); ${openAi}; })()`,
     settle: "document.querySelectorAll('#aiConnect .ai-option.off').length === 3 && document.querySelector('#aiConnect .setup-options .note')", wait: 5000 },
 ];
-const EMPTY_SHOTS = [{ name: "home", ready: "document.querySelector('.offline .btn') && document.querySelector('#side .side-add')" }, ...SETTINGS_SHOTS];
+const EMPTY_SHOTS = [{ name: "home", ready: "document.querySelector('.connect .btn') && document.querySelector('#side .side-add')" }, ...SETTINGS_SHOTS];
 
 /**
  * --example-place: a made-up place in a folder of the profile, so the tabs open. Its daemon runs

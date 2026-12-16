@@ -176,6 +176,28 @@
 .log .src { color: var(--faint); }
 .offline { margin: auto; text-align: center; display: flex; flex-direction: column; gap: 0.875rem; align-items: center; max-width: 27.5rem; color: var(--muted); }
 .offline h2 { margin: 0; font-size: 1.5rem; }
+/* The empty screen's connect checklist (main.js connectPanel): numbered steps that tick
+   themselves, a done one green and folded to its title, the reopen step amber while a Studio
+   still runs the old plugin; the add button is the screen's one brand-coloured action */
+.connect { margin: auto; display: flex; flex-direction: column; gap: 0.875rem; align-items: center; width: 100%; max-width: 32rem; padding: 0.5rem 1rem; }
+/* A short window: the checklist scrolls inside the panel instead of cutting the add button */
+.main[data-view="none"] { overflow-y: auto; }
+.connect h2 { margin: 0; font-size: 1.5rem; text-align: center; }
+.connect > p { margin: 0; text-align: center; }
+.ck-list { list-style: none; margin: 0.25rem 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 0.5rem; }
+.ck-step { display: flex; gap: 0.75rem; align-items: flex-start; padding: 0.75rem 0.875rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--surface-2); }
+.ck-mark { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; border: 1px solid var(--line-strong); color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.ck-mark svg { width: 0.875rem; height: 0.875rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ck-body { min-width: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.ck-title { display: flex; align-items: center; gap: 0.5rem; color: var(--text); font-size: 0.875rem; font-weight: 600; line-height: 1.5rem; }
+.ck-how { color: var(--text-soft); font-size: 0.8125rem; line-height: 1.45; }
+.ck-pill { font-size: 0.6875rem; }
+.ck-step.done { background: transparent; }
+.ck-step.done .ck-mark { border-color: var(--live); color: var(--live); }
+.ck-step.done .ck-title { color: var(--text-soft); font-weight: 500; }
+.ck-step.hot { border-color: var(--warn); }
+.ck-step.hot .ck-mark { border-color: var(--warn); color: var(--warn); }
+.ck-step.hot .ck-how { color: var(--text); }
 /* The kit's card writes the text colour; the log inherits the softer body colour, as before */
 .log-panel.kit-card { color: inherit; }
 /* Settings' title: the word whole ("Configurações" broke at 820 px), the

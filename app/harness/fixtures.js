@@ -60,13 +60,13 @@
     { placeId: "98112345678901", name: "Quack Lab", folder: "E:\\Dev\\QuackLab", today: 0, conflicts: 0 },
   ];
   const sessions = [
-    { placeId: "122779716334700", name: "Anime Astral Copy", folder: places[0].folder, daemonPid: 18244, daemonPort: 51873, studioConnected: true, studioSince: now - 47 * min, daemonSince: now - 52 * min, instances: 261412, scripts: 1874, lastActivity: now - 20_000, syncedAt: now - 46 * min },
+    { placeId: "122779716334700", name: "Anime Astral Copy", folder: places[0].folder, daemonPid: 18244, daemonPort: 51873, studioConnected: true, studioSince: now - 47 * min, daemonSince: now - 52 * min, instances: 261412, scripts: 1874, lastActivity: now - 20_000, syncedAt: now - 46 * min, studioPlugin: "1.0.38" },
     { placeId: "138530444532741", name: "PA", folder: places[1].folder, daemonPid: 20410, daemonPort: 51902, studioConnected: false, daemonSince: now - 3 * 60 * min, instances: 18320, scripts: 211, syncedAt: now - 2 * 60 * min },
   ];
 
   const state = {
     build: "b41afbbb",
-    capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors"],
+    capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors"],
     queues: {},
     startedAt: now - 5 * 60 * min,
     paused: false,
@@ -183,8 +183,40 @@
     ],
   };
 
+  // /api/game-info (src/cloud/gameInfo.ts): Roblox's public data for a place, the icon a data: URI
+  const tile = (a, b, letter) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="150" height="150"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect width="150" height="150" fill="url(#g)"/><text x="75" y="98" font-family="Segoe UI, sans-serif" font-size="72" font-weight="700" fill="#fff" text-anchor="middle">${letter}</text></svg>`)}`;
+  const gameInfo = {
+    "122779716334700": { placeId: "122779716334700", state: "found", universeId: "7012345678", name: "ANIME ASTRAL COPY", creator: { name: "StarX Studio", type: "Group" }, icon: tile("#7b3fe4", "#f25fa8", "A") },
+    "138530444532741": { placeId: "138530444532741", state: "found", universeId: "7098765432", name: "PA", creator: { name: "Enderex", type: "User" }, icon: tile("#1f8f6a", "#7fd36b", "P") },
+    "98112345678901": { placeId: "98112345678901", state: "found", universeId: "7011122233", name: "Quack Lab", creator: { name: "Enderex", type: "User" }, icon: tile("#e0a21b", "#ff6b3d", "Q") },
+    "55501234567890": { placeId: "55501234567890", state: "found", universeId: "7055566677", name: "Tower Tycoon", creator: { name: "Brick Forge Games", type: "Group" }, icon: tile("#2f6fe0", "#36c6d9", "T") },
+    "77001234567890": { placeId: "77001234567890", state: "found", universeId: "7077788899", name: "Obby Rush", creator: { name: "Jumpy Studio", type: "Group" }, icon: tile("#d6364f", "#ff9b3d", "O") },
+    // A new user's unpublished place: its name and creator come from develop.roblox.com (gameInfo.ts)
+    "66601234567890": { placeId: "66601234567890", state: "found", universeId: "7066600011", name: "My First Game", creator: { name: "NewDev", type: "User" }, private: true, icon: tile("#5a5f6e", "#9aa3b5", "M") },
+  };
+  // ?linked=1: Anime Astral Copy (the test place) shows the errors of the official game too
+  // (src/auto/linkedGames.ts): one linked universe with errors of its own, apart from the copy's
+  gameInfo["102072869879193"] = { placeId: "102072869879193", state: "found", universeId: "10502841145", name: "Anime Astral", creator: { name: "StarX Studio", type: "Group" }, icon: tile("#3f7be4", "#a85ff2", "A") };
+  const linkedErrors = {
+    "122779716334700": [{
+      placeId: "102072869879193", universeId: "10502841145", name: "Anime Astral",
+      view: {
+        state: "ready", checkedAt: now - 9 * min, universeId: "10502841145",
+        fresh: [
+          { at: "ServerScriptService/Services/PetService.luau:233", hash: "77c0", source: "Server", message: "PetService:233: attempt to compare nil < number", count: 412, firstSeenPlaceVersion: 1184, foundAt: now - 50 * min,
+            exampleSearch: { attempts: 0, sessionsRead: 0, lastAt: now - 50 * min, done: "server" } },
+          { at: "StarterPlayer/StarterPlayerScripts/Controllers/GachaController.client.luau:97", hash: "3ad1", source: "Client", message: "GachaController:97: Banner is not a valid member of Frame \"Main\"", count: 1290, firstSeenPlaceVersion: 1184, foundAt: now - 20 * min,
+            example: { sessionId: "8a21c4d0-55e1-4b8e-a0c2-9d4e7f1b3c66", placeId: "102072869879193", placeVersion: 1184, platform: "Phone", os: "iOS", exitReason: "Ended" },
+            exampleSearch: { attempts: 1, sessionsRead: 4, lastAt: now - 9 * min, done: "found" } },
+        ],
+      },
+    }],
+  };
+
   window.__QUACK_FIXTURES = {
     state,
+    gameInfo,
+    linkedErrors,
     logs: { "122779716334700": astralLog, "138530444532741": `${daemon("11:40:02.100", "info", "Watching E:\\Dev\\Scratch\\PA")}\n${daemon("11:52:13.448", "info", "Studio disconnected")}\n` },
     merges,
     conflict,

@@ -50,3 +50,25 @@ export function errorSubline(e, t, tn) {
   }
   return parts.length ? parts : null;
 }
+
+/**
+ * The tabs of a game's production errors (linked games, Spec section 3, 16/12/26): from the hub's
+ * `games` (the place's own universe first, then each linked game), each `{ universe, label, count,
+ * own }`, `universe` null for the own one (the hub's default). None while the game links no other:
+ * one tab says nothing. An older hub sends no `games`, and there are none either.
+ */
+export function errorTabs(view) {
+  const games = Array.isArray(view?.games) ? view.games.filter((g) => g && typeof g === "object") : [];
+  if (games.length < 2) return [];
+  return games.map((g) => ({
+    universe: g.own ? null : text(g.universeId),
+    label: text(g.name) ?? (text(g.placeId) ? `Place ${g.placeId}` : "?"),
+    count: Number.isFinite(g.newErrors) && g.newErrors > 0 ? Math.floor(g.newErrors) : 0,
+    own: !!g.own,
+  })).filter((tab) => tab.own || tab.universe);
+}
+
+/** The linked games a game shows the errors of, for the list under the field: `{ universe, name }` */
+export function linkedGamesOf(view) {
+  return errorTabs(view).filter((tab) => !tab.own).map((tab) => ({ universe: tab.universe, name: tab.label }));
+}

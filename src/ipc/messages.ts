@@ -132,6 +132,12 @@ export interface HandshakeAckMessage {
 export interface HandshakeMessageStudio {
   type: "handshakeStudio";
   version?: string; // absent on plugins older than 2.0.0
+  /**
+   * The app version stamped on the plugin when the app installed it into Studio's Plugins folder
+   * (QuackService.APP_VERSION). Absent on a plugin never stamped and on plugins older than 1.0.59:
+   * the app compares it with the installed plugin to ask for a reopen of the place
+   */
+  plugin?: string;
   /** Quack plugin: the open place, so the hub can route this Studio to its folder */
   placeId?: number;
   placeName?: string;
@@ -146,6 +152,11 @@ export interface HandshakeMessageStudio {
   resume?: boolean;
   /** "Quack log in Output" is on: the daemon sends its log lines (`daemonLog`) */
   daemonLog?: boolean;
+}
+
+/** A handshake's `plugin` stamp when it has the shape of a version, undefined otherwise */
+export function pluginStamp(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= 40 && /^\d+(\.\d+){0,3}([-+][\w.]+)?$/.test(value) ? value : undefined;
 }
 
 /** The plugin's "Quack log in Output" switch changed while connected (sent only to a daemon whose ack said `daemonLog`) */

@@ -1915,6 +1915,9 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			-- Quack: the place travels with the handshake, so the hub can route this Studio to its folder
 			sendMessage("handshakeStudio", {
 				version = QuackService.VERSION,
+				-- The app version stamped on this plugin when the app installed it (nil when never
+				-- stamped): the app compares it with the plugin in Plugins to say "reopen the place"
+				plugin = if QuackService.APP_VERSION:sub(1, 2) == "@@" then nil else QuackService.APP_VERSION,
 				placeId = game.PlaceId,
 				placeName = self._placeName or game.Name,
 				-- Tells this Studio apart from a second one of the same place
