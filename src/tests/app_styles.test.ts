@@ -67,6 +67,16 @@ test("app styles: the shared small parts are defined only in controls.css", () =
   assert.doesNotMatch(code, /"qslot|ico q-|set-ico-|mchev|set-search|dlg-icon/);
 });
 
+test("app styles: the whole app is 10% more compact through one root scale", () => {
+  // Spec "App: primeira abertura..." section 4 (16/12/26): every rem shrinks by --ui-scale, so
+  // text, paddings, gaps, control and row heights scale together and no rule is edited one by one
+  const rootRule = /\bhtml \{[^}]*\}/.exec(appCss())?.[0] ?? "";
+  assert.match(rootRule, /--ui-scale: 0\.9;/);
+  assert.match(rootRule, /font-size: calc\(var\(--ui-scale\) \* clamp\(16px, min\(100vw \/ var\(--ui-base-w\), 100vh \/ var\(--ui-base-h\)\), var\(--ui-max\)\)\);/);
+  // Only the root sets the scale: a second copy would scale part of the app twice
+  assert.equal((appCss().match(/--ui-scale:/g) ?? []).length, 1);
+});
+
 test("app styles: the window's first paint is the page's own background", () => {
   const bg = /--bg:\s*(#[0-9a-f]{6})\s*;/i.exec(appCss())?.[1]?.toLowerCase();
   assert.ok(bg);

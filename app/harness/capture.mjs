@@ -137,18 +137,18 @@ export const SHOTS = [
   { name: "choice-setup", query: "choice=setup", size: WINDOW, ready: "document.querySelector('#choice .setup-option')" },
   { name: "connect-ai", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
     then: "[...document.querySelectorAll('button')].find((b) => b.textContent === 'Connect to AI').click()", settle: "document.querySelectorAll('#aiConnect .ai-option').length > 2" },
-  // Every shared control (app/ui/controls.css) in its states, at the window's width (taller, so all of it shows; 1rem is still 16 px) and on a big screen
+  // Every shared control (app/ui/controls.css) in its states, at the window's width (taller, so all of it shows; 1rem is still 14.4 px) and on a big screen
   { name: "controls", page: "__harness/controls.html", query: "", size: { width: 1120, height: 1400 }, ready: "document.readyState === 'complete' && document.fonts.status === 'loaded'" },
   { name: "controls-1920", page: "__harness/controls.html", query: "", size: { width: 1920, height: 1300 }, ready: "document.readyState === 'complete' && document.fonts.status === 'loaded'" },
   { name: "tray", page: "tray.html", query: "", size: { width: 320, height: 400 }, ready: "document.querySelectorAll('#list .game').length > 1", background: { r: 32, g: 36, b: 44, a: 1 } },
   // The Queue in each state (stub.js &queue=), at the three sizes, Dev and Portuguese, and its two danger buttons driven
   { name: "queue-busy", query: "view=queue&queue=busy", size: WINDOW, ready: "document.querySelector('.queue .qalert, .queue .qlock') && document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
-  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 3) },
+  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3) },
   { name: "queue-busy-1920", query: "view=queue&queue=busy", size: BIG, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
   { name: "queue-820", query: "view=queue", size: SMALL, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 3) },
   { name: "queue-1920", query: "view=queue", size: BIG, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
   { name: "queue-2560", query: "view=queue", size: HUGE, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
-  { name: "queue-busy-pt-820", query: "lang=pt&view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 3) },
+  { name: "queue-busy-pt-820", query: "lang=pt&view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 1) },
   // While the first answer is out (stub.js &queueSlow=1 holds it 4 s): the view is there, empty, and unframed
   { name: "queue-loading", query: "view=queue&queueSlow=1", size: WINDOW, ready: "document.querySelector('#content > .queue') && document.querySelector('.head h1')",
     check: "!document.getElementById('content').classList.contains('kit-card') && document.querySelector('.queue').childElementCount === 0" },
@@ -361,11 +361,13 @@ function stageCheck(cards, tiles = 0, cols = 0, minCut = 0) {
     // list's padding leaves room for the focus ring (2 px + 2 px offset) on every side the scroll clips
     ...[["dlg-setup-one", WINDOW], ["dlg-setup-one-820", SMALL]].map(([name, size]) => ({ name, query: "choice=setup", size, ready: "document.querySelectorAll('#choice .setup-option').length === 1",
       check: "(() => { const o = document.querySelectorAll('#choice .setup-option'); if (o.length !== 1) return false; const l = document.querySelector('#choice .setup-options'); const lr = l.getBoundingClientRect(); const c = o[0].getBoundingClientRect(); const pad = parseFloat(getComputedStyle(l).paddingBottom); return Math.abs(lr.bottom - pad - c.bottom) < 0.5 && c.top - lr.top >= 3.5 && c.left - lr.left >= 3.5 && lr.bottom - c.bottom >= 3.5; })()" })),
-    // Ten AI folders at the smallest size: the list shrinks and scrolls, the title and the buttons
-    // stay, and the dialog itself is not scrolled (before 04/12/26 the title went out of sight)
-    { name: "dlg-ai-many-820", query: "view=settings&aiMany=1", size: SMALL, ready: "document.querySelectorAll('.card').length > 5",
+    // Ten AI folders in a window shorter than the minimum (820 x 480: at the 0.9 scale ten fit in
+    // 820 x 560): the list shrinks and scrolls, the title and the buttons stay, and the dialog
+    // itself is not scrolled (before 04/12/26 the title went out of sight). The list and the foot
+    // end within 1 px: the scrollbar takes whole pixels of its 0.75rem
+    { name: "dlg-ai-many-820", query: "view=settings&aiMany=1", size: { width: 820, height: 480 }, ready: "document.querySelectorAll('.card').length > 5",
       then: clickText("Connect to AI"), settle: "document.querySelectorAll('#aiConnect .ai-option').length === 10",
-      check: `${inView("#aiConnect .btn, #aiConnect h2")} && document.querySelector('#aiConnect .dialog').scrollTop === 0 && document.querySelector('#aiConnect .setup-options').scrollHeight > document.querySelector('#aiConnect .setup-options').clientHeight && Math.abs(document.querySelector('#aiConnect .ai-option').getBoundingClientRect().right - document.querySelector('#aiConnect .dlg-foot').getBoundingClientRect().right) < 0.5` },
+      check: `${inView("#aiConnect .btn, #aiConnect h2")} && document.querySelector('#aiConnect .dialog').scrollTop === 0 && document.querySelector('#aiConnect .setup-options').scrollHeight > document.querySelector('#aiConnect .setup-options').clientHeight && Math.abs(document.querySelector('#aiConnect .ai-option').getBoundingClientRect().right - document.querySelector('#aiConnect .dlg-foot').getBoundingClientRect().right) < 1` },
     // Not installed: greyed, and nothing to tick (the box keeps its place, unseen); two of the ten
     { name: "dlg-ai-off", query: "view=settings&aiMany=1", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
       then: clickText("Connect to AI"), settle: "document.querySelectorAll('#aiConnect .ai-option').length === 10",
@@ -392,7 +394,7 @@ function stageCheck(cards, tiles = 0, cols = 0, minCut = 0) {
     // A long error at the smallest size wraps inside the pill, whole and inside the window
     { name: "dlg-toast-long-820", query: "lang=pt", size: SMALL, ready: WAIT_LOG,
       then: "import('/common.js').then((m) => m.toast('Erro: não foi possível gravar ServerScriptService/Services/TradeService.luau: EBUSY, o recurso está ocupado ou bloqueado por outro programa', true))", settle: "document.querySelector('.toast.error')",
-      check: `${inView(".toast")} && document.querySelector('.toast').getBoundingClientRect().height > 48 && document.querySelector('.toast-text').scrollWidth <= document.querySelector('.toast-text').clientWidth` },
+      check: `${inView(".toast")} && document.querySelector('.toast').getBoundingClientRect().height > 3 * parseFloat(getComputedStyle(document.documentElement).fontSize) && document.querySelector('.toast-text').scrollWidth <= document.querySelector('.toast-text').clientWidth` },
     { name: "dlg-toast-over-dialog-820", query: "approval=1&unfocused=1", size: SMALL, ready: "document.querySelector('#approval textarea')",
       then: "import('/common.js').then((m) => m.toast('Error: the hub did not answer on port 3826', true))", settle: "document.querySelector('.toast.error')",
       check: "getComputedStyle(document.querySelector('.toast')).opacity === '1' && document.elementFromPoint(innerWidth / 2, document.querySelector('.toast').getBoundingClientRect().top + 8)?.closest('.toast')" },
@@ -440,11 +442,11 @@ function G1_SHOTS() {
   const C = (extra = "true") => ({ c1: [3, "conflict", extra] });
   const A = (extra = "true") => ({ c1: [3, "analysis", extra] });
   return [
-    { name: "g1-merges-820", query: "view=merges", size: SMALL, ready: merges, ...M("s.c1.scrolls") },
+    { name: "g1-merges-820", query: "view=merges", size: SMALL, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-1920", query: "view=merges", size: BIG, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-2560", query: "view=merges", size: HUGE, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-dev", query: "view=merges&flavor=dev", size: WINDOW, ready: merges, ...M("s.c1.fits") },
-    { name: "g1-merges-pt-820", query: "view=merges&lang=pt", size: SMALL, ready: merges, ...M("s.c1.scrolls") },
+    { name: "g1-merges-pt-820", query: "view=merges&lang=pt", size: SMALL, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-empty", query: "view=merges&place=138530444532741", size: WINDOW, ready: "document.querySelector('.mlist .empty strong')", c1: [1, "", "s.c1.fits"] },
     // The hub slow (the list before its first answer) and failing (an error toast, the list empty)
     { name: "g1-merges-loading", query: "view=merges&hold=/api/merges", size: WINDOW, ready: "document.querySelector('.mpanel') && window.__harness.calls.some((c) => c.args?.path?.startsWith('/api/merges'))",
@@ -992,9 +994,9 @@ SHOTS.push(
   { name: "b-settings-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY,
     then: "(() => { const i = document.querySelector('.side .set-index'); i.style.scrollBehavior = 'auto'; i.scrollTop = 1e6; })()", settle: "document.querySelector('.side .set-index').scrollTop >= 0",
     check: shell("(() => { const side = document.querySelector('.side'); const i = document.querySelector('.side .set-index'); const r = i.getBoundingClientRect(); const o = side.getBoundingClientRect(); return getComputedStyle(i).overflowY === 'auto' && side.scrollHeight <= side.clientHeight + 1 && side.scrollTop === 0 && !document.querySelector('.side-title') && r.top >= o.top && r.top - o.top < 1.25 * parseFloat(getComputedStyle(document.documentElement).fontSize) && r.bottom <= o.bottom + 1 && document.querySelector('.set-title h1').getClientRects().length === 1; })()", 0) },
-  // A window too short for the index (820 x 420 is under the window's minimum, a stand-in for a
+  // A window too short for the index (820 x 360 is under the window's minimum, a stand-in for a
   // longer index): the index scrolls on its own and its last section is reachable
-  { name: "b-settings-index-scroll", query: "view=settings&lang=pt", size: { width: 820, height: 420 }, ready: SET_READY,
+  { name: "b-settings-index-scroll", query: "view=settings&lang=pt", size: { width: 820, height: 360 }, ready: SET_READY,
     then: "(() => { const i = document.querySelector('.side .set-index'); i.style.scrollBehavior = 'auto'; i.scrollTop = 1e6; })()", settle: "document.querySelector('.side .set-index').scrollTop > 0",
     check: "(() => { const side = document.querySelector('.side'); const i = document.querySelector('.side .set-index'); const last = [...i.querySelectorAll('button')].pop().getBoundingClientRect(); const r = i.getBoundingClientRect(); return i.scrollHeight > i.clientHeight && side.scrollTop === 0 && last.bottom <= r.bottom + 1 && !document.querySelector('.side-title') && r.top >= side.getBoundingClientRect().top; })()" },
 );
