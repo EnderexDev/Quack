@@ -112,6 +112,18 @@ test("game info: the cache keeps found and unknown answers, never an offline one
   clock += 11 * 60_000;
   await cache.get("55501234567890");
   assert.ok(web.calls.length > asked, "and read again after 10 minutes");
+
+  // A game found with no icon (its read failed) is read again after a minute, not ten
+  const noIcon = fakeRoblox({ iconHost: "evil.example" });
+  const second = new GameInfoCache(noIcon, () => clock);
+  assert.equal((await second.get("55501234567890")).icon, undefined);
+  const first = noIcon.calls.length;
+  clock += 30_000;
+  await second.get("55501234567890");
+  assert.equal(noIcon.calls.length, first, "kept for the minute");
+  clock += 31_000;
+  await second.get("55501234567890");
+  assert.ok(noIcon.calls.length > first, "then read again for its icon");
 });
 
 function freePort(): Promise<number> {

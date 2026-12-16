@@ -114,7 +114,10 @@ export async function lookupGame(env: { fetch: Fetch }, placeId: string): Promis
   return info;
 }
 
-/** Found games are kept 10 minutes, unknown ids 1 minute; an offline answer is never kept */
+/**
+ * Found games are kept 10 minutes; unknown ids, and a game whose icon read failed (a cold
+ * connection to the CDN can pass 3 s), 1 minute; an offline answer is never kept
+ */
 const FOUND_TTL_MS = 10 * 60_000;
 const UNKNOWN_TTL_MS = 60_000;
 const CACHE_MAX = 200;
@@ -127,7 +130,7 @@ export class GameInfoCache {
 
   get(placeId: string): Promise<GameInfo> {
     const kept = this.entries.get(placeId);
-    if (kept && this.now() - kept.at < (kept.info.state === "found" ? FOUND_TTL_MS : UNKNOWN_TTL_MS)) return Promise.resolve(kept.info);
+    if (kept && this.now() - kept.at < (kept.info.state === "found" && kept.info.icon ? FOUND_TTL_MS : UNKNOWN_TTL_MS)) return Promise.resolve(kept.info);
     const flying = this.flying.get(placeId);
     if (flying) return flying;
     const pending = lookupGame(this.env, placeId).then((info) => {
