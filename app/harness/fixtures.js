@@ -192,10 +192,29 @@
     "55501234567890": { placeId: "55501234567890", state: "found", universeId: "7055566677", name: "Tower Tycoon", creator: { name: "Brick Forge Games", type: "Group" }, icon: tile("#2f6fe0", "#36c6d9", "T") },
     "77001234567890": { placeId: "77001234567890", state: "found", universeId: "7077788899", name: "Obby Rush", creator: { name: "Jumpy Studio", type: "Group" }, icon: tile("#d6364f", "#ff9b3d", "O") },
   };
+  // ?linked=1: Anime Astral Copy (the test place) shows the errors of the official game too
+  // (src/auto/linkedGames.ts): one linked universe with errors of its own, apart from the copy's
+  gameInfo["102072869879193"] = { placeId: "102072869879193", state: "found", universeId: "10502841145", name: "Anime Astral", creator: { name: "StarX Studio", type: "Group" }, icon: tile("#3f7be4", "#a85ff2", "A") };
+  const linkedErrors = {
+    "122779716334700": [{
+      placeId: "102072869879193", universeId: "10502841145", name: "Anime Astral",
+      view: {
+        state: "ready", checkedAt: now - 9 * min, universeId: "10502841145",
+        fresh: [
+          { at: "ServerScriptService/Services/PetService.luau:233", hash: "77c0", source: "Server", message: "PetService:233: attempt to compare nil < number", count: 412, firstSeenPlaceVersion: 1184, foundAt: now - 50 * min,
+            exampleSearch: { attempts: 0, sessionsRead: 0, lastAt: now - 50 * min, done: "server" } },
+          { at: "StarterPlayer/StarterPlayerScripts/Controllers/GachaController.client.luau:97", hash: "3ad1", source: "Client", message: "GachaController:97: Banner is not a valid member of Frame \"Main\"", count: 1290, firstSeenPlaceVersion: 1184, foundAt: now - 20 * min,
+            example: { sessionId: "8a21c4d0-55e1-4b8e-a0c2-9d4e7f1b3c66", placeId: "102072869879193", placeVersion: 1184, platform: "Phone", os: "iOS", exitReason: "Ended" },
+            exampleSearch: { attempts: 1, sessionsRead: 4, lastAt: now - 9 * min, done: "found" } },
+        ],
+      },
+    }],
+  };
 
   window.__QUACK_FIXTURES = {
     state,
     gameInfo,
+    linkedErrors,
     logs: { "122779716334700": astralLog, "138530444532741": `${daemon("11:40:02.100", "info", "Watching E:\\Dev\\Scratch\\PA")}\n${daemon("11:52:13.448", "info", "Studio disconnected")}\n` },
     merges,
     conflict,

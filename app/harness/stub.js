@@ -9,7 +9,8 @@
 // waiting for a choice), &unfocused=1 (the window shown without the focus: body.idle),
 // &errors=examples (Anime Astral Copy's production errors: one of each shape, fixtures.js),
 // &place=<id> and &view=<view> (the screen opened first, through the app's own "navigate"),
-// &gameOffline=1 (Roblox unreachable: every /api/game-info answers offline).
+// &gameOffline=1 (Roblox unreachable: every /api/game-info answers offline),
+// &linked=1 (Anime Astral Copy also shows the official game's production errors, in a tab).
 (() => {
   const params = new URLSearchParams(location.search);
   const F = window.__QUACK_FIXTURES;
@@ -20,6 +21,10 @@
   const now = Date.now();
   if (params.get("paused")) state.paused = true;
   if (params.get("errors") === "examples") F.productionErrors = F.productionErrorsExamples;
+  // The games each place links for its production errors (src/auto/linkedGames.ts): none unless &linked=1
+  const linkedErrors = params.get("linked") ? F.linkedErrors : {};
+  // The badge counts the linked games' new errors too (errorsWatch summary())
+  if (params.get("linked")) for (const p of state.places) p.newErrors = (p.newErrors ?? 0) + (F.linkedErrors[p.placeId] ?? []).reduce((n, g) => n + g.view.fresh.length, 0);
   if (params.get("aiChoose")) state.ai = { state: "choose" };
   if (params.get("refused")) state.refused = [{ placeId: "77001234567890", placeName: "Obby Rush", at: now - 60_000 }];
   // The first-run tour: never finished, and no game yet (onboarding.js onboardingDue)
@@ -73,7 +78,19 @@
       case "/api/merges": return F.merges[placeId] ?? { today: 0, conflicts: [], entries: [] };
       case "/api/conflict": return F.conflict;
       case "/api/analysis": return placeId === "122779716334700" ? F.analysis : { state: "on", at: Date.now() - 300_000, ms: 300, scripts: 211, findings: [] };
-      case "/api/production-errors": return placeId === "122779716334700" ? F.productionErrors : { state: "on", checkedAt: Date.now() - 600_000, fresh: [] };
+      case "/api/production-errors": {
+        // As src/auto/errorsWatch.ts view(): `universe` picks a linked game's errors, and every
+        // answer lists the place's universes for the tabs (its own first)
+        const own = placeId === "122779716334700" ? F.productionErrors : { state: "on", checkedAt: Date.now() - 600_000, fresh: [] };
+        const linked = linkedErrors[placeId] ?? [];
+        const games = [{ placeId, name: placeOf(placeId)?.name ?? placeId, own: true, state: own.state, newErrors: own.fresh.length },
+          ...linked.map((g) => ({ placeId: g.placeId, universeId: g.universeId, name: g.name, own: false, state: g.view.state, newErrors: g.view.fresh.length }))];
+        const universe = url.searchParams.get("universe");
+        if (!universe) return { ...own, game: { placeId, name: games[0].name, own: true }, games };
+        const g = linked.find((x) => x.universeId === universe);
+        if (!g) throw new Error(`place ${placeId} does not watch the errors of universe ${universe}`);
+        return { ...g.view, game: { placeId: g.placeId, name: g.name, own: false }, games };
+      }
       case "/api/automation": return F.automation;
       case "/api/queue": return F.queue;
       case "/api/queue/settings": return { settings: F.queueSettings };
@@ -109,10 +126,30 @@
         if (place) place.conflicts = merges?.conflicts.length ?? 0;
         break;
       }
-      case "/api/production-errors/dismiss":
-        if (body.placeId === "122779716334700") F.productionErrors.fresh = [];
-        if (placeOf(body.placeId)) placeOf(body.placeId).newErrors = 0;
+      case "/api/production-errors/dismiss": {
+        const g = body.universe ? (linkedErrors[body.placeId] ?? []).find((x) => x.universeId === body.universe) : null;
+        if (g) g.view.fresh = [];
+        else if (body.placeId === "122779716334700") F.productionErrors.fresh = [];
+        if (placeOf(body.placeId)) placeOf(body.placeId).newErrors = (linkedErrors[body.placeId] ?? []).reduce((n, x) => n + x.view.fresh.length, body.placeId === "122779716334700" ? F.productionErrors.fresh.length : 0);
         break;
+      }
+      case "/api/production-errors/link": {
+        // As src/hub/hub.ts linkGame: an id or a link Roblox knows, not the game's own, not twice
+        const id = placeRef(body.game);
+        if (!id) throw new Error("game must be a place id or a roblox.com game link");
+        const info = F.gameInfo[id];
+        if (!info) throw new Error(`Roblox knows no place ${id}`);
+        const list = (linkedErrors[body.placeId] ??= []);
+        if (info.universeId === F.gameInfo[body.placeId]?.universeId) throw new Error("that is this game's own experience: its errors are already here");
+        if (list.some((g) => g.universeId === info.universeId)) throw new Error(`${info.name} is already linked`);
+        list.push({ placeId: id, universeId: info.universeId, name: info.name, view: { state: "waiting", fresh: [], universeId: info.universeId } });
+        return { games: list.map((g) => ({ placeId: g.placeId, universeId: g.universeId, name: g.name, own: false })) };
+      }
+      case "/api/production-errors/unlink": {
+        const list = linkedErrors[body.placeId] ?? [];
+        linkedErrors[body.placeId] = list.filter((g) => g.universeId !== body.universe);
+        break;
+      }
       case "/api/production-errors/check":
         if (body.placeId === "122779716334700") F.productionErrors.checkedAt = Date.now();
         break;

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
 import { autoEnabled, autoSettingsPath, readAutoSettings, writeAutoSettings } from "../auto/settings.js";
+import { readLinkedGames } from "../auto/linkedGames.js";
 import { ResidentAnalysis } from "../auto/resident.js";
 import { fileKey } from "../analyze/tree.js";
 import { editedFiles, reviewAnswer, reviewOutput } from "../control/review.js";
@@ -485,6 +486,215 @@ test("production errors: a file an older hub wrote loads as it was; its client e
   // Dismissed: no search, and the read ids go too
   watch.dismiss("555");
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"].exampleReads, undefined);
+});
+
+// Linked games (Spec "App: primeira abertura...", section 3, 16/12/26): a test place shows the
+// official game's production errors too, each universe watched apart
+function twoUniverses() {
+  const s = {
+    now: Date.parse("2026-12-16T12:00:00Z"),
+    /** Hashes counted, by universe id */
+    hashes: { "42": ["1"], "99": ["500"] } as Record<string, string[]>,
+    /** Universes whose Analytics refuse the key */
+    refused: new Set<string>(),
+    asked: [] as string[],
+  };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const fetch = (async (input: string) => {
+    const url = new URL(String(input));
+    s.asked.push(url.href);
+    const place = /\/universes\/v1\/places\/(\d+)\/universe$/.exec(url.pathname);
+    if (place) return json({ universeId: place[1] === "555" ? 42 : place[1] === "777" ? 99 : null });
+    if (url.hostname === "games.roblox.com") return json({ data: url.searchParams.get("universeIds") === "99" ? [{ id: 99, name: "Official", creator: { name: "Studio", type: "Group" } }] : [{ id: 42, name: "Test copy", creator: { name: "Studio", type: "Group" } }] });
+    if (url.hostname === "thumbnails.roblox.com") return json({ data: [] });
+    const universe = /\/universes\/(\d+)\/metrics$/.exec(url.pathname)?.[1] ?? /\/universe\/(\d+)\/log-details$/.exec(url.pathname)?.[1];
+    if (!universe) throw new Error(`unexpected ${url}`);
+    if (s.refused.has(universe)) return json({ message: "Forbidden" }, 403);
+    if (url.pathname.endsWith("/metrics")) return json({ done: true, response: { values: (s.hashes[universe] ?? []).map((h) => ({ breakdowns: [{ dimension: "MessageHash", value: h }], dataPoints: [{ value: 5 }] })) } });
+    const placeId = url.searchParams.get("placeId");
+    return json({ values: url.searchParams.getAll("messageHashIds").map((id) => ({ id, logSource: "Server", message: `ServerScriptService.Shop:7: boom ${id} in ${universe}`, firstSeenUtc: new Date(s.now).toISOString(), ...(placeId ? { firstSeenPlaceVersion: placeId === "777" ? 1184 : 12 } : {}) })) });
+  }) as typeof globalThis.fetch;
+  return { s, fetch };
+}
+
+test("production errors of linked games: each universe has its own baseline, new errors and problem; the alert sums them and names the game", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-linked-"));
+  const { s, fetch: fake } = twoUniverses();
+  const { ErrorsWatch } = await import("../auto/errorsWatch.js");
+  const file = path.join(tmp, "production-errors-dev.json");
+  let linked = [{ placeId: "777", universeId: "99", name: "Official" }];
+  const lines: string[] = [];
+  const watch = new ErrorsWatch({ file, places: () => ({ "555": { folder: tmp, name: "Test copy" } }), enabled: () => true, linked: () => linked, log: (l) => lines.push(l), env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
+
+  // The tabs: the own game first, then the linked one, before any check
+  assert.deepEqual(watch.games("555").map((g) => [g.name, g.own, g.universeId ?? null, g.state]), [["Test copy", true, null, "waiting"], ["Official", false, "99", "waiting"]]);
+  // One tick checks both: each only learns what is there
+  watch.tick();
+  await waitFor(() => watch.view("555").state === "ready" && watch.view("555", "99").state === "ready");
+  assert.equal(watch.view("555").universeId, "42");
+
+  // An hour later each universe has a new error: kept apart
+  s.now += 3600_000;
+  s.hashes = { "42": ["1", "2"], "99": ["500", "501", "1"] };
+  await watch.check("555");
+  await watch.check("555", "99");
+  assert.deepEqual(watch.view("555").fresh.map((e) => e.hash), ["2"], "the own universe's new error only");
+  assert.deepEqual(watch.view("555", "99").fresh.map((e) => e.hash), ["501", "1"], "a hash the own universe also has is new in the linked one: the two never share what was seen");
+  assert.ok(s.asked.some((u) => u.includes("/universe/99/log-details") && u.includes("placeId=777")), "the linked game's version is asked with the place linked");
+  assert.ok(!s.asked.some((u) => u.includes("/universe/99/") && u.includes("placeId=555")), "never with the registered place, which is another experience");
+  assert.equal(watch.view("555", "99").fresh[0].firstSeenPlaceVersion, 1184);
+  assert.equal(watch.view("555").fresh[0].firstSeenPlaceVersion, 12);
+  assert.deepEqual(watch.view("555", "99").game, { placeId: "777", name: "Official", own: false });
+  assert.deepEqual(watch.games("555").map((g) => g.newErrors), [1, 2]);
+  assert.ok(lines.some((l) => l.startsWith("Test copy (errors of Official): new production error 501")), lines.join("\n"));
+
+  // /api/state: the count over both, the newest error with the linked game's name
+  let summary = watch.summary("555");
+  assert.equal(summary.newErrors, 3);
+  assert.equal(summary.latestError?.game, "Official");
+  assert.match(summary.latestError!.message!, /boom 1 in 99/);
+
+  // Saved under the place's entry by universe; a hub started again reads them apart
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")).places["555"];
+  assert.deepEqual([saved.universeId, saved.fresh.length, Object.keys(saved.linked), saved.linked["99"].fresh.length], ["42", 1, ["99"], 2]);
+  const again = new ErrorsWatch({ file, places: () => ({ "555": { folder: tmp, name: "Test copy" } }), enabled: () => true, linked: () => linked, log: () => {}, env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
+  assert.deepEqual(again.view("555", "99").fresh.map((e) => e.hash), ["501", "1"]);
+
+  // Dismissing one tab leaves the other's
+  again.dismiss("555", "99");
+  assert.deepEqual(again.view("555", "99").fresh, []);
+  assert.deepEqual(again.view("555").fresh.map((e) => e.hash), ["2"]);
+  summary = again.summary("555");
+  assert.equal(summary.newErrors, 1);
+  assert.equal(summary.latestError?.game, undefined, "the own game's error carries no linked name");
+
+  // A linked universe the key cannot read: said for it alone, the own one stays ready
+  s.refused.add("99");
+  s.now += 3600_000;
+  await again.check("555", "99");
+  await again.check("555");
+  assert.equal(again.view("555", "99").state, "problem");
+  assert.equal(again.view("555").state, "ready");
+  assert.deepEqual(again.summary("555").linkedProblems, [{ universeId: "99", name: "Official" }]);
+  assert.equal(again.summary("555").errorsProblem, undefined);
+
+  // A universe the place does not watch is refused; removed, the linked game's state goes
+  assert.throws(() => again.view("555", "12345"), /does not watch/);
+  linked = [];
+  again.forget("555", "99");
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"].linked, undefined);
+  assert.deepEqual(again.games("555").map((g) => g.name), ["Test copy"]);
+  assert.equal(again.summary("555").linkedProblems, undefined);
+
+  // A linked game that is the place's own experience is never watched twice
+  linked = [{ placeId: "556", universeId: "42", name: "Same game" }];
+  assert.deepEqual(again.games("555").map((g) => g.name), ["Test copy"]);
+});
+
+test("linked games: kept in automation-dev.json with the place's settings, a write by code that does not know them keeps them", async () => {
+  const { readLinkedGames, writeLinkedGames } = await import("../auto/linkedGames.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-linked-file-"));
+  const file = autoSettingsPath(path.join(dir, "hub-dev.json"));
+  writeAutoSettings(file, { place: { placeId: "555", values: { precommit: true } } });
+  writeLinkedGames(file, "555", [{ placeId: "777", universeId: "99", name: "Official" }, { placeId: "778", universeId: "99", name: "Same experience" }, { placeId: "x", universeId: "1", name: "bad" } as any]);
+  assert.deepEqual(readLinkedGames(file), { "555": [{ placeId: "777", universeId: "99", name: "Official" }] }, "one entry per experience, ids only");
+  assert.equal(readAutoSettings(file).places["555"].precommit, true, "the place's own flags stay");
+  // The automation writer knows nothing of linkedErrors: a global change, the place's flag
+  // changed and then dropped (the place left with no flag of its own) all keep the list
+  writeAutoSettings(file, { global: { panel: false } });
+  writeAutoSettings(file, { place: { placeId: "555", values: { review: false } } });
+  writeAutoSettings(file, { place: { placeId: "555", values: { review: null, precommit: null } } });
+  assert.deepEqual(readLinkedGames(file)["555"], [{ placeId: "777", universeId: "99", name: "Official" }]);
+  assert.equal(readAutoSettings(file).places["555"], undefined, "no flag of its own left");
+  // An older hub's raw rewrite of the file (read, change a key it knows, write back) keeps it too
+  const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  raw.global.review = false;
+  fs.writeFileSync(file, JSON.stringify(raw));
+  assert.equal(readLinkedGames(file)["555"]?.length, 1);
+  // A file that exists but is not JSON stops the write: the rest of it is never replaced by {}
+  const good = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, good.slice(0, -5));
+  assert.throws(() => writeLinkedGames(file, "555", []), /not valid JSON/);
+  assert.equal(fs.readFileSync(file, "utf8"), good.slice(0, -5), "left as it was");
+  fs.writeFileSync(file, good);
+  // A long name is cut; a caller cannot change the cached list
+  writeLinkedGames(file, "556", [{ placeId: "9", universeId: "90", name: "x".repeat(500) }]);
+  assert.equal(readLinkedGames(file)["556"][0].name.length, 100);
+  assert.throws(() => (readLinkedGames(file)["556"] as unknown[]).push({}));
+  writeLinkedGames(file, "556", []);
+  // Emptied: the key goes, and with nothing else the place's entry
+  writeLinkedGames(file, "555", []);
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"], undefined);
+});
+
+test("hub: /api/production-errors takes a universe, links a game by link or id and unlinks it; without the parameter it answers as before", { timeout: 60000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-hub-linked-"));
+  const folder = path.join(tmp, "Game");
+  project(folder, { "ServerScriptService/Shop.server.luau": "print(1)\n" });
+  const registryFile = path.join(tmp, "hub-dev.json");
+  saveRegistry(registryFile, { places: { "555": { folder, name: "Test copy" } } });
+  const { s, fetch: fake } = twoUniverses();
+  const port = await freePort();
+  const hub = new QuackHub({
+    port, registryFile, daemonCli, log: () => {}, configFile: path.join(tmp, "config.json"),
+    detectAi: async () => ({ claude: { installed: false, loggedIn: false }, codex: { installed: false, loggedIn: false } }),
+    cloud: { env: { fetch: fake, env: { ROBLOX_OPEN_CLOUD_API_KEY: "key" }, sleep: async () => {}, now: () => s.now } },
+  });
+  await hub.start();
+  const errorsOf = async (query: string) => (await call(port, "GET", `/api/production-errors?placeId=555${query}`));
+  try {
+    await waitFor(async () => (await errorsOf("")).body.state === "ready");
+    // Without the parameter: the own universe, as before, plus the list of tabs
+    let own = (await errorsOf("")).body;
+    assert.deepEqual([own.state, own.universeId, own.fresh], ["ready", "42", []]);
+    assert.deepEqual(own.games.map((g: any) => g.name), ["Test copy"]);
+
+    // Linked by a pasted link; the same game again, the own experience and what Roblox does not know are refused
+    const link = (game: unknown) => call(port, "POST", "/api/production-errors/link", { placeId: "555", game });
+    const added = await link("https://www.roblox.com/games/777/Official-Game?privateServerLinkCode=1");
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.deepEqual(added.body.games.map((g: any) => [g.name, g.universeId ?? null, g.own]), [["Test copy", "42", true], ["Official", "99", false]]);
+    assert.match((await link("777")).body.error, /already linked/);
+    assert.match((await link("555")).body.error, /own experience/);
+    assert.equal((await link("404")).status, 400);
+    assert.equal((await link("not a game")).status, 400);
+    assert.deepEqual(readLinkedGames(autoSettingsPath(registryFile))["555"], [{ placeId: "777", universeId: "99", name: "Official" }]);
+
+    // The link checks the game at once: its first check only learns
+    await waitFor(async () => (await errorsOf("&universe=99")).body.state === "ready");
+    assert.equal((await errorsOf("&universe=12345")).status, 400, "a universe the place does not watch");
+    assert.equal((await errorsOf("&universe=abc")).status, 400);
+
+    // A new error in the linked game, checked through the API: in its tab, not the own one
+    s.now += 3600_000;
+    s.hashes["99"] = ["500", "501"];
+    const checked = await call(port, "POST", "/api/production-errors/check", { placeId: "555", universe: "99" });
+    assert.deepEqual(checked.body.fresh.map((e: any) => e.hash), ["501"]);
+    assert.deepEqual((await errorsOf("")).body.fresh, []);
+    let place = (await call(port, "GET", "/api/state")).body.places.find((p: any) => p.placeId === "555");
+    assert.equal(place.newErrors, 1);
+    assert.equal(place.latestError.game, "Official", "the alert names the linked game");
+
+    // A change of the place's automation (code that knows nothing of the list) keeps it
+    assert.equal((await call(port, "POST", "/api/automation", { placeId: "555", values: { precommit: true } })).status, 200);
+    assert.equal(readLinkedGames(autoSettingsPath(registryFile))["555"]?.length, 1);
+
+    // Dismissed in its tab; then unlinked: its tab, its count and its state go
+    await call(port, "POST", "/api/production-errors/dismiss", { placeId: "555", universe: "99" });
+    assert.deepEqual((await errorsOf("&universe=99")).body.fresh, []);
+    s.hashes["99"] = ["500", "501", "502"];
+    s.now += 3600_000;
+    await call(port, "POST", "/api/production-errors/check", { placeId: "555", universe: "99" });
+    assert.equal((await call(port, "GET", "/api/state")).body.places.find((p: any) => p.placeId === "555").newErrors, 1);
+    const removed = await call(port, "POST", "/api/production-errors/unlink", { placeId: "555", universe: "99" });
+    assert.deepEqual(removed.body.games.map((g: any) => g.name), ["Test copy"]);
+    place = (await call(port, "GET", "/api/state")).body.places.find((p: any) => p.placeId === "555");
+    assert.equal(place.newErrors, undefined);
+    assert.equal((await errorsOf("&universe=99")).status, 400);
+    assert.equal(readLinkedGames(autoSettingsPath(registryFile))["555"], undefined);
+  } finally {
+    await hub.stop();
+  }
 });
 
 test("pre-commit: the hook goes in and out with the setting, keeps the project's own hook, stops a commit only on findings", { timeout: 60000 }, async () => {

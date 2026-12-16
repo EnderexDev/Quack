@@ -2924,7 +2924,9 @@ fn poll_loop(app: AppHandle) {
                             // The version the error first appeared in, when the hub knows it (an older
                             // hub sends none, and the body stays as it was)
                             let version = latest["version"].as_u64().map(|v| format!(", v{v}")).unwrap_or_default();
-                            let title = if language == "pt" { format!("{name}: erro novo em produção") } else { format!("{name}: new production error") };
+                            // A linked game's error (the hub names it) goes by that game's name
+                            let game = latest["game"].as_str().unwrap_or(&name);
+                            let title = if language == "pt" { format!("{game}: erro novo em produção") } else { format!("{game}: new production error") };
                             notify_user(&app, &title, &format!("{message}{at}{version}"));
                         }
                     }
@@ -2938,7 +2940,22 @@ fn poll_loop(app: AppHandle) {
                             };
                             notify_user(&app, flavor::NAME, &body);
                         }
-                        problems_now.insert(id);
+                        problems_now.insert(id.clone());
+                    }
+                    // A linked game whose errors the key cannot read: told once per game, by its own name
+                    for linked in place["linkedProblems"].as_array().into_iter().flatten() {
+                        let universe = linked["universeId"].as_str().unwrap_or_default();
+                        let key = format!("{id}:{universe}");
+                        if known_errors.is_some() && !known_problems.contains(&key) {
+                            let game = linked["name"].as_str().unwrap_or(universe);
+                            let body = if language == "pt" {
+                                format!("{game} (ligado a {name}): a chave da Open Cloud não lê os erros deste jogo (falta universe.analytics:read)")
+                            } else {
+                                format!("{game} (linked to {name}): the Open Cloud key cannot read this game's errors (it lacks universe.analytics:read)")
+                            };
+                            notify_user(&app, flavor::NAME, &body);
+                        }
+                        problems_now.insert(key);
                     }
                 }
                 known_errors = Some(errors_now);

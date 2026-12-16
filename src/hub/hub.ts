@@ -25,6 +25,7 @@ import { HubAutomation } from "../auto/hubAuto.js";
 import { HubTests } from "../quacktest/hubTests.js";
 import { AUTO_FEATURES, autoSettingsPath, flavorFile, type AutoFeature, type AutoPatch } from "../auto/settings.js";
 import { ErrorsWatch } from "../auto/errorsWatch.js";
+import { LINKED_MAX, readLinkedGames, writeLinkedGames } from "../auto/linkedGames.js";
 import { GameInfoCache, parsePlaceRef } from "../cloud/gameInfo.js";
 import type { PrecommitEntry } from "../auto/precommit.js";
 
@@ -372,11 +373,13 @@ export class QuackHub {
       log: (line) => this.log(line),
     };
     this.gameInfo = new GameInfoCache(this.cloud.env);
+    this.autoSettingsFile = options.auto?.settingsFile ?? autoSettingsPath(options.registryFile);
     this.errorsWatch = new ErrorsWatch({
       file: options.auto?.errorsFile ?? flavorFile(options.registryFile, "production-errors"),
       env: this.cloud.env,
       places: () => this.registry().places,
       enabled: (placeId) => this.auto.enabled("errors", placeId),
+      linked: (placeId) => readLinkedGames(this.autoSettingsFile)[placeId] ?? [],
       log: (line) => this.log(line),
       ...(options.auto?.errorsEveryMs !== undefined ? { everyMs: options.auto.errorsEveryMs } : {}),
     });
@@ -386,6 +389,8 @@ export class QuackHub {
   readonly errorsWatch: ErrorsWatch;
   /** Roblox's public game info (name, creator, icon) for Settings' register card and game rows */
   private readonly gameInfo: GameInfoCache;
+  /** automation(-dev).json: the features of each place, and the games whose errors it shows too */
+  private readonly autoSettingsFile: string;
 
   private readonly cloud: CloudContext;
   /** The writes waiting for the user's answer in the app, and the token only the app holds */
@@ -789,6 +794,39 @@ export class QuackHub {
     });
   }
 
+  /** A place's errors of one universe for the API; a universe it does not watch is a 400 */
+  private errorsView(placeId: string, universe: string | null) {
+    if (universe !== null && !/^\d+$/.test(universe)) throw new ApiError(400, "universe must be a universe id");
+    try {
+      return this.errorsWatch.view(placeId, universe);
+    } catch (error) {
+      throw new ApiError(400, (error as Error).message);
+    }
+  }
+
+  /**
+   * Links a game to a registered one for its production errors: a place id or a roblox.com link,
+   * resolved through Roblox's public endpoints (src/cloud/gameInfo.ts). Refused: text that is
+   * neither, a place Roblox does not know, Roblox unreachable, the place's own experience, a game
+   * already linked, and more than LINKED_MAX. Its errors are checked at once (the first check only
+   * learns what is there)
+   */
+  private async linkGame(placeId: string, text: unknown) {
+    const ref = parsePlaceRef(text);
+    if (!ref) throw new ApiError(400, "game must be a place id or a roblox.com game link");
+    const [info, own] = await Promise.all([this.gameInfo.get(ref), this.gameInfo.get(placeId)]);
+    if (info.state === "unknown") throw new ApiError(400, `Roblox knows no place ${ref}`);
+    if (info.state !== "found" || !info.universeId) throw new ApiError(503, "Roblox could not be asked which game that is; try again in a moment");
+    const ownUniverse = this.errorsWatch.view(placeId).universeId ?? own.universeId;
+    if (info.universeId === ownUniverse) throw new ApiError(400, "that is this game's own experience: its errors are already here");
+    const list = readLinkedGames(this.autoSettingsFile)[placeId] ?? [];
+    if (list.some((g) => g.universeId === info.universeId)) throw new ApiError(400, `${info.name ?? `place ${ref}`} is already linked`);
+    if (list.length >= LINKED_MAX) throw new ApiError(400, `at most ${LINKED_MAX} games are linked to one`);
+    writeLinkedGames(this.autoSettingsFile, placeId, [...list, { placeId: ref, universeId: info.universeId, name: info.name ?? `Place ${ref}` }]);
+    if (this.auto.enabled("errors", placeId)) void this.errorsWatch.check(placeId, info.universeId).catch(() => {});
+    return this.errorsWatch.games(placeId);
+  }
+
   /** Everything the app's tray and window show, in one poll */
   state() {
     const registry = this.registry();
@@ -976,9 +1014,10 @@ export class QuackHub {
             return;
           }
           case "/api/production-errors": {
+            // universe: one of the place's linked games (left out: the place's own experience)
             const placeId = q.get("placeId");
             this.folderOf(placeId);
-            return send(200, this.errorsWatch.view(placeId!));
+            return send(200, this.errorsView(placeId!, q.get("universe")));
           }
           case "/api/unsynced": {
             const session = this.playSession(q.get("placeId"));
@@ -1126,13 +1165,31 @@ export class QuackHub {
           if (url.pathname === "/api/production-errors/dismiss" || url.pathname === "/api/production-errors/check") {
             const placeId = typeof body.placeId === "string" ? body.placeId : null;
             this.folderOf(placeId);
+            const universe = body.universe === undefined || body.universe === null ? null : String(body.universe);
+            this.errorsView(placeId!, universe);
             if (url.pathname.endsWith("/dismiss")) {
-              this.errorsWatch.dismiss(placeId!);
-              return send(200, this.errorsWatch.view(placeId!));
+              this.errorsWatch.dismiss(placeId!, universe);
+              return send(200, this.errorsWatch.view(placeId!, universe));
             }
             if (!this.auto.enabled("errors", placeId)) throw new ApiError(409, "the production errors alert is off for this place");
-            this.errorsWatch.check(placeId!).then((view) => send(200, view), fail);
+            this.errorsWatch.check(placeId!, universe).then((view) => send(200, view), fail);
             return;
+          }
+          if (url.pathname === "/api/production-errors/link") {
+            const placeId = typeof body.placeId === "string" ? body.placeId : null;
+            this.folderOf(placeId);
+            this.linkGame(placeId!, body.game).then((games) => send(200, { games }), fail);
+            return;
+          }
+          if (url.pathname === "/api/production-errors/unlink") {
+            const placeId = typeof body.placeId === "string" ? body.placeId : null;
+            this.folderOf(placeId);
+            const universe = typeof body.universe === "string" && /^\d+$/.test(body.universe) ? body.universe : null;
+            if (!universe) throw new ApiError(400, "universe must be a universe id");
+            const list = readLinkedGames(this.autoSettingsFile)[placeId!] ?? [];
+            writeLinkedGames(this.autoSettingsFile, placeId!, list.filter((g) => g.universeId !== universe));
+            this.errorsWatch.forget(placeId!, universe);
+            return send(200, { games: this.errorsWatch.games(placeId!) });
           }
           if (url.pathname === "/api/analysis/run") {
             const placeId = typeof body.placeId === "string" ? body.placeId : null;

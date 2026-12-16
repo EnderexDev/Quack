@@ -135,7 +135,7 @@ test("app: an error's second line, for each shape the hub sends (English and Por
 
 test("app: the errors panel draws the second line under each production error, and the session id copies", () => {
   const main = read("ui", "main.js");
-  assert.match(main, /import \{ errorSubline \} from "\.\/errorview\.js";/);
+  assert.match(main, /import \{ errorSubline[ ,\w]*\} from "\.\/errorview\.js";/);
   const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
   assert.match(panel, /const parts = errorSubline\(e, t, tn\);\n\s+if \(!parts\) return node;/, "no line for an older hub's error");
   assert.match(panel, /copyText\(p\.copy\)\.then\(\(\) => toast\(t\("errorsSessionCopied"\)\)\)/);
@@ -164,4 +164,65 @@ test("app: the new production error's notification ends with its version when th
   const loop = rust.slice(rust.indexOf("fn poll_loop("), rust.indexOf("fn sleep_until_own_hub_exits("));
   assert.match(loop, /let version = latest\["version"\]\.as_u64\(\)\.map\(\|v\| format!\(", v\{v\}"\)\)\.unwrap_or_default\(\);/, "a number only; without it nothing is added");
   assert.match(loop, /notify_user\(&app, &title, &format!\("\{message\}\{at\}\{version\}"\)\);/);
+});
+
+// Linked games (Spec "App: primeira abertura...", section 3, 16/12/26): a game shows the
+// production errors of other games too, one tab per universe, and links them from a field
+
+type Tab = { universe: string | null; label: string; count: number; own: boolean };
+type Tabs = { errorTabs(view: unknown): Tab[]; linkedGamesOf(view: unknown): { universe: string; name: string }[] };
+
+test("app: the errors card's tabs, one per universe, the own game first; none while no game is linked or from an older hub", async () => {
+  const { errorTabs, linkedGamesOf } = await loadUi<Tabs>("errorview.js");
+  const own = { placeId: "555", name: "Test copy", own: true, state: "ready", newErrors: 1 };
+  const official = { placeId: "777", universeId: "99", name: "Official", own: false, state: "ready", newErrors: 2 };
+  assert.deepEqual(errorTabs({ fresh: [] }), [], "an older hub sends no games");
+  assert.deepEqual(errorTabs({ games: [own] }), [], "one tab says nothing");
+  assert.deepEqual(errorTabs({ games: [own, official] }), [
+    { universe: null, label: "Test copy", count: 1, own: true },
+    { universe: "99", label: "Official", count: 2, own: false },
+  ]);
+  // A linked game with no universe id cannot be asked for: no tab; a name missing falls back to the place
+  assert.deepEqual(errorTabs({ games: [own, { ...official, universeId: undefined }, { placeId: "8", universeId: "80", own: false, newErrors: "x" }, null] }).map((t) => [t.label, t.count]),
+    [["Test copy", 1], ["Place 8", 0]]);
+  assert.deepEqual(linkedGamesOf({ games: [own, official] }), [{ universe: "99", name: "Official" }]);
+  assert.deepEqual(linkedGamesOf({ fresh: [] }), []);
+});
+
+test("app: the Analysis tab draws the tabs, asks the hub for the tab's universe, and links and unlinks games from its field", () => {
+  const main = read("ui", "main.js");
+  const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
+  assert.match(panel, /`\/api\/production-errors\?placeId=\$\{placeId\}\$\{tab \? `&universe=\$\{tab\}` : ""\}`/, "the tab's universe; none for the own one");
+  assert.match(panel, /if \(!tab\) throw error;\n\s+tab = null;/, "a tab whose game was unlinked falls back to the own one");
+  assert.match(panel, /renderErrorTabs\(tabs, errorTabs\(prod\), tab,/);
+  assert.match(panel, /"\/api\/production-errors\/dismiss", \{ placeId, \.\.\.\(tab \? \{ universe: tab \} : \{\}\) \}/, "Dismiss clears the tab shown");
+  assert.match(panel, /"\/api\/production-errors\/check", \{ placeId, \.\.\.\(tab \? \{ universe: tab \} : \{\}\) \}/);
+  assert.match(panel, /api\.post\("\/api\/production-errors\/link", \{ placeId, game \}\)/);
+  assert.match(panel, /api\.post\("\/api\/production-errors\/unlink", \{ placeId, universe: g\.universe \}\)/);
+  // The field sits in the production errors card, under its list
+  assert.match(panel, /tabs,\n\s+errors,\n\s+linked\.node\)/);
+  const css = read("ui", "views-merges.css");
+  for (const cls of [".etabs", ".etab-count", ".elink", ".elink-row", ".elink-x"]) assert.ok(css.includes(`${cls} `), cls);
+});
+
+test("app: the harness's ?linked=1 links the official game to Anime Astral Copy, with errors of its own", () => {
+  const window: { __QUACK_FIXTURES?: { linkedErrors: Record<string, { universeId: string; name: string; view: { fresh: unknown[] } }[]> } } = {};
+  vm.runInNewContext(fs.readFileSync(path.join(app, "harness", "fixtures.js"), "utf8"), { window, Date, URLSearchParams, encodeURIComponent });
+  const linked = window.__QUACK_FIXTURES!.linkedErrors["122779716334700"];
+  // The VM's arrays are of another realm: compared as JSON
+  assert.equal(JSON.stringify(linked.map((g) => [g.universeId, g.name, g.view.fresh.length])), JSON.stringify([["10502841145", "Anime Astral", 2]]));
+  const stub = fs.readFileSync(path.join(app, "harness", "stub.js"), "utf8");
+  for (const path of ["/api/production-errors/link", "/api/production-errors/unlink"]) assert.ok(stub.includes(`case "${path}"`), path);
+  assert.match(stub, /const universe = url\.searchParams\.get\("universe"\);/);
+});
+
+test("app: a linked game's new error is notified under that game's name, and a key that cannot read it is told once per linked game", () => {
+  const rust = read("src-tauri", "src", "main.rs");
+  const loop = rust.slice(rust.indexOf("fn poll_loop("), rust.indexOf("fn sleep_until_own_hub_exits("));
+  assert.match(loop, /let game = latest\["game"\]\.as_str\(\)\.unwrap_or\(&name\);/, "the hub names a linked game; the place's own name otherwise");
+  assert.match(loop, /format!\("\{game\}: new production error"\)/);
+  assert.match(loop, /format!\("\{game\}: erro novo em produção"\)/);
+  assert.match(loop, /for linked in place\["linkedProblems"\]\.as_array\(\)/);
+  assert.match(loop, /let key = format!\("\{id\}:\{universe\}"\);\n\s+if known_errors\.is_some\(\) && !known_problems\.contains\(&key\)/, "told once per place and universe");
+  assert.match(loop, /problems_now\.insert\(key\);/);
 });
