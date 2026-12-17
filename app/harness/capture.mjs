@@ -49,7 +49,7 @@ export const SHOTS = [
   { name: "resolved", query: "view=merges", size: WINDOW, ready: "document.querySelectorAll('.mrow').length > 2",
     then: "document.querySelector('.mrow .pill.warn').click(); new Promise((r) => { const t = setInterval(() => { const b = [...document.querySelectorAll('.actions .btn')].find((x) => x.textContent === 'Keep'); if (b) { clearInterval(t); b.click(); r(); } }, 50); })",
     settle: "document.getElementById('mergeBadge').classList.contains('hidden') && !document.querySelector('.mrow .pill.warn') && document.querySelectorAll('.mrow').length > 2" },
-  { name: "analysis", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1", c1: [3, "analysis", "true"] },
+  { name: "analysis", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1", c1: [1, "analysis", "true"] },
   // A production error's second line (Observability phase 2): one row of each shape, in English
   // and Portuguese. Four lines under five rows (an older hub's error has none), each on a line of
   // its own below the message (the row with no count too), the session id shortened with the
@@ -57,7 +57,7 @@ export const SHOTS = [
   ...[["errors-examples", ""], ["errors-examples-pt", "&lang=pt"]].map(([name, lang]) => ({
     name, query: `view=analysis&errors=examples${lang}`, size: WINDOW,
     ready: "document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 5",
-    then: "document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' })",
+    then: "document.getElementById('atab-errors').click()",
     check: `(() => { const p = document.querySelectorAll('.apanel')[1]; const subs = [...p.querySelectorAll('.frow .fsub')];
       const sid = p.querySelector('.fsub .sid');
       return subs.length === 4 && !/undefined|NaN/.test(p.textContent)
@@ -67,7 +67,7 @@ export const SHOTS = [
   // A click on the shortened session id copies the whole one and says so
   { name: "errors-examples-copy", query: "view=analysis&errors=examples", size: WINDOW,
     ready: "document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 5",
-    then: "window.__copied = []; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (s) => { window.__copied.push(s); return w(s).catch(() => {}); }; document.querySelector('.fsub .sid').click()",
+    then: "window.__copied = []; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (s) => { window.__copied.push(s); return w(s).catch(() => {}); }; document.getElementById('atab-errors').click(); document.querySelector('.fsub .sid').click()",
     settle: "document.querySelector('.toast')",
     check: "window.__copied.length === 1 && window.__copied[0] === '3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17' && document.querySelector('.toast').textContent.includes('Session id copied')" },
   // Linked games (Spec section 3): Anime Astral Copy shows the official game's errors too. Two
@@ -75,25 +75,25 @@ export const SHOTS = [
   // its tab shows its two errors, and a game linked from the field gets its tab
   { name: "errors-linked", query: "view=analysis&linked=1", size: WINDOW,
     ready: "document.querySelectorAll('.etabs .etab').length === 2 && document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 1",
-    then: "document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' })",
+    then: "document.getElementById('atab-errors').click()",
     check: "(() => { const tabs = [...document.querySelectorAll('.etabs .etab')]; return tabs[0].classList.contains('on') && tabs[0].textContent.startsWith('Anime Astral Copy') && tabs[1].textContent === 'Anime Astral2' && document.querySelectorAll('.elink-game').length === 1; })()" },
   { name: "errors-linked-tab", query: "view=analysis&linked=1", size: WINDOW,
     ready: "document.querySelectorAll('.etabs .etab').length === 2",
     then: "document.querySelectorAll('.etabs .etab')[1].click()",
     // The settle scrolls the card in once it is there (the shot is taken after the settle, the check after the shot)
-    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab')[1].classList.contains('on') && document.querySelectorAll('.apanel')[1].querySelectorAll('.frow').length === 2; if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab')[1].classList.contains('on') && document.querySelectorAll('.apanel')[1].querySelectorAll('.frow').length === 2; if (ok) document.getElementById('atab-errors').click(); return ok; })()",
     check: "(() => { const p = document.querySelectorAll('.apanel')[1]; return p.textContent.includes('GachaController:97') && !p.textContent.includes(\"index nil with 'Inventory'\"); })()" },
   { name: "errors-linked-add-pt-820", query: "view=analysis&lang=pt", size: SMALL,
     ready: "document.querySelector('.elink input') && document.querySelectorAll('.etabs .etab').length === 0",
     then: "const i = document.querySelector('.elink input'); i.value = 'https://www.roblox.com/games/138530444532741/PA'; document.querySelector('.elink .btn').click()",
-    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab').length === 2 && document.querySelectorAll('.elink-game').length === 1; if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    settle: "(() => { const ok = document.querySelectorAll('.etabs .etab').length === 2 && document.querySelectorAll('.elink-game').length === 1; if (ok) document.getElementById('atab-errors').click(); return ok; })()",
     check: "(() => { return document.querySelector('.elink .label').textContent === 'Ver erros também de' && document.querySelector('.elink input').value === ''; })()" },
   // Quack Test's two settings, in a game's Analysis tab (its own value off) and in Settings
   { name: "quacktest-game", query: "view=analysis", size: WINDOW, ready: "document.querySelectorAll('.frow').length > 1",
-    then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })",
+    then: "document.getElementById('atab-auto').click(); document.querySelector('.view.analysis').scrollTop = 1e6",
     check: "[...document.querySelectorAll('.field')].filter((f) => f.textContent.includes('Quack Test')).length === 2" },
   { name: "quacktest-game-pt-820", query: "view=analysis&lang=pt", size: SMALL, ready: "document.querySelectorAll('.frow').length > 1",
-    then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })" },
+    then: "document.getElementById('atab-auto').click(); document.querySelector('.view.analysis').scrollTop = 1e6" },
   { name: "quacktest-settings", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
     then: "[...document.querySelectorAll('.card')].find((c) => c.textContent.includes('Quack Test')).scrollIntoView({ block: 'end' })",
     check: "[...document.querySelectorAll('.field')].filter((f) => f.textContent.includes('Quack Test')).length === 2" },
@@ -456,7 +456,7 @@ function G1_SHOTS() {
   // cards it shows, which screen's own checks, and the shot's own
   const M = (extra = "true") => ({ c1: [1, "merges", extra] });
   const C = (extra = "true") => ({ c1: [3, "conflict", extra] });
-  const A = (extra = "true") => ({ c1: [3, "analysis", extra] });
+  const A = (extra = "true") => ({ c1: [1, "analysis", extra] });
   return [
     { name: "g1-merges-820", query: "view=merges", size: SMALL, ready: merges, ...M("s.c1.fits") },
     { name: "g1-merges-1920", query: "view=merges", size: BIG, ready: merges, ...M("s.c1.fits") },
@@ -501,15 +501,15 @@ function G1_SHOTS() {
     { name: "g1-analysis-2560", query: "view=analysis", size: HUGE, ready: findings, ...A() },
     { name: "g1-analysis-dev", query: "view=analysis&flavor=dev", size: WINDOW, ready: findings, ...A() },
     { name: "g1-analysis-pt-820", query: "view=analysis&lang=pt", size: SMALL, ready: findings, ...A() },
-    { name: "g1-analysis-empty", query: "view=analysis&place=138530444532741", size: WINDOW, ready: "document.querySelectorAll('.alist .empty').length === 2", c1: [3, "", "true"] },
+    { name: "g1-analysis-empty", query: "view=analysis&place=138530444532741", size: WINDOW, ready: "document.querySelectorAll('.alist .empty').length === 2", c1: [1, "", "true"] },
     { name: "g1-analysis-running", query: "view=analysis", size: WINDOW, ready: findings,
       then: analysisIs("{ state: 'running', at: undefined, findings: [] }", "{ state: 'problem', problem: 'Open Cloud answered 403: the key has no universe-places:read for this game', fresh: [] }"),
-      settle: "document.querySelector('.ainfo.busy') && document.querySelector('.aproblem')", c1: [3, "", "true"] },
+      settle: "document.querySelector('.ainfo.busy') && document.querySelector('.aproblem')", c1: [1, "", "true"] },
     { name: "g1-analysis-off", query: "view=analysis", size: WINDOW, ready: findings,
       then: analysisIs("{ state: 'off', findings: [] }", "{ state: 'off', fresh: [] }"),
-      settle: "document.querySelectorAll('.alist .empty').length === 2 && document.querySelector('.apanel .btn:disabled')", c1: [3, "", "true"] },
+      settle: "document.querySelectorAll('.alist .empty').length === 2 && document.querySelector('.apanel .btn:disabled')", c1: [1, "", "true"] },
     { name: "g1-analysis-error", query: "view=analysis", size: WINDOW, ready: findings,
-      then: analysisIs("{ state: 'error', error: 'luau-lsp exited with code 3', findings: [] }", "{}"), settle: "document.querySelector('.ainfo.bad') && !document.querySelector('.alist .empty')", c1: [3, "", "true"] },
+      then: analysisIs("{ state: 'error', error: 'luau-lsp exited with code 3', findings: [] }", "{}"), settle: "document.querySelector('.ainfo.bad') && !document.querySelector('.alist .empty')", c1: [1, "", "true"] },
     // A finding's line and the second file's name each open their own file in the editor
     { name: "g1-analysis-open", query: "view=analysis", size: WINDOW, ready: findings,
       then: "document.querySelector('.frow button.file').click(); document.querySelectorAll('.fhead')[1].click()",
@@ -533,7 +533,7 @@ function G1_SHOTS() {
         ...[12, 40, 88, 131].map((line) => ({ file: 'ServerScriptService/Services/TradeService.luau', line, rule: line === 40 ? 'unknown-member-of-required-module' : 'nil-index', message: line === 40 ? 'TradeService.accept calls Inventory.transferAll, but ReplicatedStorage.Shared.Inventory returns no member named transferAll (it has transfer, transferMany and clear); the call errors the first time a trade is accepted' : 'a.Inventory may be nil here' })),
         ...Array.from({ length: 6 }, (_, i) => ({ file: 'StarterPlayer/StarterPlayerScripts/Controllers/Window' + i + 'Controller.client.luau', line: 10 + i, rule: 'wait-for-child', message: 'WaitForChild(\\"Frame' + i + '\\") has no such child' }))];
         ${F}.productionErrors.fresh.push({ hash: '7f3a90c2', source: 'Client', message: 'Script timeout: exhausted allowed execution time', count: 4 }, { at: 'ServerScriptService/Data/ProfileTemplate.luau', hash: '11ab', source: 'Server', message: 'DataStore request was added to queue', count: 1200 });
-        new Promise((r) => { const t = setInterval(() => { if (document.querySelectorAll('.fgroup').length >= 9) { clearInterval(t); ${part ? "document.querySelectorAll('.apanel')[1].scrollIntoView(); " : ""}r(); } }, 50); })`,
+        new Promise((r) => { const t = setInterval(() => { if (document.querySelectorAll('.fgroup').length >= 9) { clearInterval(t); ${part ? "document.getElementById('atab-errors').click(); " : ""}r(); } }, 50); })`,
       settle: "document.querySelectorAll('.fgroup').length >= 9",
       ...A("[...document.querySelectorAll('.frow .file')].every((n) => n.scrollWidth <= n.clientWidth + 1)") })),
     // Empty or missing fields read as missing: an error string "" keeps the folder, and an error
@@ -542,7 +542,7 @@ function G1_SHOTS() {
       then: `${F}.merges['122779716334700'].entries.unshift({ t: new Date().toISOString(), file: 'ServerScriptService/Services/QuestService.luau', method: 'text', ms: 2, error: '' })`,
       settle: "document.querySelectorAll('.mrow').length === 6", check: "[...document.querySelectorAll('.mrow .dir')].some((n) => n.textContent === 'ServerScriptService/Services' && !n.classList.contains('why') && n.closest('.mrow').textContent.includes('QuestService'))" },
     { name: "g1-analysis-sparse", query: "view=analysis", size: WINDOW, ready: findings,
-      then: `${F}.productionErrors.fresh.push({ source: '', message: '' }, { at: '', hash: '', source: 'Client', message: 'Players.Player1.PlayerGui.Hud:4: oops', count: 'many' })`,
+      then: `${F}.productionErrors.fresh.push({ source: '', message: '' }, { at: '', hash: '', source: 'Client', message: 'Players.Player1.PlayerGui.Hud:4: oops', count: 'many' }); document.getElementById('atab-errors').click()`,
       settle: "document.querySelectorAll('.apanel')[1].querySelectorAll('.frow').length === 3", check: "!/undefined|#undefi/.test(document.querySelectorAll('.apanel')[1].textContent)" },
   ];
 }
@@ -703,7 +703,7 @@ SHOTS.push(
 // Roblox, a pasted link still registers (the app sends its id), the linked games field is one
 // line, and once the restarted hub lists both capabilities the field comes back by itself
 const OLD_CARD = "(() => { const c = document.querySelector('.game-card:not(.pending):not(.hidden)'); if (c) c.scrollIntoView({ block: 'end' }); return !!c; })()";
-const LINK_SHOWN = "(() => { const p = document.querySelectorAll('.apanel')[1]; const ok = !!p && !!p.querySelector('.elink'); if (ok) p.scrollIntoView({ block: 'end' }); return ok; })()";
+const LINK_SHOWN = "(() => { const p = document.querySelectorAll('.apanel')[1]; const ok = !!p && !!p.querySelector('.elink'); if (ok) document.getElementById('atab-errors').click(); return ok; })()";
 SHOTS.push(
   { name: "old-hub-card", query: "view=settings&oldHubApis=1", size: WINDOW, ready: SET_READY,
     then: `${setClick("games")}; ${typePlace("https://www.roblox.com/games/55501234567890/Tower-Tycoon")}`, settle: setStill(OLD_CARD),
@@ -719,7 +719,7 @@ SHOTS.push(
     check: "!document.querySelector('.elink input') && document.querySelector('.elink').textContent.includes('Restart hub')" },
   { name: "old-hub-linked-restarted", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
     then: "(() => { const s = window.__harness.hubState(); s.state.capabilities.push('game-info', 'linked-errors'); window.__harness.emit('hub-state', s); })()",
-    settle: "(() => { const ok = !!document.querySelector('.elink input'); if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()",
+    settle: "(() => { const ok = !!document.querySelector('.elink input'); if (ok) document.getElementById('atab-errors').click(); return ok; })()",
     check: "!document.querySelector('.elink').textContent.includes('Restart hub')" },
 );
 
@@ -740,8 +740,75 @@ SHOTS.push(
   // the screen is not drawn again (a half-typed register form would be lost)
   { name: "old-hub-update-arrives", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
     then: "(() => { window.__sameLink = document.querySelector('.elink'); window.__harness.emit('update-ready', { version: '1.0.41' }); window.__harness.emit('hub-state', window.__harness.hubState()); })()",
-    settle: `(() => { const ok = ${INSTALL_BAR} && document.querySelector('.elink')?.textContent.includes('"Install and restart"'); if (ok) document.querySelectorAll('.apanel')[1].scrollIntoView({ block: 'end' }); return ok; })()`,
+    settle: `(() => { const ok = ${INSTALL_BAR} && document.querySelector('.elink')?.textContent.includes('"Install and restart"'); if (ok) document.getElementById('atab-errors').click(); return ok; })()`,
     check: "document.querySelector('.elink') === window.__sameLink && !document.querySelector('.elink').textContent.includes('Restart hub')" },
+);
+
+// The Analysis screen's three tabs (17/12/26): Findings, Production errors and Runs on its own over
+// the view's scroll, one card shown at a time. Each tab at the window's size, the smallest one and
+// in Portuguese; the tab row still on screen at the view's end; the counts the rail's number split
+// in two (the errors summed over the own and the linked games); the linked games field over the
+// per-game tabs and the list; the pick kept across the screen's redraws; the arrow keys
+const ATABS_READY = "document.querySelectorAll('.atabs .atab').length === 3 && document.querySelectorAll('.frow').length > 1";
+const atabsShown = (name) => `(() => { const tabs = [...document.querySelectorAll('.atabs .atab')]; const on = tabs.filter((b) => b.classList.contains('on'));
+  const shown = [...document.querySelectorAll('[role=tabpanel]')].filter((p) => p.getClientRects().length);
+  const row = document.querySelector('.atabs').getBoundingClientRect(); const view = document.querySelector('.view.analysis').getBoundingClientRect();
+  return document.querySelector('.atabs').getAttribute('role') === 'tablist' && on.length === 1 && on[0].id === 'atab-${name}' && on[0].getAttribute('aria-selected') === 'true' && on[0].tabIndex === 0
+    && tabs.filter((b) => b !== on[0]).every((b) => b.getAttribute('aria-selected') === 'false' && b.tabIndex === -1)
+    && shown.length === 1 && shown[0].id === 'apanel-${name}' && shown[0].getAttribute('aria-labelledby') === 'atab-${name}'
+    && row.bottom <= view.top && row.top >= 0 && document.querySelector('.atabs').scrollWidth <= document.querySelector('.atabs').clientWidth + 1; })()`;
+/** A tab's count as shown (0 with none), and the rail's number */
+const atabCount = (name) => `(+document.querySelector('#atab-${name} .atab-count:not(.hidden)')?.textContent || 0)`;
+const RAIL = "(+document.getElementById('analysisBadge').textContent || 0)";
+/** The tab row on screen with the view scrolled to its end: it never scrolls away */
+const ATABS_STAY = "(() => { const v = document.querySelector('.view.analysis'); v.scrollTop = 1e6; return document.querySelector('.atabs').getBoundingClientRect().bottom <= v.getBoundingClientRect().top; })()";
+const atabClick = (name) => `document.getElementById('atab-${name}').click()`;
+const LINK_FIRST = "(() => { const p = document.getElementById('apanel-errors'); const top = (sel) => p.querySelector(sel).getBoundingClientRect().top;"
+  + " return top('.panel-top') < top('.elink') && top('.elink') < top('.etabs') && top('.etabs') < top('.alist') && p.querySelector('.elink input').getBoundingClientRect().bottom <= innerHeight; })()";
+SHOTS.push(
+  ...[["", WINDOW, ""], ["-820", SMALL, ""], ["-pt-820", SMALL, "&lang=pt"]].flatMap(([size, box, lang]) => [
+    { name: `atabs-findings${size}`, query: `view=analysis&linked=1${lang}`, size: box, ready: `${ATABS_READY} && document.querySelectorAll('.etabs .etab').length === 2`,
+      check: `${atabsShown("findings")} && ${atabCount("findings")} === 2 && ${atabCount("errors")} === 3 && ${atabCount("findings")} + ${atabCount("errors")} === ${RAIL} && !document.querySelector('#atab-auto .atab-count:not(.hidden)')
+        && document.getElementById('atab-auto').textContent === '${lang ? "Roda sozinho" : "Runs on its own"}' && document.getElementById('atab-errors').getAttribute('aria-label') === '${lang ? "Erros em produção" : "Production errors"} (3)'` },
+    { name: `atabs-errors${size}`, query: `view=analysis&linked=1${lang}`, size: box, ready: `${ATABS_READY} && document.querySelectorAll('.etabs .etab').length === 2`,
+      then: atabClick("errors"), settle: atabsShown("errors"), check: `${atabsShown("errors")} && ${LINK_FIRST}` },
+    { name: `atabs-auto${size}`, query: `view=analysis${lang}`, size: box, ready: ATABS_READY,
+      then: atabClick("auto"), settle: `${atabsShown("auto")} && document.querySelectorAll('#apanel-auto .field').length === 6`,
+      check: `${atabsShown("auto")} && ${ATABS_STAY}` },
+  ]),
+  // An older hub (no linked games): its restart line takes the field's place, at the card's top
+  { name: "atabs-errors-old-hub", query: "view=analysis&oldHubApis=1", size: WINDOW, ready: LINK_SHOWN,
+    check: `${atabsShown("errors")} && document.querySelector('#apanel-errors .elink [data-restart]') && document.querySelector('#apanel-errors .elink').getBoundingClientRect().top < document.querySelector('#apanel-errors .alist').getBoundingClientRect().top` },
+  // No new error and no finding: no count on either tab, and Findings still opens first
+  { name: "atabs-no-counts", query: "view=analysis&place=138530444532741", size: WINDOW, ready: "document.querySelectorAll('.alist .empty').length === 2",
+    check: `${atabsShown("findings")} && !document.querySelector('.atab-count:not(.hidden)')` },
+  // New errors and no finding: still Findings first (no jump), the errors tab carrying its count
+  { name: "atabs-errors-only", query: "view=analysis", size: WINDOW, ready: ATABS_READY,
+    then: `window.__QUACK_FIXTURES.analysis.findings = []; window.__harness.go('output'); setTimeout(() => window.__harness.go('analysis'), 100)`,
+    settle: "document.querySelectorAll('.atabs .atab').length === 3 && !document.querySelector('#atab-findings .atab-count:not(.hidden)') && document.querySelector('#apanel-findings .empty')",
+    check: `${atabsShown("findings")} && ${atabCount("errors")} === 1` },
+  // The pick survives the redraws the screen already does: the language, and a toggle of its own
+  { name: "atabs-kept-language", query: "view=analysis", size: WINDOW, ready: ATABS_READY,
+    then: `${atabClick("auto")}; window.__oldRow = document.querySelector('.atabs'); window.__TAURI__.core.invoke('set_settings', { language: 'pt' })`,
+    settle: "document.querySelector('.atabs') !== window.__oldRow && document.getElementById('atab-auto')?.textContent === 'Roda sozinho'",
+    check: atabsShown("auto") },
+  { name: "atabs-kept-toggle", query: "view=analysis", size: WINDOW, ready: `${ATABS_READY} && document.querySelectorAll('#apanel-auto .field').length === 6`,
+    then: `${atabClick("auto")}; window.__oldRow = document.querySelector('.atabs'); document.querySelector('#apanel-auto .tog').click()`,
+    settle: "document.querySelector('.atabs') !== window.__oldRow && document.querySelectorAll('#apanel-auto .field').length === 6",
+    check: `${atabsShown("auto")} && window.__harness.calls.some((c) => c.command === 'hub_post' && c.args.path === '/api/automation')` },
+  // Another game and back: the same tab
+  { name: "atabs-kept-game", query: "view=analysis", size: WINDOW, ready: ATABS_READY,
+    then: `${atabClick("errors")}; window.__harness.go('analysis', '138530444532741')`,
+    settle: "document.querySelector('.head h1')?.textContent === 'PA' && document.querySelectorAll('.atabs .atab').length === 3",
+    check: atabsShown("errors") },
+  // The arrows, Home and End move between the tabs and focus the one picked
+  { name: "atabs-keys", query: "view=analysis", size: WINDOW, ready: ATABS_READY,
+    then: `(() => { const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); const seen = [];
+      document.getElementById('atab-findings').focus();
+      for (const k of ['ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'Home', 'End']) { key(k); seen.push(document.activeElement.id + ':' + document.querySelector('.atab.on').id); }
+      window.__keys = seen.join(','); })()`,
+    settle: "!!window.__keys",
+    check: `window.__keys === 'atab-errors:atab-errors,atab-auto:atab-auto,atab-findings:atab-findings,atab-auto:atab-auto,atab-findings:atab-findings,atab-auto:atab-auto' && ${atabsShown("auto")}` },
 );
 
 // The model pill says the menu's name for the model ("Opus"), or the default with none known; an
@@ -964,7 +1031,8 @@ const C1_PROBE = `(() => {
   ref.className = 'kit-card';
   const kit = look(ref);
   ref.remove();
-  const cards = [...content.querySelectorAll('.kit-card')];
+  // The cards shown: Analysis keeps its three in the page and shows one, under its tab row
+  const cards = [...content.querySelectorAll('.kit-card')].filter((n) => n.getClientRects().length);
   const edge = box(content).right;
   const brand = [...content.querySelectorAll('.btn.yellow, .pill.brand')];
   const list = content.querySelector('.mpanel .list');

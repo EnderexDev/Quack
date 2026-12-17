@@ -72,3 +72,23 @@ export function errorTabs(view) {
 export function linkedGamesOf(view) {
   return errorTabs(view).filter((tab) => !tab.own).map((tab) => ({ universe: tab.universe, name: tab.label }));
 }
+
+/**
+ * How many new production errors a game has over every universe it shows (its own and each linked
+ * game), the number the rail's count adds to the findings (src/auto/errorsWatch.ts summary): the
+ * sum of the hub's `games`, which lists every universe whatever tab is shown. An older hub sends
+ * no `games`, and then the one list it sends (`fresh`) is the whole count
+ */
+export function newErrorsCount(view) {
+  const games = Array.isArray(view?.games) ? view.games.filter((g) => g && typeof g === "object") : [];
+  if (games.length) return games.reduce((sum, g) => sum + (Number.isFinite(g.newErrors) && g.newErrors > 0 ? Math.floor(g.newErrors) : 0), 0);
+  return Array.isArray(view?.fresh) ? view.fresh.length : 0;
+}
+
+/** The Analysis screen's three tabs, in order; the first is where it opens */
+export const ANALYSIS_TABS = ["findings", "errors", "auto"];
+
+/** The tab to show: the one picked earlier in this window, or Findings */
+export function analysisTabOf(picked) {
+  return ANALYSIS_TABS.includes(picked) ? picked : ANALYSIS_TABS[0];
+}

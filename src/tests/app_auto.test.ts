@@ -199,8 +199,8 @@ test("app: the Analysis tab draws the tabs, asks the hub for the tab's universe,
   assert.match(panel, /"\/api\/production-errors\/check", \{ placeId, \.\.\.\(tab \? \{ universe: tab \} : \{\}\) \}/);
   assert.match(panel, /api\.post\("\/api\/production-errors\/link", \{ placeId, game \}\)/);
   assert.match(panel, /api\.post\("\/api\/production-errors\/unlink", \{ placeId, universe: g\.universe \}\)/);
-  // The field sits in the production errors card, under its list
-  assert.match(panel, /tabs,\n\s+errors,\n\s+linked\.node\)/);
+  // The field sits in the production errors card, right under its title, over the tabs and the list
+  assert.match(panel, /dismiss, check\),\n\s+linked\.node,\n\s+tabs,\n\s+errors\);/);
   const css = read("ui", "views-merges.css");
   for (const cls of [".etabs", ".etab-count", ".elink", ".elink-row", ".elink-x"]) assert.ok(css.includes(`${cls} `), cls);
 });
@@ -225,4 +225,91 @@ test("app: a linked game's new error is notified under that game's name, and a k
   assert.match(loop, /for linked in place\["linkedProblems"\]\.as_array\(\)/);
   assert.match(loop, /let key = format!\("\{id\}:\{universe\}"\);\n\s+if known_errors\.is_some\(\) && !known_problems\.contains\(&key\)/, "told once per place and universe");
   assert.match(loop, /problems_now\.insert\(key\);/);
+});
+
+// The Analysis screen's three tabs (17/12/26, Ender after 1.0.59: the linked games field and the
+// six toggles sat at the very bottom, under two lists with no height cap). The harness shots
+// atabs-* (app/harness/capture.mjs) drive them in a page; this holds the logic and the source
+
+type Tabbed = { newErrorsCount(view: unknown): number; analysisTabOf(picked: unknown): string; ANALYSIS_TABS: string[] };
+
+test("app: the errors tab counts the new errors of every universe the game shows, the rail's number", async () => {
+  const { newErrorsCount } = await loadUi<Tabbed>("errorview.js");
+  const own = { placeId: "555", name: "Test copy", own: true, newErrors: 1 };
+  const official = { placeId: "777", universeId: "99", name: "Official", own: false, newErrors: 2 };
+  // The linked game's tab is shown: `fresh` is its two, the count still covers both games
+  assert.equal(newErrorsCount({ fresh: [{}, {}], games: [own, official] }), 3);
+  assert.equal(newErrorsCount({ fresh: [{}], games: [own] }), 1, "one game: no per-game tabs, still counted");
+  assert.equal(newErrorsCount({ fresh: [{}, {}] }), 2, "an older hub sends no games: its one list");
+  assert.equal(newErrorsCount({ fresh: [], games: [{ ...own, newErrors: 0 }, { ...official, newErrors: "x" }, null] }), 0);
+  assert.equal(newErrorsCount(null), 0);
+  // The same sum as the hub's /api/state newErrors (src/auto/errorsWatch.ts summary), which the rail adds to the findings
+  const watch = fs.readFileSync(path.join(app, "..", "src", "auto", "errorsWatch.ts"), "utf8");
+  assert.match(watch, /count \+= w\.fresh\.length;/);
+  assert.match(read("ui", "main.js"), /const flagged = \(place\?\.findings \?\? 0\) \+ \(place\?\.newErrors \?\? 0\);/);
+});
+
+test("app: the Analysis screen opens on Findings, then on the tab picked in this window", async () => {
+  const { analysisTabOf, ANALYSIS_TABS } = await loadUi<Tabbed>("errorview.js");
+  assert.deepEqual([...ANALYSIS_TABS], ["findings", "errors", "auto"]);
+  assert.equal(analysisTabOf(undefined), "findings");
+  assert.equal(analysisTabOf("nonsense"), "findings");
+  assert.equal(analysisTabOf("errors"), "errors");
+  assert.equal(analysisTabOf("auto"), "auto");
+  const main = read("ui", "main.js");
+  // A ui field: it outlives the screen's redraws (language, a toggle, the hub's capabilities, another game)
+  assert.match(main, /\n  analysisTab: "findings",\n\};/);
+  assert.match(main, /const pick = \(name, focus = false\) => \{\n\s+ui\.analysisTab = name;/);
+  assert.match(main, /pick\(analysisTabOf\(ui\.analysisTab\)\);/);
+  // Nothing else picks the tab: new errors never jump the screen away from Findings
+  assert.equal([...main.matchAll(/ui\.analysisTab = /g)].length, 1);
+});
+
+test("app: the Analysis screen draws its three cards under a tab row, with counts and the keyboard", () => {
+  const main = read("ui", "main.js");
+  const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
+  assert.match(panel, /const sections = analysisTabs\(\{ findings: findingsPanel, errors: errorsPanel, auto: own \}\);/);
+  // The row out of the view: it stays on screen while the card under it scrolls
+  assert.match(panel, /target\.replaceChildren\(sections\.node, h\("div", \{ class: "view analysis" \}, findingsPanel, errorsPanel, own\)\);/);
+  assert.match(panel, /sections\.count\("findings", panel\.findings\?\.length \?\? 0\);/);
+  assert.match(panel, /sections\.count\("errors", newErrorsCount\(prod\)\);/);
+  const tabs = panel.slice(panel.indexOf("function analysisTabs("), panel.indexOf("function renderErrorTabs("));
+  assert.match(tabs, /labels = \{ findings: t\("analysisFindings"\), errors: t\("analysisTabErrors"\), auto: t\("autoCard"\) \}/);
+  assert.match(tabs, /role: "tablist", "aria-label": t\("analysisTabsLabel"\)/);
+  assert.match(tabs, /role: "tab", "aria-controls": `apanel-\$\{key\}`/);
+  assert.match(tabs, /setAttribute\("role", "tabpanel"\)/);
+  assert.match(tabs, /panels\[key\]\.classList\.toggle\("hidden", !on\);/);
+  assert.match(tabs, /ArrowRight: at === last \? 0 : at \+ 1, ArrowLeft: at === 0 \? last : at - 1, Home: 0, End: last/);
+  // No count at zero
+  assert.match(tabs, /counts\[key\]\.classList\.toggle\("hidden", !shown\);/);
+  // The kit's neutral look, no brand color on the row
+  const css = read("ui", "views-merges.css");
+  assert.match(css, /\.atabs \{ flex: none;/);
+  assert.match(css, /\.atab:hover, \.atab\.on \{ background: var\(--surface-2\); color: var\(--text\); \}/);
+  assert.doesNotMatch(css.slice(css.indexOf(".atabs {"), css.indexOf(".atab-count.bad")), /yellow|--brand|--accent/);
+  // The field's hairline now under it, over the per-game tabs
+  assert.match(css, /\.elink \{[^}]*border-bottom: 1px solid var\(--line\);/);
+  // The off text no longer points down the page
+  for (const language of ["en", "pt"] as const) {
+    const text = read("ui", "i18n.js");
+    const block = language === "en" ? text.slice(text.indexOf("  en: {"), text.indexOf("  pt: {")) : text.slice(text.indexOf("  pt: {"));
+    assert.doesNotMatch(/analysisOffText: "([^"]*)"/.exec(block)![1], /below|embaixo|abaixo/, language);
+    for (const key of ["analysisTabErrors", "analysisTabsLabel"]) assert.ok(keysOf(language).has(key), `${key} in ${language}`);
+  }
+  // The shots that drive the tabs in a page
+  const capture = read("harness", "capture.mjs");
+  for (const name of ["atabs-findings${size}", "atabs-errors${size}", "atabs-auto${size}", "atabs-errors-old-hub", "atabs-no-counts", "atabs-errors-only", "atabs-kept-language", "atabs-kept-toggle", "atabs-kept-game", "atabs-keys"]) {
+    assert.ok(capture.includes(`name: \`${name}\``) || capture.includes(`name: "${name}"`), name);
+  }
+});
+
+test("app: nothing opens Analysis on its errors, so no link has a tab to pick", () => {
+  // The new error's notification has no click action (notify_user), and the tray opens Merges,
+  // Output or Register: none lands on Analysis. A link that did would have to pick the errors tab
+  const rust = read("src-tauri", "src", "main.rs");
+  const notify = rust.slice(rust.indexOf("fn notify_user("), rust.indexOf("fn alert_approval("));
+  assert.doesNotMatch(notify, /navigate|show_main|on_activat/);
+  const tray = read("ui", "tray.js");
+  assert.doesNotMatch(tray, /"analysis"/);
+  assert.doesNotMatch(read("ui", "main.js"), /show\("analysis"|select\([^)]*"analysis"/);
 });

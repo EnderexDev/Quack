@@ -6,6 +6,12 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.60] - 2026-12-17
+
+### Changed
+
+- Analysis is now three tabs at the top (Findings, Production errors, Runs on its own) instead of one long page, and the tab row stays on screen while you scroll. The Findings tab shows its number of findings and Production errors its new errors summed over every followed game, the same number as the rail badge. "Also show errors from" moved to the top of the Production errors tab. The last tab you picked stays open across a language change and a game switch, and new errors never switch the tab for you.
+
 ## [1.0.59] - 2026-12-16
 
 ### Added
@@ -580,7 +586,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.59...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.60...HEAD
+[1.0.60]: https://github.com/EnderexDev/Quack/compare/v1.0.59...v1.0.60
 [1.0.59]: https://github.com/EnderexDev/Quack/compare/v1.0.58...v1.0.59
 [1.0.58]: https://github.com/EnderexDev/Quack/compare/v1.0.57...v1.0.58
 [1.0.57]: https://github.com/EnderexDev/Quack/compare/v1.0.56...v1.0.57
