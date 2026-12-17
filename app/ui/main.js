@@ -7,6 +7,7 @@ import { every } from "./idle.js";
 import { modelChoice, modelLabel, modelPill } from "./aiview.js";
 import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "./queueview.js";
 import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
+import { ANALYSIS_TABS, analysisTabOf, newErrorsCount } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 import { cardView, lookupRunner, prefillName } from "./gamecard.js";
 import { GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf, restartLine } from "./oldhub.js";
@@ -37,6 +38,8 @@ const ui = {
   editors: [],
   /** The plugin in Studio's Plugins folder (its stamp), null when none, undefined until read */
   plugin: undefined,
+  /** The Analysis screen's tab picked in this window (errorview.js ANALYSIS_TABS); Findings first */
+  analysisTab: "findings",
 };
 const logs = new Map(); // placeId -> { next, lines, reading }
 let contentKey = "";
@@ -911,18 +914,20 @@ async function renderAnalysis(target) {
     lastErrors = "";
     return fill(true);
   });
-  // Three kit cards on the stage, one under the other: the findings, the production errors and
-  // what runs on its own for this game; the view is their one scroll
-  target.replaceChildren(h("div", { class: "view analysis" },
-    h("div", { class: "panel apanel kit-card" },
-      h("div", { class: "panel-top" }, h("span", { class: "label" }, t("analysisFindings")), findingsInfo, h("span", { class: "grow" }), rerun),
-      findings),
-    h("div", { class: "panel apanel kit-card" },
-      h("div", { class: "panel-top" }, h("span", { class: "label" }, t("errorsTitle")), errorsInfo, h("span", { class: "grow" }), dismiss, check),
-      tabs,
-      errors,
-      linked.node),
-    own));
+  // Three tabs over the stage (17/12/26): the findings, the production errors and what runs on its
+  // own for this game, one kit card shown at a time; the tab row stays put over the view's scroll.
+  // In the errors card the field that links a game comes first, over the per-game tabs and the
+  // list, so adding one never needs a scroll
+  const findingsPanel = h("div", { class: "panel apanel kit-card" },
+    h("div", { class: "panel-top" }, h("span", { class: "label" }, t("analysisFindings")), findingsInfo, h("span", { class: "grow" }), rerun),
+    findings);
+  const errorsPanel = h("div", { class: "panel apanel kit-card" },
+    h("div", { class: "panel-top" }, h("span", { class: "label" }, t("errorsTitle")), errorsInfo, h("span", { class: "grow" }), dismiss, check),
+    linked.node,
+    tabs,
+    errors);
+  const sections = analysisTabs({ findings: findingsPanel, errors: errorsPanel, auto: own });
+  target.replaceChildren(sections.node, h("div", { class: "view analysis" }, findingsPanel, errorsPanel, own));
   // A finding's file in the editor the app found or the user picked (its name and its line are buttons)
   const open = (where) => {
     const file = `${place.folder}\\${where.replace(/:\d+$/, "").replace(/\//g, "\\")}`;
@@ -1010,6 +1015,10 @@ async function renderAnalysis(target) {
       }
     }
     if (mine !== generation) return;
+    // The tabs' counts, the rail's number split in two: the findings, and the new errors over the
+    // game's own universe and every linked one (not only the per-game tab shown)
+    sections.count("findings", panel.findings?.length ?? 0);
+    sections.count("errors", newErrorsCount(prod));
     const panelKey = JSON.stringify(panel);
     if (panelKey !== lastPanel) {
       lastPanel = panelKey;
@@ -1071,6 +1080,60 @@ async function renderAnalysis(target) {
   if (mine !== generation) return;
   if (view) own.append(...autoRows(view, placeId), h("p", { class: "note" }, t("autoPlaceNote")));
   if (mine === generation) analysisTimer = every(ANALYSIS_POLL_MS, fill);
+}
+
+/**
+ * The Analysis screen's tab row (17/12/26, Ender: the linked games field and the toggles sat at the
+ * bottom, under two lists with no height cap): Findings, Production errors and Runs on its own,
+ * one of `panels` shown at a time. The pick lives in `ui.analysisTab`, so the screen's own redraws
+ * (the language, a toggle, the hub's capabilities) open on the same tab; a click only shows and
+ * hides, with no redraw and no fetch. Arrows, Home and End move between the tabs (role tablist,
+ * as .etabs). `count(name, n)` sets a tab's count, none at zero
+ */
+function analysisTabs(panels) {
+  const labels = { findings: t("analysisFindings"), errors: t("analysisTabErrors"), auto: t("autoCard") };
+  const buttons = {};
+  const counts = {};
+  const node = h("div", { class: "atabs", role: "tablist", "aria-label": t("analysisTabsLabel") });
+  const pick = (name, focus = false) => {
+    ui.analysisTab = name;
+    for (const key of ANALYSIS_TABS) {
+      const on = key === name;
+      buttons[key].classList.toggle("on", on);
+      buttons[key].setAttribute("aria-selected", on ? "true" : "false");
+      buttons[key].tabIndex = on ? 0 : -1;
+      panels[key].classList.toggle("hidden", !on);
+    }
+    // Each tab opens at its top, not where the previous one was scrolled to
+    const view = panels[name].closest(".view");
+    if (view) view.scrollTop = 0;
+    if (focus) buttons[name].focus();
+  };
+  for (const key of ANALYSIS_TABS) {
+    counts[key] = h("span", { class: `atab-count mono${key === "errors" ? " bad" : ""} hidden` });
+    buttons[key] = h("button", { class: "atab", id: `atab-${key}`, role: "tab", "aria-controls": `apanel-${key}`, onclick: () => pick(key) }, h("span", {}, labels[key]), counts[key]);
+    panels[key].id = `apanel-${key}`;
+    panels[key].setAttribute("role", "tabpanel");
+    panels[key].setAttribute("aria-labelledby", `atab-${key}`);
+    node.append(buttons[key]);
+  }
+  node.addEventListener("keydown", (event) => {
+    const at = ANALYSIS_TABS.indexOf(analysisTabOf(ui.analysisTab));
+    const last = ANALYSIS_TABS.length - 1;
+    const to = { ArrowRight: at === last ? 0 : at + 1, ArrowLeft: at === 0 ? last : at - 1, Home: 0, End: last }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    pick(ANALYSIS_TABS[to], true);
+  });
+  pick(analysisTabOf(ui.analysisTab));
+  const count = (key, n) => {
+    const shown = Number.isFinite(n) && n > 0 ? String(n) : "";
+    if (counts[key].textContent !== shown) counts[key].textContent = shown;
+    counts[key].classList.toggle("hidden", !shown);
+    setAttr(buttons[key], "aria-label", shown ? `${labels[key]} (${shown})` : labels[key]);
+  };
+  for (const key of ANALYSIS_TABS) count(key, 0);
+  return { node, count };
 }
 
 /**
