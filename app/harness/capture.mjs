@@ -67,7 +67,7 @@ export const SHOTS = [
   // A click on the shortened session id copies the whole one and says so
   { name: "errors-examples-copy", query: "view=analysis&errors=examples", size: WINDOW,
     ready: "document.querySelectorAll('.apanel')[1]?.querySelectorAll('.frow').length === 5",
-    then: "window.__copied = []; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (s) => { window.__copied.push(s); return w(s).catch(() => {}); }; document.querySelector('.fsub .sid').click()",
+    then: "window.__copied = []; const w = navigator.clipboard.writeText.bind(navigator.clipboard); navigator.clipboard.writeText = (s) => { window.__copied.push(s); return w(s).catch(() => {}); }; document.getElementById('atab-errors').click(); document.querySelector('.fsub .sid').click()",
     settle: "document.querySelector('.toast')",
     check: "window.__copied.length === 1 && window.__copied[0] === '3f9c2a1e-7b44-4d2a-9c1e-5a0b6d2e8f17' && document.querySelector('.toast').textContent.includes('Session id copied')" },
   // Linked games (Spec section 3): Anime Astral Copy shows the official game's errors too. Two
@@ -542,7 +542,7 @@ function G1_SHOTS() {
       then: `${F}.merges['122779716334700'].entries.unshift({ t: new Date().toISOString(), file: 'ServerScriptService/Services/QuestService.luau', method: 'text', ms: 2, error: '' })`,
       settle: "document.querySelectorAll('.mrow').length === 6", check: "[...document.querySelectorAll('.mrow .dir')].some((n) => n.textContent === 'ServerScriptService/Services' && !n.classList.contains('why') && n.closest('.mrow').textContent.includes('QuestService'))" },
     { name: "g1-analysis-sparse", query: "view=analysis", size: WINDOW, ready: findings,
-      then: `${F}.productionErrors.fresh.push({ source: '', message: '' }, { at: '', hash: '', source: 'Client', message: 'Players.Player1.PlayerGui.Hud:4: oops', count: 'many' })`,
+      then: `${F}.productionErrors.fresh.push({ source: '', message: '' }, { at: '', hash: '', source: 'Client', message: 'Players.Player1.PlayerGui.Hud:4: oops', count: 'many' }); document.getElementById('atab-errors').click()`,
       settle: "document.querySelectorAll('.apanel')[1].querySelectorAll('.frow').length === 3", check: "!/undefined|#undefi/.test(document.querySelectorAll('.apanel')[1].textContent)" },
   ];
 }
