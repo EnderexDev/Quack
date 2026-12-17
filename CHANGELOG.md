@@ -6,6 +6,13 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.61] - 2026-12-17
+
+### Added
+
+- `game_server` (MCP) and `quack game-server` (CLI) drive Roblox's Game Server API (beta): start a Team Test server of a place with no Studio open, run Luau scripts on it one after the other on the same state (each answer brings its return values, error and log lines), list its scripts and read one again, and stop it. A Team Test server starts and stops with no question; the place's Team Create session can be joined, run on and stopped too. A script's return values come back as values (Roblox sends each as JSON text). A script on a Team Create server follows the Team Create choice in Settings > Cloud writes, not the Luau one: a script there can save the place, and a save from there publishes it.
+- Settings > Cloud writes: for each kind of Open Cloud write (run Luau, Team Create, DataStores, MemoryStore, messages, server restarts, configs, the experience's settings, bans, translations, badges/products/passes), choose Allow (no Accept), Ask (the popup) or Forbid (refused before anything reaches Roblox). Each kind has a default that every game follows, new games included (Ask, until you change it), and any game can have its own choice for the kinds you change there; the rest keeps following the default. Badges, products and passes can never be deleted, so they always ask at least. Writes run with no Accept are listed under the choices with their whole text. The choices are signed with your Open Cloud key, so a file changed outside the app (or a new key) puts everything back to Ask, and only the app can save them. Quack and Quack Dev keep their own choices.
+
 ## [1.0.60] - 2026-12-17
 
 ### Changed
@@ -586,7 +593,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.60...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.61...HEAD
+[1.0.61]: https://github.com/EnderexDev/Quack/compare/v1.0.60...v1.0.61
 [1.0.60]: https://github.com/EnderexDev/Quack/compare/v1.0.59...v1.0.60
 [1.0.59]: https://github.com/EnderexDev/Quack/compare/v1.0.58...v1.0.59
 [1.0.58]: https://github.com/EnderexDev/Quack/compare/v1.0.57...v1.0.58

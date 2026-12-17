@@ -19,6 +19,7 @@ import { APP_HEADER, APPROVAL_TOKEN_HEADER, AppApprovals, type Approver } from "
 import { httpDetail } from "../cloud/http.js";
 import { runCloudOp, type CloudContext } from "../cloud/ops.js";
 import { Vault, type Dpapi } from "../cloud/vault.js";
+import { CloudPolicy } from "../cloud/policy.js";
 import { RobloxError, robloxEnv, type RobloxEnv } from "../control/roblox.js";
 import type { StudioPort, Timings } from "../queue/queue.js";
 import { AnalysisService } from "../auto/service.js";
@@ -388,6 +389,9 @@ export class QuackHub {
       approve: options.cloud?.approve ?? this.approvals.approver(),
       log: (line) => this.log(line),
     };
+    // The user's write policy (Settings): one per flavor, signed with the key (src/cloud/policy.ts)
+    this.cloudPolicy = new CloudPolicy({ file: flavorFile(options.registryFile, "cloud-policy"), env: this.cloud.env, log: (line) => this.log(line) });
+    this.cloud.policy = this.cloudPolicy;
     this.gameInfo = new GameInfoCache(this.cloud.env);
     this.autoSettingsFile = options.auto?.settingsFile ?? autoSettingsPath(options.registryFile);
     this.errorsWatch = new ErrorsWatch({
@@ -409,6 +413,8 @@ export class QuackHub {
   private readonly autoSettingsFile: string;
 
   private readonly cloud: CloudContext;
+  /** Which cloud writes run with no Accept, ask, or are refused: the app's Settings set it */
+  private readonly cloudPolicy: CloudPolicy;
   /** The writes waiting for the user's answer in the app, and the token only the app holds */
   private readonly approvals: AppApprovals;
 
@@ -871,7 +877,7 @@ export class QuackHub {
       // GET /api/game-info, and /api/registry taking a roblox.com link; "linked-errors": the
       // production errors of linked games (/api/production-errors/link, unlink, ?universe=). The
       // app hides what a hub left running by an older install lacks (app/ui/oldhub.js)
-      capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors"],
+      capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors", "cloud-policy"],
       queues: this.queues.summary(),
       startedAt: this.startedAt,
       paused: this.paused,
@@ -987,6 +993,10 @@ export class QuackHub {
             // The app's own poll: an app is there to ask the user, no need to start one
             if (req.headers[APP_HEADER] === "1") this.approvals.sawApp();
             return send(200, this.state());
+          case "/api/cloud-policy":
+            // Open: the choices and the writes they let through hold no secret
+            this.cloudPolicy.view().then((view) => send(200, view), fail);
+            return;
           case "/api/approvals":
             // Open: a question holds only what its asker sent. `answerable`: the token sent
             // with this call is this hub's (the app learns whether its answers will count)
@@ -1095,6 +1105,22 @@ export class QuackHub {
             if (!this.approvals.answer(body.id, body.approve)) throw new ApiError(404, "that write is no longer waiting");
             this.log(`Approval ${body.id}: ${body.approve ? "accepted" : "refused"} in the app`);
             return send(200, { ok: true });
+          }
+          if (url.pathname === "/api/cloud-policy") {
+            // Only the app changes which writes skip the user's Accept: the same token as an answer
+            // A save that does not land says why in the log: the app's toast is gone by the time anyone looks
+            if (!this.approvals.tokenMatches(req.headers[APPROVAL_TOKEN_HEADER])) {
+              this.log(`Cloud write policy not saved: the request did not carry the app's token (${req.headers[APPROVAL_TOKEN_HEADER] ? "another token" : "no token"})`);
+              throw new ApiError(403, "only Quack's app changes the cloud write policy");
+            }
+            this.cloudPolicy.save(body.policy).then(
+              () => this.cloudPolicy.view().then((view) => send(200, view)),
+              (error) => {
+                this.log(`Cloud write policy not saved: ${(error as Error).message}`);
+                return error instanceof RobloxError ? send(400, { error: error.message }) : fail(error);
+              },
+            );
+            return;
           }
           if (url.pathname === "/api/shutdown" && this.options.onShutdownRequest) {
             const handoff = body.handoff === true;

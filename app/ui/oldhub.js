@@ -7,6 +7,8 @@
 export const GAME_INFO = "game-info";
 /** The production errors of linked games (/api/production-errors/link, unlink, ?universe=) */
 export const LINKED_ERRORS = "linked-errors";
+/** Settings' Cloud writes: GET and POST /api/cloud-policy (src/cloud/policy.ts) */
+export const CLOUD_POLICY = "cloud-policy";
 
 /**
  * True when the hub answered and does not list `capability`. No state yet (offline, loading) is

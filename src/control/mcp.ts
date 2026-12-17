@@ -1422,7 +1422,7 @@ function universeArgs(args: Record<string, unknown>): string[] {
   return text(args, "place");
 }
 
-const WRITE_RULE = "A write runs only when the user asked for this exact change in so many words; otherwise refuse and ask them first. Even then Quack asks the user in its app and changes nothing without their Accept (5 minutes, then No). An answer saying Quack is opening means its app was closed: ask again in a few seconds.";
+const WRITE_RULE = "A write runs only when the user asked for this exact change in so many words; otherwise refuse and ask them first. Even then Quack asks the user in its app and changes nothing without their Accept (5 minutes, then No), unless the user's Settings (Cloud writes) allow that kind of write with no question or forbid it. An answer saying Quack is opening means its app was closed: ask again in a few seconds.";
 
 TOOLS.push(
   {
@@ -1529,6 +1529,39 @@ TOOLS.push(
     },
     argv: (args) => ["luau", ...text(args, "place"), codeFlag(args), ...universeArgs(args), ...number(args, "version", "--version"), ...number(args, "timeoutSeconds", "--timeout")],
   },
+  {
+    name: "game_server",
+    description: `A server of the place run by Roblox with no Studio (Game Server API, beta) that keeps its state between scripts until stopped or three minutes idle. State lives in the DataModel (an attribute, an instance): _G and shared are nil in a script. The place's own scripts run when the server starts. start: a TEAM_TEST server of the latest saved version (or version; a disk edit reaches it only once Studio saved the place), up to 5 per place, ready in about 3 s, no approval; it answers the jobId the other actions take. run: one Luau script on that server, waited for: its return values, error and every log line with its level (a write: ${WRITE_RULE}). tasks / task: the server's scripts and one script's result and logs again. list: the running servers. stop: stop it when done (a TEAM_TEST server is stopped with no approval). type TEAM_CREATE joins the place's live edit session, the one Studio edits in (start, run and stop there follow the user's Team Create choice): its scripts can change the place, and AssetService:SavePlaceAsync() there publishes it, so never save there unless the user asked for that publish. For the game running in Studio use eval_server_runtime.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["start", "run", "tasks", "task", "list", "stop"] },
+        jobId: { type: "string", description: "The server start answered (all but start and list)" },
+        taskId: { type: "string", description: "task: the script's task id" },
+        code: { type: "string", description: "run: the Luau" },
+        type: { type: "string", enum: ["TEAM_TEST", "TEAM_CREATE"], description: "start / stop: default TEAM_TEST" },
+        version: { type: "number", description: "start, TEAM_TEST: a saved version (list_place_versions); default the latest" },
+        timeoutSeconds: { type: "number", description: "run: 1 to 300 (default 60)" },
+        universeId: { type: "number" },
+        ...placeProp,
+      },
+      required: ["action"],
+    },
+    argv: (args) => {
+      const action = String(args.action ?? "");
+      if (!["start", "run", "tasks", "task", "list", "stop"].includes(action)) throw new ToolInputError("action is start, run, tasks, task, list or stop");
+      const ids = action === "task" ? [...text(args, "jobId", true), ...text(args, "taskId", true)] : ["run", "tasks", "stop"].includes(action) ? text(args, "jobId", true) : [];
+      const type = args.type === undefined || args.type === null ? [] : args.type === "TEAM_CREATE" ? ["--type", "team-create"] : args.type === "TEAM_TEST" ? ["--type", "team-test"] : (() => { throw new ToolInputError("type is TEAM_TEST or TEAM_CREATE"); })();
+      return [
+        "game-server", action, ...ids, ...text(args, "place"),
+        ...(action === "run" ? [codeFlag(args)] : []),
+        ...(args.universeId !== undefined ? universeArgs({ universeId: args.universeId }) : []),
+        ...type,
+        ...number(args, "version", "--version"),
+        ...number(args, "timeoutSeconds", "--timeout"),
+      ];
+    },
+  },
 );
 /** A universe id from the AI, as one argv entry */
 function universeIdArg(args: Record<string, unknown>): string {
@@ -1556,7 +1589,7 @@ function optionText(args: Record<string, unknown>, key: string, flag: string): s
  * experience is universeId, or the place's (place, or the place the AI runs in).
  */
 function LIVE_TOOLS(): Tool[] {
-  const WRITE_NOTE = "A write: the hub asks the user in Quack's app first and does nothing without their Accept (no answer in 5 minutes is a No); a refusal comes back as an error that says nothing changed. Never retry a refused write: ask the user. An answer saying Quack is opening means its app was closed and is starting: ask again in a few seconds.";
+  const WRITE_NOTE = "A write: the hub asks the user in Quack's app first and does nothing without their Accept (no answer in 5 minutes is a No), unless the user's Settings (Cloud writes) allow that kind of write with no question or forbid it; a refusal or a forbidden write comes back as an error that says nothing changed. Never retry a refused write: ask the user. An answer saying Quack is opening means its app was closed and is starting: ask again in a few seconds.";
   const target = {
     universeId: { type: "string", description: "The experience (universe) id; left out, the experience of `place`" },
     ...placeProp,

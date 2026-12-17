@@ -122,7 +122,7 @@ test("app: a pasted link becomes its id in the app the same way the hub reads it
 
 test("app: Settings and Analysis use the gates, Register sends the id, and the harness has an older hub", () => {
   const main = read("ui/main.js");
-  assert.match(main, /import \{ GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf, restartLine \} from "\.\/oldhub\.js";/);
+  assert.match(main, /import \{ CLOUD_POLICY, GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf, restartLine \} from "\.\/oldhub\.js";/);
   // The card and the icons ask nothing of a hub without game info
   assert.match(main, /function fillGameIcons\(list, mine\) \{\n {2}\/\/ [^\n]*\n {2}if \(hubLacks\(state\(\), GAME_INFO\)\) return;/);
   assert.match(main, /if \(hubLacks\(state\(\), GAME_INFO\)\) \{[\s\S]{0,400}\{ restart: true, update: ui\.update \}[\s\S]{0,200}return card;\n {2}\}\n {2}const run = lookupRunner/);
