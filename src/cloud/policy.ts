@@ -8,8 +8,10 @@ import { lookupGame } from "./gameInfo.js";
  * Which Open Cloud writes run without the user's Accept, which ask (the default) and which are
  * refused (Ender's call, 17/12/26: "pode liberar o run sem Accept nos places de teste, mas além
  * disso queria colocar nas settings para escolher oq permitir sem accept, perguntar apenas ou
- * proibir"). A choice per kind of write, twice: for the games the user marked as test games, and
- * for every other game.
+ * proibir"). Shaped by his correction the same day: "o ideal é ter o padrão que vale para todo
+ * jogo novo, e tbm poder alterar por jogo". So: one choice per kind of write that every game
+ * follows (the default), and a list of games, each changing only the kinds it names; a kind a
+ * game leaves unset follows the default.
  *
  * - Forbid refuses before anything reaches Roblox (no read, no dialog).
  * - Allow runs the write with no dialog, and the hub keeps it in the list the app shows (and its
@@ -24,9 +26,9 @@ import { lookupGame } from "./gameInfo.js";
  * another key) is the default: everything asks. Only the app saves it: POST /api/cloud-policy
  * needs the app's approval token, like an approval's answer.
  *
- * A game is a test game by its universe: a write's target is its `universeId` argument, and a
- * write that names a place too is allowed only when Roblox says that place belongs to that
- * universe (a test universe with a live place's id gets the dialog).
+ * A game is known by its universe: a write's target is its `universeId` argument, and an Allow
+ * for a write that names a place too holds only when Roblox says that place belongs to that
+ * universe (a game's universe with another game's place gets the dialog).
  */
 
 export type Mode = "allow" | "ask" | "deny";
@@ -61,32 +63,31 @@ export function kindOf(op: string): WriteKind | undefined {
   return KIND_OF.get(op);
 }
 
-export interface TestGame {
+/** A game with its own choices: the kinds it names, the rest follows the default */
+export interface GameRules {
   universeId: string;
   placeId?: string;
   name?: string;
-}
-
-export interface PolicyRules {
-  [kind: string]: { test: Mode; other: Mode };
+  rules: { [kind: string]: Mode };
 }
 
 export interface Policy {
-  testGames: TestGame[];
-  rules: PolicyRules;
+  /** Every kind, the choice a game with nothing of its own follows */
+  defaults: { [kind: string]: Mode };
+  games: GameRules[];
 }
 
-/** Everything asks, but Luau on a test game runs (his call, 17/12/26); no test game until he marks one */
+/** Everything asks, every game; nothing is freed until the user chooses it in the app */
 export function defaultPolicy(): Policy {
-  const rules: PolicyRules = {};
-  for (const kind of WRITE_KINDS) rules[kind.id] = { test: kind.id === "luau" ? "allow" : "ask", other: "ask" };
-  return { testGames: [], rules };
+  const defaults: Policy["defaults"] = {};
+  for (const kind of WRITE_KINDS) defaults[kind.id] = "ask";
+  return { defaults, games: [] };
 }
 
 export type PolicyState = "default" | "saved" | "unsigned" | "nokey";
 
 interface PolicyFile {
-  v: 1;
+  v: 2;
   savedAt: string;
   policy: Policy;
   /** HMAC-SHA256 of the policy's JSON, keyed from the Open Cloud key */
@@ -96,9 +97,9 @@ interface PolicyFile {
 export interface Decision {
   mode: Mode;
   kind?: string;
-  /** "test" when the target is one of the user's test games */
-  scope: "test" | "other";
-  game?: TestGame;
+  /** True when the choice is the game's own, false when it is the default */
+  own: boolean;
+  game?: GameRules;
   /** Why an Allow became Ask, for the log */
   why?: string;
 }
@@ -107,7 +108,7 @@ export interface AllowedWrite {
   at: number;
   op: string;
   kind: string;
-  scope: "test" | "other";
+  own: boolean;
   universeId?: string;
   game?: string;
   title: string;
@@ -117,11 +118,11 @@ export interface AllowedWrite {
 }
 
 const RECENT_MAX = 50;
-const TEST_GAMES_MAX = 50;
+const GAMES_MAX = 50;
 const FILE_MAX = 256 * 1024;
 const NAME_MAX = 100;
 
-const keyFrom = (apiKey: string) => createHash("sha256").update(`quack-cloud-policy-v1|${apiKey}`, "utf8").digest();
+const keyFrom = (apiKey: string) => createHash("sha256").update(`quack-cloud-policy-v2|${apiKey}`, "utf8").digest();
 const sign = (apiKey: string, policy: Policy) => createHmac("sha256", keyFrom(apiKey)).update(JSON.stringify(policy), "utf8").digest("hex");
 
 function idText(raw: unknown): string | undefined {
@@ -129,27 +130,37 @@ function idText(raw: unknown): string | undefined {
   return /^[1-9]\d{0,19}$/.test(s) ? s : undefined;
 }
 
-/** A policy as the app sent it (or the file holds it): unknown kinds dropped, every kind present, permanent kinds never Allow */
+const cleanName = (raw: unknown) => (typeof raw === "string" ? raw.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, NAME_MAX) || undefined : undefined);
+
+/** A kind's mode as given, or undefined; a permanent kind never Allow */
+function cleanMode(kind: WriteKind, raw: unknown): Mode | undefined {
+  if (!MODES.includes(raw as Mode)) return undefined;
+  return kind.permanent && raw === "allow" ? "ask" : (raw as Mode);
+}
+
+/** A policy as the app sent it (or the file holds it): unknown kinds dropped, every default present, permanent kinds never Allow */
 export function cleanPolicy(raw: unknown): Policy {
   const input = raw && typeof raw === "object" ? (raw as Record<string, any>) : {};
   const out = defaultPolicy();
-  const rules = input.rules && typeof input.rules === "object" ? input.rules : {};
+  const defaults = input.defaults && typeof input.defaults === "object" ? input.defaults : {};
   for (const kind of WRITE_KINDS) {
-    const given = rules[kind.id];
-    for (const scope of ["test", "other"] as const) {
-      const mode = given?.[scope];
-      if (!MODES.includes(mode)) continue;
-      out.rules[kind.id][scope] = kind.permanent && mode === "allow" ? "ask" : mode;
-    }
+    const mode = cleanMode(kind, defaults[kind.id]);
+    if (mode) out.defaults[kind.id] = mode;
   }
   const seen = new Set<string>();
-  for (const g of Array.isArray(input.testGames) ? input.testGames.slice(0, TEST_GAMES_MAX) : []) {
+  for (const g of Array.isArray(input.games) ? input.games.slice(0, GAMES_MAX) : []) {
     const universeId = idText(g?.universeId);
     if (!universeId || seen.has(universeId)) continue;
     seen.add(universeId);
     const placeId = idText(g?.placeId);
-    const name = typeof g?.name === "string" ? g.name.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, NAME_MAX) : undefined;
-    out.testGames.push({ universeId, ...(placeId ? { placeId } : {}), ...(name ? { name } : {}) });
+    const name = cleanName(g?.name);
+    const rules: GameRules["rules"] = {};
+    const given = g?.rules && typeof g.rules === "object" ? g.rules : {};
+    for (const kind of WRITE_KINDS) {
+      const mode = cleanMode(kind, given[kind.id]);
+      if (mode) rules[kind.id] = mode;
+    }
+    out.games.push({ universeId, ...(placeId ? { placeId } : {}), ...(name ? { name } : {}), rules });
   }
   return out;
 }
@@ -179,7 +190,7 @@ export class CloudPolicy {
       const text = readCapped(this.options.file, FILE_MAX);
       if (text === undefined) return { policy: defaultPolicy(), state: "unsigned" };
       const parsed = JSON.parse(text);
-      if (parsed?.v === 1 && typeof parsed.sig === "string" && parsed.policy) saved = parsed;
+      if (parsed?.v === 2 && typeof parsed.sig === "string" && parsed.policy) saved = parsed;
       else return { policy: defaultPolicy(), state: "unsigned" };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return { policy: defaultPolicy(), state: "default" };
@@ -204,18 +215,18 @@ export class CloudPolicy {
     }
   }
 
-  /** The app's save (the hub checked its token): test games given by place get their universe from Roblox */
+  /** The app's save (the hub checked its token): games given by place get their universe from Roblox */
   async save(raw: unknown): Promise<Policy> {
     const apiKey = await this.apiKey();
     if (!apiKey) throw new RobloxError("save the Open Cloud key first: the write policy is signed with it");
     const input = raw && typeof raw === "object" ? (raw as Record<string, any>) : {};
-    const games: unknown[] = Array.isArray(input.testGames) ? input.testGames : [];
-    if (games.length > TEST_GAMES_MAX) throw new RobloxError(`at most ${TEST_GAMES_MAX} test games`);
-    const resolved: TestGame[] = [];
+    const games: unknown[] = Array.isArray(input.games) ? input.games : [];
+    if (games.length > GAMES_MAX) throw new RobloxError(`at most ${GAMES_MAX} games`);
+    const resolved: GameRules[] = [];
     for (const g of games as Record<string, any>[]) {
       const placeId = idText(g?.placeId);
       let universeId = idText(g?.universeId);
-      let name = typeof g?.name === "string" && g.name.trim() ? g.name : undefined;
+      let name = cleanName(g?.name);
       if (placeId) {
         const found = await lookupGame(this.options.env, placeId);
         if (found.state === "offline") throw new RobloxError(`Roblox could not be asked which game place ${placeId} is: try again in a moment`);
@@ -223,15 +234,16 @@ export class CloudPolicy {
         if (universeId && universeId !== found.universeId) throw new RobloxError(`place ${placeId} belongs to universe ${found.universeId}, not ${universeId}`);
         universeId = found.universeId;
         this.placeUniverse.set(placeId, universeId);
-        name ??= found.name;
+        name ??= cleanName(found.name);
       }
-      if (!universeId) throw new RobloxError(`test game ${JSON.stringify(g?.placeId ?? g?.universeId ?? null)}: give a place id or a universe id (digits)`);
-      resolved.push({ universeId, ...(placeId ? { placeId } : {}), ...(name ? { name } : {}) });
+      if (!universeId) throw new RobloxError(`game ${JSON.stringify(g?.placeId ?? g?.universeId ?? null)}: give a place id or a universe id (digits)`);
+      resolved.push({ universeId, ...(placeId ? { placeId } : {}), ...(name ? { name } : {}), rules: g?.rules });
     }
-    const policy = cleanPolicy({ ...input, testGames: resolved });
-    const record: PolicyFile = { v: 1, savedAt: new Date(this.options.env.now()).toISOString(), policy, sig: sign(apiKey, policy) };
+    const policy = cleanPolicy({ ...input, games: resolved });
+    const record: PolicyFile = { v: 2, savedAt: new Date(this.options.env.now()).toISOString(), policy, sig: sign(apiKey, policy) };
     writeAtomic(this.options.file, `${JSON.stringify(record, null, 2)}\n`);
-    this.options.log?.(`Cloud write policy saved in the app: ${policy.testGames.length} test game(s); ${WRITE_KINDS.map((k) => `${k.id} ${policy.rules[k.id].test}/${policy.rules[k.id].other}`).join(", ")}`);
+    const describeGame = (g: GameRules) => `${g.name ?? g.universeId} (${Object.entries(g.rules).map(([k, m]) => `${k} ${m}`).join(", ") || "all default"})`;
+    this.options.log?.(`Cloud write policy saved in the app: default ${WRITE_KINDS.map((k) => `${k.id} ${policy.defaults[k.id]}`).join(", ")}; ${policy.games.length} game(s) with their own choices${policy.games.length ? `: ${policy.games.map(describeGame).join("; ")}` : ""}`);
     return policy;
   }
 
@@ -255,25 +267,26 @@ export class CloudPolicy {
 
   /**
    * What the policy says of one write. Forbid is decided from the saved choices alone (no call to
-   * Roblox); an Allow on a test game with a place checks the place belongs to that game.
+   * Roblox); an Allow with a place checks the place belongs to the universe named.
    */
   async decide(op: string, args: Record<string, any>): Promise<Decision> {
     const kind = kindOf(op);
-    if (!kind) return { mode: "ask", scope: "other", why: "a write with no kind in the policy" };
+    if (!kind) return { mode: "ask", own: false, why: "a write with no kind in the policy" };
     const { policy } = await this.load();
     const universeId = idText(args?.universeId);
-    const game = universeId ? policy.testGames.find((g) => g.universeId === universeId) : undefined;
-    const scope = game ? "test" : "other";
-    let mode = policy.rules[kind.id]?.[scope] ?? "ask";
+    const game = universeId ? policy.games.find((g) => g.universeId === universeId) : undefined;
+    const own = game?.rules[kind.id];
+    let mode = own ?? policy.defaults[kind.id] ?? "ask";
     if (kind.permanent && mode === "allow") mode = "ask";
-    if (mode !== "allow") return { mode, kind: kind.id, scope, ...(game ? { game } : {}) };
-    if (!universeId) return { mode: "ask", kind: kind.id, scope, why: "the write names no universe" };
+    const base = { kind: kind.id, own: own !== undefined, ...(game ? { game } : {}) };
+    if (mode !== "allow") return { mode, ...base };
+    if (!universeId) return { mode: "ask", ...base, why: "the write names no universe" };
     if (args?.placeId !== undefined && args?.placeId !== null) {
       const placeId = idText(args.placeId);
       const owner = placeId ? await this.universeOf(placeId) : undefined;
-      if (owner !== universeId) return { mode: "ask", kind: kind.id, scope, ...(game ? { game } : {}), why: `place ${String(args.placeId)} is not known to belong to universe ${universeId}` };
+      if (owner !== universeId) return { mode: "ask", ...base, why: `place ${String(args.placeId)} is not known to belong to universe ${universeId}` };
     }
-    return { mode: "allow", kind: kind.id, scope, ...(game ? { game } : {}) };
+    return { mode: "allow", ...base };
   }
 
   /** A write the policy let through, kept for the app (newest last) */

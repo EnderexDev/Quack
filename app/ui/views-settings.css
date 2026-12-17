@@ -102,10 +102,15 @@
 .set-empty strong { overflow-wrap: anywhere; }
 
 
-/* Cloud writes: the kinds of write against the two columns, and the writes run with no Accept */
-.cp-row .cp-col { width: 8.5rem; flex: none; text-align: left; }
-.cp-headrow { padding-bottom: 0; }
-.cp-games .field .muted { margin-left: 0.25rem; }
+/* Cloud writes: the default per kind of write, the games with their own choices, the writes run with no Accept */
+.cp-row .cp-col { width: 11.5rem; flex: none; text-align: left; }
+.cp-row.cp-own .grow { font-weight: 600; }
+.cp-games-head { margin-top: 0.75rem; }
+.cp-game { border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.25rem 0.75rem; margin-bottom: 0.5rem; }
+.cp-game summary { cursor: pointer; display: flex; align-items: center; gap: 0.25rem; padding: 0.375rem 0; overflow-wrap: anywhere; }
+.cp-game-name { font-weight: 600; }
+.cp-count { margin-left: auto; }
+.cp-chips { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0.25rem 0 0.5rem; }
 .cp-recent { margin-top: 0.75rem; }
 .cp-write summary { cursor: pointer; font-size: 0.8125rem; padding: 0.25rem 0; overflow-wrap: anywhere; }
 .cp-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; font-size: 0.75rem; margin: 0.25rem 0 0.5rem; padding: 0.5rem; border-radius: 0.5rem; background: var(--surface-1); }

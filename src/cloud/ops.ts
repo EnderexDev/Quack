@@ -115,16 +115,17 @@ export async function runCloudOp(ctx: CloudContext, name: string, args: Record<s
   if (op.write) {
     // Decided first: a forbidden write never reads Roblox nor builds its question
     const decision = ctx.policy ? await ctx.policy.decide(name, args) : undefined;
+    // Whose choice it was: the game's own, or the default every game follows
+    const whose = (d: NonNullable<typeof decision>) => (d.own ? `${d.game?.name ?? d.game?.universeId}'s own choice` : "the default for every game");
     if (decision?.mode === "deny") {
-      ctx.log?.(`cloud ${name}: forbidden by the write policy (${decision.kind}, ${decision.scope === "test" ? "test game" : "other games"})`);
-      throw new WriteForbidden(`${name} is forbidden in Quack's Settings (Cloud writes, ${decision.kind}, ${decision.scope === "test" ? "test games" : "other games"}): nothing was sent to Roblox. Only the user changes that choice; do not retry`);
+      ctx.log?.(`cloud ${name}: forbidden by the write policy (${decision.kind}, ${whose(decision)})`);
+      throw new WriteForbidden(`${name} is forbidden in Quack's Settings (Cloud writes, ${decision.kind}, ${whose(decision)}): nothing was sent to Roblox. Only the user changes that choice; do not retry`);
     }
     if (decision?.mode === "allow") {
       // No dialog, so no slot: the question is still built (it checks the arguments and pins what the write uses)
       const question = op.describe ? await op.describe(args, ctx) : { title: `Quack: ${name}`, text: `Run ${name} on Roblox?` };
-      const game = decision.game?.name ?? decision.game?.universeId ?? args.universeId;
-      ctx.log?.(`cloud ${name}: allowed by the write policy with no Accept (${decision.kind}, ${decision.scope === "test" ? `test game ${game}` : "other games"}): ${question.title}\n${question.text}`);
-      const entry = ctx.policy!.note({ at: Date.now(), op: name, kind: decision.kind!, scope: decision.scope, ...(args.universeId !== undefined ? { universeId: String(args.universeId) } : {}), ...(decision.game?.name ? { game: decision.game.name } : {}), title: question.title, text: question.text });
+      ctx.log?.(`cloud ${name}: allowed by the write policy with no Accept (${decision.kind}, ${whose(decision)}): ${question.title}\n${question.text}`);
+      const entry = ctx.policy!.note({ at: Date.now(), op: name, kind: decision.kind!, own: decision.own, ...(args.universeId !== undefined ? { universeId: String(args.universeId) } : {}), ...(decision.game?.name ? { game: decision.game.name } : {}), title: question.title, text: question.text });
       try {
         const result = await op.run(ctx, { ...args, ...question.with });
         entry.ok = true;

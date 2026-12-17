@@ -2068,10 +2068,11 @@ function cloudCard(mine) {
 }
 
 /**
- * Cloud writes (Ender's call, 17/12/26): per kind of write, for the games marked as test games
- * and for every other game, whether it runs with no Accept, asks (the default) or is refused.
- * The hub keeps it signed with the key (src/cloud/policy.ts) and takes a change only from this
- * app (cloud_policy_save adds the approval token). Below, the writes the policy let through.
+ * Cloud writes (Ender's call, 17/12/26, and his correction the same day: "o padrão que vale para
+ * todo jogo novo, e tbm poder alterar por jogo"): per kind of write, a default every game follows
+ * (Allow with no Accept, Ask, or Forbid), and games with their own choice for the kinds they
+ * change. The hub keeps it signed with the key (src/cloud/policy.ts) and takes a change only from
+ * this app (cloud_policy_save adds the approval token). Below, the writes the policy let through.
  */
 const CLOUD_MODES = ["allow", "ask", "deny"];
 function cloudPolicyCard(mine) {
@@ -2084,41 +2085,72 @@ function cloudPolicyCard(mine) {
   card.append(body);
   let view = null;
   let draft = null;
+  // Which games' blocks are open, kept across repaints (by universe, or place before the hub resolved it)
+  const open = new Set();
+  const gameKey = (g) => g.universeId ?? `p${g.placeId}`;
+  const modeSelect = (kind, value, label, onChange, inherit) => {
+    const modes = kind.permanent ? ["ask", "deny"] : CLOUD_MODES;
+    const el = h("select", { class: "field-input cp-col", "aria-label": label },
+      ...(inherit ? [h("option", { value: "" }, t("cpFollow", { mode: t(`cpMode_${inherit}`) }))] : []),
+      ...modes.map((m) => h("option", { value: m }, t(`cpMode_${m}`))));
+    el.value = value ?? "";
+    el.addEventListener("change", () => onChange(el.value || undefined));
+    return el;
+  };
+  const kindLabel = (kind) => h("span", { class: "grow", title: kind.ops.join(", ") }, t(`cpKind_${kind.id}`), kind.permanent ? h("span", { class: "muted" }, ` ${t("cpPermanent")}`) : "");
   const paint = () => {
     if (mine !== generation) return;
-    const games = h("div", { class: "cp-games" });
-    for (const game of draft.testGames) {
-      games.append(h("div", { class: "field" },
-        h("span", { class: "grow" }, game.name ?? t("cpGameUnnamed"), h("span", { class: "mono muted" }, ` ${t("cpUniverse", { id: game.universeId })}${game.placeId ? ` · ${t("cpPlace", { id: game.placeId })}` : ""}`)),
-        h("button", { class: "btn ghost sm press", onclick: () => { draft.testGames = draft.testGames.filter((g) => g !== game); paint(); } }, t("cpRemoveGame"))));
+    // The default: one choice per kind, for every game with nothing of its own
+    const defaults = h("div", { class: "cp-rules cp-defaults" });
+    for (const kind of view.kinds) {
+      defaults.append(h("div", { class: "field cp-row" }, kindLabel(kind),
+        modeSelect(kind, draft.defaults[kind.id] ?? "ask", `${t(`cpKind_${kind.id}`)}: ${t("cpDefaults")}`, (m) => { draft.defaults[kind.id] = m ?? "ask"; paint(); })));
     }
-    if (!draft.testGames.length) games.append(h("p", { class: "note" }, t("cpNoGames")));
+    // The games with their own choices
+    const games = h("div", { class: "cp-games" });
+    for (const game of draft.games) {
+      const own = Object.keys(game.rules ?? {}).length;
+      const rows = h("div", { class: "cp-rules" });
+      for (const kind of view.kinds) {
+        rows.append(h("div", { class: "field cp-row" + (game.rules[kind.id] ? " cp-own" : "") }, kindLabel(kind),
+          modeSelect(kind, game.rules[kind.id], `${t(`cpKind_${kind.id}`)}: ${game.name ?? game.placeId ?? game.universeId}`, (m) => {
+            if (m) game.rules[kind.id] = m;
+            else delete game.rules[kind.id];
+            paint();
+          }, draft.defaults[kind.id] ?? "ask")));
+      }
+      const block = h("details", { class: "cp-game" },
+        h("summary", {},
+          h("span", { class: "cp-game-name" }, game.name ?? t("cpGameUnnamed")),
+          h("span", { class: "mono muted" }, ` ${game.universeId ? t("cpUniverse", { id: game.universeId }) : t("cpPlace", { id: game.placeId })}`),
+          h("span", { class: "pill cp-count" }, own ? t("cpOwnCount", { n: own }) : t("cpAllDefault"))),
+        rows,
+        h("div", { class: "field" }, h("span", { class: "grow" }),
+          h("button", { class: "btn ghost sm press", onclick: () => { draft.games = draft.games.filter((g) => g !== game); paint(); } }, t("cpRemoveGame"))));
+      block.open = open.has(gameKey(game));
+      block.addEventListener("toggle", () => (block.open ? open.add(gameKey(game)) : open.delete(gameKey(game))));
+      games.append(block);
+    }
+    if (!draft.games.length) games.append(h("p", { class: "note" }, t("cpNoGames")));
+    const addGame = (placeId, name) => {
+      if (draft.games.some((g) => g.placeId === placeId)) return;
+      // The hub finds the universe (and the name Roblox gives) when it saves
+      const game = { placeId, ...(name ? { name } : {}), rules: {} };
+      draft.games.push(game);
+      open.add(gameKey(game));
+      paint();
+    };
     const placeInput = h("input", { class: "field-input mono set-id", placeholder: t("cpPlacePlaceholder"), "aria-label": t("cpAddGame") });
     const add = h("button", { class: "btn press" }, t("cpAddGame"));
     add.addEventListener("click", () => {
       const placeId = placeIdOf(placeInput.value);
       if (!placeId) return fail(t("cpPlaceBad"));
-      if (draft.testGames.some((g) => g.placeId === placeId)) return;
-      // The hub finds the universe (and the name Roblox gives) when it saves
       const known = (state()?.places ?? []).find((p) => String(p.placeId) === placeId);
-      draft.testGames.push({ placeId, ...(known?.name ? { name: known.name } : {}) });
-      paint();
+      addGame(placeId, known?.name);
     });
-    const table = h("div", { class: "cp-rules" },
-      h("div", { class: "field cp-row cp-headrow" }, h("span", { class: "grow" }), h("span", { class: "label cp-col" }, t("cpTest")), h("span", { class: "label cp-col" }, t("cpOther"))));
-    for (const kind of view.kinds) {
-      const select = (scope) => {
-        const modes = kind.permanent ? ["ask", "deny"] : CLOUD_MODES;
-        const el = h("select", { class: "field-input cp-col", "aria-label": `${t(`cpKind_${kind.id}`)}: ${t(scope === "test" ? "cpTest" : "cpOther")}` },
-          ...modes.map((m) => h("option", { value: m }, t(`cpMode_${m}`))));
-        el.value = draft.rules[kind.id]?.[scope] ?? "ask";
-        el.addEventListener("change", () => { draft.rules[kind.id][scope] = el.value; });
-        return el;
-      };
-      table.append(h("div", { class: "field cp-row" },
-        h("span", { class: "grow", title: kind.ops.join(", ") }, t(`cpKind_${kind.id}`), kind.permanent ? h("span", { class: "muted" }, ` ${t("cpPermanent")}`) : ""),
-        select("test"), select("other")));
-    }
+    // The games registered in this Quack, one click each
+    const chips = (state()?.places ?? []).filter((p) => p.placeId && !draft.games.some((g) => g.placeId === String(p.placeId)))
+      .map((p) => h("button", { class: "btn ghost sm press cp-chip", onclick: () => addGame(String(p.placeId), p.name) }, `+ ${p.name ?? p.placeId}`));
     const save = h("button", { class: "btn light press" }, t("cpSave"));
     save.addEventListener("click", async () => {
       save.disabled = true;
@@ -2142,16 +2174,20 @@ function cloudPolicyCard(mine) {
         h("pre", { class: "mono cp-text" }, `${w.text}${w.error ? `\n\n${w.error}` : ""}`)));
     }
     body.replaceChildren(
-      h("div", { class: "set-head" }, h("span", { class: "label" }, t("cpGames"))),
+      h("div", { class: "set-head" }, h("span", { class: "label" }, t("cpDefaults"))),
+      h("p", { class: "note" }, t("cpDefaultsHint")),
+      defaults,
+      h("div", { class: "set-head cp-games-head" }, h("span", { class: "label" }, t("cpGames"))),
       games,
+      chips.length ? h("div", { class: "cp-chips" }, ...chips) : "",
       h("div", { class: "field" }, h("span", { class: "grow" }, t("cpAddGameHint")), placeInput, add),
-      table,
       h("div", { class: "field set-foot" }, status, save),
       recent);
   };
   const load = (answer) => {
     view = answer;
     draft = JSON.parse(JSON.stringify(answer.policy));
+    for (const g of draft.games) g.rules ??= {};
     paint();
   };
   api.get("/api/cloud-policy").then((answer) => mine === generation && load(answer), (error) => {

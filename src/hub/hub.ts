@@ -1108,10 +1108,17 @@ export class QuackHub {
           }
           if (url.pathname === "/api/cloud-policy") {
             // Only the app changes which writes skip the user's Accept: the same token as an answer
-            if (!this.approvals.tokenMatches(req.headers[APPROVAL_TOKEN_HEADER])) throw new ApiError(403, "only Quack's app changes the cloud write policy");
+            // A save that does not land says why in the log: the app's toast is gone by the time anyone looks
+            if (!this.approvals.tokenMatches(req.headers[APPROVAL_TOKEN_HEADER])) {
+              this.log(`Cloud write policy not saved: the request did not carry the app's token (${req.headers[APPROVAL_TOKEN_HEADER] ? "another token" : "no token"})`);
+              throw new ApiError(403, "only Quack's app changes the cloud write policy");
+            }
             this.cloudPolicy.save(body.policy).then(
               () => this.cloudPolicy.view().then((view) => send(200, view)),
-              (error) => (error instanceof RobloxError ? send(400, { error: error.message }) : fail(error)),
+              (error) => {
+                this.log(`Cloud write policy not saved: ${(error as Error).message}`);
+                return error instanceof RobloxError ? send(400, { error: error.message }) : fail(error);
+              },
             );
             return;
           }
