@@ -6,6 +6,10 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Changed
+
+- Analysis is now three tabs at the top (Findings, Production errors, Runs on its own) instead of one long page, and the tab row stays on screen while you scroll. The Findings tab shows its number of findings and Production errors its new errors summed over every followed game, the same number as the rail badge. "Also show errors from" moved to the top of the Production errors tab. The last tab you picked stays open across a language change and a game switch, and new errors never switch the tab for you.
+
 ## [1.0.59] - 2026-12-16
 
 ### Added
