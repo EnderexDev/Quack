@@ -1529,6 +1529,39 @@ TOOLS.push(
     },
     argv: (args) => ["luau", ...text(args, "place"), codeFlag(args), ...universeArgs(args), ...number(args, "version", "--version"), ...number(args, "timeoutSeconds", "--timeout")],
   },
+  {
+    name: "game_server",
+    description: `A server of the place run by Roblox with no Studio (Game Server API, beta) that keeps its state between scripts until stopped or three minutes idle. start: a TEAM_TEST server of the latest saved version (or version), up to 5 per place, no approval; it answers the jobId the other actions take. run: one Luau script on that server, waited for: its return values, error and every log line with its level (a write: ${WRITE_RULE}). tasks / task: the server's scripts and one script's result and logs again. list: the running servers. stop: stop it when done (a TEAM_TEST server is stopped with no approval). type TEAM_CREATE joins the place's live edit session, the one Studio edits in (start and stop are writes there too): its scripts can change and save the place. For the game running in Studio use eval_server_runtime.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["start", "run", "tasks", "task", "list", "stop"] },
+        jobId: { type: "string", description: "The server start answered (all but start and list)" },
+        taskId: { type: "string", description: "task: the script's task id" },
+        code: { type: "string", description: "run: the Luau" },
+        type: { type: "string", enum: ["TEAM_TEST", "TEAM_CREATE"], description: "start / stop: default TEAM_TEST" },
+        version: { type: "number", description: "start, TEAM_TEST: a saved version (list_place_versions); default the latest" },
+        timeoutSeconds: { type: "number", description: "run: 1 to 300 (default 60)" },
+        universeId: { type: "number" },
+        ...placeProp,
+      },
+      required: ["action"],
+    },
+    argv: (args) => {
+      const action = String(args.action ?? "");
+      if (!["start", "run", "tasks", "task", "list", "stop"].includes(action)) throw new ToolInputError("action is start, run, tasks, task, list or stop");
+      const ids = action === "task" ? [...text(args, "jobId", true), ...text(args, "taskId", true)] : ["run", "tasks", "stop"].includes(action) ? text(args, "jobId", true) : [];
+      const type = args.type === undefined || args.type === null ? [] : args.type === "TEAM_CREATE" ? ["--type", "team-create"] : args.type === "TEAM_TEST" ? ["--type", "team-test"] : (() => { throw new ToolInputError("type is TEAM_TEST or TEAM_CREATE"); })();
+      return [
+        "game-server", action, ...ids, ...text(args, "place"),
+        ...(action === "run" ? [codeFlag(args)] : []),
+        ...(args.universeId !== undefined ? universeArgs({ universeId: args.universeId }) : []),
+        ...type,
+        ...number(args, "version", "--version"),
+        ...number(args, "timeoutSeconds", "--timeout"),
+      ];
+    },
+  },
 );
 /** A universe id from the AI, as one argv entry */
 function universeIdArg(args: Record<string, unknown>): string {

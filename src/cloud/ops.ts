@@ -4,6 +4,7 @@ import { configOps } from "./configs.js";
 import { datastoreOps } from "./datastore.js";
 import { keyInfoOps } from "./keyinfo.js";
 import { luauOps } from "./luau.js";
+import { gameServerOps } from "./gameserver.js";
 import { ECONOMY_OPS } from "./economy.js";
 import { LOCALIZATION_OPS } from "./localization.js";
 import { ANALYTICS_OPS } from "./analytics.js";
@@ -71,6 +72,7 @@ const OPS: Record<string, CloudOp> = {
   ...configOps,
   ...keyInfoOps,
   ...luauOps,
+  ...gameServerOps,
   ...ECONOMY_OPS, ...LOCALIZATION_OPS, ...ANALYTICS_OPS,
   ...SERVER_OPS,
   ...MESSAGING_OPS,

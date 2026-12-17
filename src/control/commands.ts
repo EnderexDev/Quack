@@ -888,6 +888,12 @@ or the place's (a registered place or a place id)
   luau [place] --code=<luau> | --file <path> [--version <n>] [--timeout <s>]
                             Luau run by Roblox in a cloud server on the place's saved version, no
                             Studio needed (write: it can change DataStores)
+  game-server list|start|run|tasks|task|stop [jobId] [taskId] [place] [--type team-test|team-create]
+          [--version <n>] [--code=<luau> | --file <path>] [--timeout <s>]
+                            A server of the place with no Studio (Game Server API, beta) that keeps its
+                            state between scripts until stopped or 3 min idle. start: a Team Test
+                            server (free); --type team-create joins the edit session (write). run: one
+                            script on it, waited for (write). Stop it when done
   cloud check               What the saved key may do, and what each missing permission leaves out
 Open Cloud (run by the hub with its key; a create, change or delete asks you in Quack's app first)
   badge quota|list <universeId>   Free badges left today (5 a UTC day, then ${BADGE_COST} Robux each) / every badge
@@ -1382,6 +1388,8 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
       return configCommand(ctx, options, args);
     case "luau":
       return luauCommand(ctx, options, args);
+    case "game-server":
+      return gameServerCommand(ctx, options, args);
     case "move":
       return move(ctx, options, args);
     case "universe":
@@ -4537,6 +4545,52 @@ async function luauCommand(ctx: ControlContext, options: Options, args: string[]
   else ctx.err(`The cloud run ${result.state.toLowerCase()}${result.error ? `: ${result.error}` : ""}`);
   ctx.out(`(${result.ms} ms on place ${result.placeId}${result.version ? ` version ${result.version}` : ""})`);
   return result.state === "COMPLETE" ? EXIT.ok : EXIT.error;
+}
+
+const GAME_SERVER_USAGE = "game-server list [place] | start [place] [--type team-test|team-create] [--version <n>] | run <jobId> [place] --code=<luau> | --file <path> [--timeout <s>] | tasks <jobId> [place] | task <jobId> <taskId> [place] | stop <jobId> [place]";
+
+/** A place's game servers through the Game Server API: started, scripts run on them in turn, stopped */
+async function gameServerCommand(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
+  const action = need(args[0], GAME_SERVER_USAGE);
+  const ids = action === "task" ? 2 : ["run", "tasks", "stop"].includes(action) ? 1 : 0;
+  const [jobId, taskId] = [args[1], args[2]].slice(0, ids);
+  if (ids >= 1 && !jobId) throw new UsageError(`usage: ${GAME_SERVER_USAGE}`);
+  if (ids === 2 && !taskId) throw new UsageError(`usage: ${GAME_SERVER_USAGE}`);
+  const placeId = Number(await placeIdArg(ctx, args[1 + ids]));
+  const universeId = await universeOf(ctx, options, String(placeId));
+  const base = { universeId, placeId };
+  const teamCreate = (options.type ?? "").toLowerCase().replace(/[_ ]/g, "-") === "team-create";
+  if (options.type !== undefined && !teamCreate && (options.type ?? "").toLowerCase().replace(/[_ ]/g, "-") !== "team-test") throw new UsageError("--type is team-test or team-create");
+  let result: any;
+  if (action === "list") result = await cloudCall(ctx, "gameServerList", base);
+  else if (action === "start") {
+    const version = options.version ? { version: positiveInt(options.version, "version") } : {};
+    result = await cloudCall(ctx, teamCreate ? "gameServerJoinTeamCreate" : "gameServerStart", { ...base, ...version });
+  } else if (action === "run") {
+    result = await cloudCall(ctx, "gameServerRun", { ...base, jobId, script: luauCode(ctx, options), ...(options.timeout ? { timeoutSeconds: options.timeout } : {}) });
+  } else if (action === "tasks") result = await cloudCall(ctx, "gameServerTasks", { ...base, jobId });
+  else if (action === "task") result = await cloudCall(ctx, "gameServerTask", { ...base, jobId, taskId });
+  else if (action === "stop") result = await cloudCall(ctx, teamCreate ? "gameServerStopTeamCreate" : "gameServerStop", { ...base, jobId });
+  else throw new UsageError(`usage: ${GAME_SERVER_USAGE}`);
+  if (options.json) {
+    ctx.out(JSON.stringify(result, null, 2));
+    return result?.error || (result?.state && result.state !== "COMPLETE" && action === "run") ? EXIT.error : EXIT.ok;
+  }
+  const serverLine = (s: any) => `${s.jobId}  ${s.type ?? "?"}  ${s.status ?? "?"}  version ${s.version ?? "?"}  since ${s.created ?? "?"}`;
+  if (action === "list") ctx.out(result.servers.length ? result.servers.map(serverLine).join("\n") : `No game server running on place ${placeId}.`);
+  else if (action === "start") ctx.out(`${serverLine(result)}\n(${result.ms} ms) Run scripts with: ${ctx.info.command} game-server run ${result.jobId} ${placeId} --code=...; stop it with: ${ctx.info.command} game-server stop ${result.jobId} ${placeId}${teamCreate ? " --type team-create" : ""}`);
+  else if (action === "tasks") ctx.out(result.tasks.length ? result.tasks.map((t: any) => `${t.taskId}  ${t.state}  ${t.created ?? ""}`).join("\n") : "No task on that server.");
+  else if (action === "stop") ctx.out(result.stopped ? `Stopped game server ${result.jobId}.` : `Game server ${result.jobId}: ${result.note}`);
+  if (result?.more && (action === "list" || action === "tasks")) ctx.out(`(${result.more})`);
+  if (action === "run" || action === "task") {
+    for (const l of result.lines ?? []) (l.level === "error" || l.level === "warning" ? ctx.err : ctx.out)(`${l.level === "output" ? "" : `[${l.level}] `}${l.message}`);
+    if (result.more) ctx.out(`(${result.more})`);
+    if (result.state === "COMPLETE") ctx.out(`=> ${(result.results ?? []).map((v: unknown) => JSON.stringify(v)).join(", ") || "(nothing returned)"}`);
+    else ctx.err(`The script ${String(result.state ?? "?").toLowerCase()}${result.error ? `: ${result.error}` : ""}`);
+    ctx.out(`(task ${result.taskId} on server ${result.jobId}${result.ms !== undefined ? `, ${result.ms} ms` : ""})`);
+    return result.state === "COMPLETE" ? EXIT.ok : EXIT.error;
+  }
+  return EXIT.ok;
 }
 
 const CONFIG_USAGE ="config get|draft|set|publish [place] [--universe <id>] [--keys a,b] [--value=<json object> | --file <json>] [--message <text>] [--repository <name>]";

@@ -811,6 +811,156 @@ test("cloud check names what a missing permission leaves out; a cloud Luau run w
   }
 });
 
+// Game Server API (beta, 17/12/26): a Team Test server starts and stops with no question, each
+// script on it is a write shown whole, the Team Create session is asked for
+test("game-server: a Team Test server starts free and waits until Roblox knows it, a script on it waits for the user's yes and comes back with its results and leveled logs, the Team Create session asks", { timeout: 30000 }, async () => {
+  const dataDir = scratch();
+  try {
+    const servers = "/game-runtime/v1/universes/77/places/88/game-servers";
+    const posts: { path: string; body: any }[] = [];
+    let taskPolls = 0;
+    let deletes = 0;
+    let type = "TEAM_TEST";
+    const web = fakeWeb(async (url, init, n) => {
+      const p = url.pathname;
+      const method = init.method ?? "GET";
+      if (p === "/cloud/v2/universes/77") return json({ displayName: "PA test" });
+      assert.equal(init.headers["x-api-key"], KEY);
+      if (p === servers && method === "POST") {
+        posts.push({ path: p, body: JSON.parse(init.body) });
+        return json({ path: `universes/77/places/88/versions/${type === "TEAM_CREATE" ? 0 : 12}/game-servers/job-1`, serverType: type, status: "STARTING", placeVersion: type === "TEAM_CREATE" ? 0 : 12 }, 201);
+      }
+      if (p === "/game-runtime/v1/universes/77/places/88/versions/9/game-servers" && method === "POST") {
+        posts.push({ path: p, body: JSON.parse(init.body) });
+        return json({ path: "universes/77/places/88/versions/9/game-servers/job-9", serverType: "TEAM_TEST", status: "STARTING", placeVersion: 9 }, 201);
+      }
+      if (p === `${servers}/job-1` && method === "GET") {
+        // Roblox's reference: a 404 for a few seconds after the create
+        if (n === 1) return json({}, 404);
+        return json({ path: `universes/77/places/88/versions/12/game-servers/job-1`, serverType: type, status: "RUNNING", placeVersion: 12, createTime: "2026-12-17T20:00:00Z" });
+      }
+      // A server Roblox answers without a type, and a task whose logs are gone
+      if (p === `${servers}/job-x`) return json({ path: "universes/77/places/88/versions/1/game-servers/job-x", status: "RUNNING" });
+      if (p === `${servers}/job-1/tasks/task-2`) return json({ path: "x/tasks/task-2", state: "COMPLETE" });
+      if (p === `${servers}/job-1/tasks` && method === "GET" && !url.searchParams.get("pageToken")) return json({ tasks: [{ path: "x/tasks/task-1", state: "COMPLETE", createTime: "t" }], nextPageToken: "p2" });
+      if (p === `${servers}/job-1/tasks` && method === "GET") return json({ tasks: [{ path: "x/tasks/task-2", state: "FAILED", createTime: "t" }] });
+      if (p === `${servers}/job-9`) return json({ path: "universes/77/places/88/versions/9/game-servers/job-9", serverType: "TEAM_TEST", status: "RUNNING", placeVersion: 9 });
+      if (p === `${servers}/job-1` && method === "DELETE") {
+        deletes++;
+        return json({});
+      }
+      if (p === `${servers}/job-1/tasks` && method === "POST") {
+        posts.push({ path: p, body: JSON.parse(init.body) });
+        return json({ path: "universes/77/places/88/game-servers/job-1/tasks/task-1", state: "QUEUED" }, 201);
+      }
+      if (p === `${servers}/job-1/tasks/task-1`) {
+        taskPolls++;
+        // A rate limit while the script runs: the approved run waits and reads again
+        if (taskPolls === 1) return json({}, 429, { "retry-after": "1" });
+        return json(taskPolls < 3 ? { path: "x/tasks/task-1", state: "PROCESSING" } : { path: "x/tasks/task-1", state: "COMPLETE", output: { results: ["2"] } });
+      }
+      if (p === `${servers}/job-1/tasks/task-1/logs`) {
+        return json({ gameServerLogs: [{ messageTimestampMs: "2026-12-17T20:00:01Z", severity: 0, message: "hi" }, { severity: 2, message: "careful" }] });
+      }
+      if (p === `${servers}/job-1/tasks`) return json({ tasks: [{ path: "x/tasks/task-1", state: "COMPLETE", createTime: "t" }] });
+      if (p === servers) return json({ gameServers: [{ path: "universes/77/places/88/versions/12/game-servers/job-1", serverType: "TEAM_TEST", status: "RUNNING", placeVersion: 12 }] });
+      return json({}, 404);
+    });
+    let yes = false;
+    const asked: string[] = [];
+    await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
+      const out: string[] = [];
+      const run = async (...argv: string[]) => {
+        out.length = 0;
+        const code = await runControl(argv, {
+          info: flavorInfo("dev"), client: new HubClient(port), out: (l) => out.push(l), err: (l) => out.push(l),
+          confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, env: {} },
+        });
+        return { code, text: out.join("\n") };
+      };
+      const started = await run("game-server", "start", "88", "--universe=77");
+      assert.equal(started.code, 0, started.text);
+      assert.equal(asked.length, 0, "a Team Test server starts with no question");
+      assert.deepEqual(posts[0], { path: servers, body: { serverType: "TEAM_TEST" } });
+      assert.match(started.text, /^job-1 {2}TEAM_TEST {2}RUNNING {2}version 12/);
+      assert.match(started.text, /game-server run job-1 88/);
+
+      const pinned = await run("game-server", "start", "88", "--universe=77", "--version", "9");
+      assert.equal(pinned.code, 0, pinned.text);
+      assert.equal(posts[1].path, "/game-runtime/v1/universes/77/places/88/versions/9/game-servers");
+
+      const refused = await run("game-server", "run", "job-1", "88", "--universe=77", "--code=print('hi') return 1 + 1");
+      assert.equal(refused.code, 1);
+      assert.equal(posts.length, 2, "no script without the user's yes");
+      assert.match(asked[0], /run Luau on a Team Test server \(place 88\)[\s\S]*game server job-1 \(TEAM_TEST, version 12\) of place 88 in "PA test"[\s\S]*print\('hi'\) return 1 \+ 1/);
+      yes = true;
+      const ran = await run("game-server", "run", "job-1", "88", "--universe=77", "--code=print('hi') return 1 + 1", "--timeout", "30");
+      assert.equal(ran.code, 0, ran.text);
+      assert.deepEqual(posts[2].body, { script: "print('hi') return 1 + 1", timeoutSeconds: 30 }, "timeoutSeconds is a whole number, not luau_run's \"30s\"");
+      assert.match(ran.text, /^hi\n\[warning\] careful\n=> "2"\n\(task task-1 on server job-1, \d+ ms\)$/);
+
+      // Every page of tasks, not only the first
+      assert.match((await run("game-server", "tasks", "job-1", "88", "--universe=77")).text, /^task-1 {2}COMPLETE {2}t\ntask-2 {2}FAILED/);
+      // Logs Roblox no longer has are said, never shown as a task that printed nothing
+      assert.match((await run("game-server", "task", "job-1", "task-2", "88", "--universe=77")).text, /the logs could not be read \(Roblox answered 404\)/);
+      // A server whose type Roblox did not say never stops without a question
+      const untyped = await run("game-server", "stop", "job-x", "88", "--universe=77");
+      assert.equal(untyped.code, 1);
+      assert.match(untyped.text, /job-x is of a type Roblox did not say: only a Team Test server stops with no question/);
+      assert.match((await run("game-server", "list", "88", "--universe=77")).text, /^job-1 {2}TEAM_TEST {2}RUNNING/);
+      const shown = await run("game-server", "task", "job-1", "task-1", "88", "--universe=77");
+      assert.match(shown.text, /^hi\n\[warning\] careful\n=> "2"/);
+
+      const asks = asked.length;
+      const stopped = await run("game-server", "stop", "job-1", "88", "--universe=77");
+      assert.equal(stopped.code, 0, stopped.text);
+      assert.equal(deletes, 1);
+      assert.equal(asked.length, asks, "a Team Test server stops with no question");
+
+      // The Team Create session: its start asks, and the free stop refuses it
+      type = "TEAM_CREATE";
+      yes = false;
+      const join = await run("game-server", "start", "88", "--universe=77", "--type", "team-create");
+      assert.equal(join.code, 1);
+      assert.match(asked.at(-1)!, /open the Team Create server of place 88[\s\S]*live edit session of place 88 in "PA test"/);
+      assert.equal(posts.length, 3, "no Team Create server without the user's yes");
+      const freeStop = await run("game-server", "stop", "job-1", "88", "--universe=77");
+      assert.equal(freeStop.code, 1);
+      assert.match(freeStop.text, /job-1 is TEAM_CREATE: only a Team Test server stops with no question; this one stops only with the user's yes/);
+      assert.equal(deletes, 1);
+      // The asked stop names what the server is, and refuses a Team Test one (that stop is free)
+      const askedStop = await run("game-server", "stop", "job-1", "88", "--universe=77", "--type", "team-create");
+      assert.equal(askedStop.code, 1);
+      assert.match(asked.at(-1)!, /stop the Team Create server of place 88[\s\S]*live edit session/);
+      type = "TEAM_TEST";
+      const asksBefore = asked.length;
+      assert.match((await run("game-server", "stop", "job-1", "88", "--universe=77", "--type", "team-create")).text, /is a Team Test server: it stops with no question/);
+      assert.equal(asked.length, asksBefore, "no dialog for a Team Test server");
+      assert.equal(deletes, 1);
+      assert.ok(out.every((l) => !l.includes(KEY)));
+
+      // Ids from the caller never shape the URL
+      const client = new HubClient(port);
+      // A wrong id is said as such by the free stop, never taken for a server already gone
+      assert.match((await client.post("/api/cloud", { op: "gameServerStop", args: { universeId: 77, placeId: 88, jobId: "../x" } })).error, /jobId must be the id Roblox gave/);
+      assert.match((await client.post("/api/cloud", { op: "gameServerRun", args: { universeId: 77, placeId: 88, jobId: "job-1", script: "print(1)", timeoutSeconds: "soon" } })).error, /timeoutSeconds must be a whole number from 1 to 300/);
+      // A 40-line script with a final line break fits the dialog
+      const forty = Array.from({ length: 40 }, (_, i) => `print(${i})`).join("\n") + "\n";
+      yes = false;
+      const fortyRun = await client.post("/api/cloud", { op: "gameServerRun", args: { universeId: 77, placeId: 88, jobId: "job-x", script: forty } });
+      assert.match(fortyRun.error, /did not approve/);
+      // A server whose type Roblox did not say is never called a Team Test one in the dialog
+      assert.match(asked.at(-1)!, /run Luau on a game server \(place 88\)[\s\S]*type not said by Roblox[\s\S]*may be the place's live edit session/);
+      assert.match((await client.post("/api/cloud", { op: "gameServerTasks", args: { universeId: 77, placeId: 88, jobId: "../../x" } })).error, /jobId must be the id Roblox gave/);
+    }, async (q) => {
+      asked.push(`${q.title}\n${q.text}`);
+      return yes;
+    });
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 // Review of 09/11/26: nothing approved goes unseen (every change listed, attributes, the whole
 // script), a delete checks the version the user saw, a read never replaces a file
 test("cloud writes show everything they change: a long diff goes whole to a file, attributes are listed, a script the dialog cannot show is refused, a delete checks the version seen", { timeout: 30000 }, async () => {
