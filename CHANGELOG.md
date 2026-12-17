@@ -6,6 +6,8 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.61] - 2026-12-17
+
 ### Added
 
 - `game_server` (MCP) and `quack game-server` (CLI) drive Roblox's Game Server API (beta): start a Team Test server of a place with no Studio open, run Luau scripts on it one after the other on the same state (each answer brings its return values, error and log lines), list its scripts and read one again, and stop it. A Team Test server starts and stops with no question; the place's Team Create session can be joined, run on and stopped too. A script's return values come back as values (Roblox sends each as JSON text). A script on a Team Create server follows the Team Create choice in Settings > Cloud writes, not the Luau one: a script there can save the place, and a save from there publishes it.
@@ -591,7 +593,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.60...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.61...HEAD
+[1.0.61]: https://github.com/EnderexDev/Quack/compare/v1.0.60...v1.0.61
 [1.0.60]: https://github.com/EnderexDev/Quack/compare/v1.0.59...v1.0.60
 [1.0.59]: https://github.com/EnderexDev/Quack/compare/v1.0.58...v1.0.59
 [1.0.58]: https://github.com/EnderexDev/Quack/compare/v1.0.57...v1.0.58
