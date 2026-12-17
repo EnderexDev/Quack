@@ -52,6 +52,12 @@ export interface Question {
   title: string;
   text: string;
   with?: Record<string, unknown>;
+  /**
+   * The kind of write this really is in the user's policy, once the question knows more than the
+   * op's name (a script on a server that is not Team Test is "teamCreate": it can save the place,
+   * and on PA a save from there was a publish, 17/12/26)
+   */
+  kind?: string;
 }
 
 export class ApprovalRefused extends RobloxError {}
@@ -114,16 +120,29 @@ export async function runCloudOp(ctx: CloudContext, name: string, args: Record<s
   if (!op) throw new RobloxError(`no cloud operation ${name} (there are: ${cloudOpNames().join(", ")})`);
   if (op.write) {
     // Decided first: a forbidden write never reads Roblox nor builds its question
-    const decision = ctx.policy ? await ctx.policy.decide(name, args) : undefined;
+    let decision = ctx.policy ? await ctx.policy.decide(name, args) : undefined;
     // Whose choice it was: the game's own, or the default every game follows
     const whose = (d: NonNullable<typeof decision>) => (d.own ? `${d.game?.name ?? d.game?.universeId}'s own choice` : "the default for every game");
-    if (decision?.mode === "deny") {
-      ctx.log?.(`cloud ${name}: forbidden by the write policy (${decision.kind}, ${whose(decision)})`);
-      throw new WriteForbidden(`${name} is forbidden in Quack's Settings (Cloud writes, ${decision.kind}, ${whose(decision)}): nothing was sent to Roblox. Only the user changes that choice; do not retry`);
-    }
-    if (decision?.mode === "allow") {
-      // No dialog, so no slot: the question is still built (it checks the arguments and pins what the write uses)
-      const question = op.describe ? await op.describe(args, ctx) : { title: `Quack: ${name}`, text: `Run ${name} on Roblox?` };
+    const forbid = (d: NonNullable<typeof decision>): never => {
+      ctx.log?.(`cloud ${name}: forbidden by the write policy (${d.kind}, ${whose(d)})`);
+      throw new WriteForbidden(`${name} is forbidden in Quack's Settings (Cloud writes, ${d.kind}, ${whose(d)}): nothing was sent to Roblox. Only the user changes that choice; do not retry`);
+    };
+    /**
+     * The question named a kind the op's name did not: that kind's choice holds. A Forbid throws;
+     * on the Ask path an Allow of the new kind still asks (it only ever gets stricter there)
+     */
+    const recheck = async (question: Question) => {
+      if (!ctx.policy || !question.kind || question.kind === decision?.kind) return;
+      decision = await ctx.policy.decide(name, args, question.kind);
+      if (decision.mode === "deny") forbid(decision);
+    };
+    if (decision?.mode === "deny") forbid(decision);
+    // No dialog, so no slot: the question is still built (it checks the arguments and pins what the
+    // write uses), and the kind it names may turn the Allow into an Ask or a Forbid
+    const allowed: Question | undefined = decision?.mode === "allow" ? (op.describe ? await op.describe(args, ctx) : { title: `Quack: ${name}`, text: `Run ${name} on Roblox?` }) : undefined;
+    if (allowed) await recheck(allowed);
+    if (allowed && decision?.mode === "allow") {
+      const question = allowed;
       ctx.log?.(`cloud ${name}: allowed by the write policy with no Accept (${decision.kind}, ${whose(decision)}): ${question.title}\n${question.text}`);
       const entry = ctx.policy!.note({ at: Date.now(), op: name, kind: decision.kind!, own: decision.own, ...(args.universeId !== undefined ? { universeId: String(args.universeId) } : {}), ...(decision.game?.name ? { game: decision.game.name } : {}), title: question.title, text: question.text });
       try {
@@ -142,7 +161,8 @@ export async function runCloudOp(ctx: CloudContext, name: string, args: Record<s
     if (writing.has(ctx) || ctx.approve.busy?.()) throw new ApprovalBusy("another write is waiting for the user's answer in Quack's app: ask again once it is answered");
     writing.add(ctx);
     try {
-      const question = op.describe ? await op.describe(args, ctx) : { title: `Quack: ${name}`, text: `Run ${name} on Roblox?` };
+      const question: Question = op.describe ? await op.describe(args, ctx) : { title: `Quack: ${name}`, text: `Run ${name} on Roblox?` };
+      await recheck(question);
       ctx.log?.(`cloud ${name}: asking the user (${question.title})`);
       const yes = await ctx.approve({ title: question.title, text: question.text });
       ctx.log?.(`cloud ${name}: ${yes ? "approved" : "refused"}`);

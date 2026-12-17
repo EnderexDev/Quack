@@ -146,6 +146,22 @@ function taskAnswer(json: any, taskId: string): any {
   return json;
 }
 
+/**
+ * A task's return values. Measured on PA (17/12/26): Roblox sends each one as its JSON text
+ * (`return "a", 1` came back as ["\"a\"", "1"]), so each is decoded; a text that is not JSON stays as sent
+ */
+export function decodeResults(raw: unknown): unknown {
+  if (!Array.isArray(raw)) return raw;
+  return raw.map((v) => {
+    if (typeof v !== "string") return v;
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  });
+}
+
 function task(json: any) {
   return {
     taskId: lastId(json?.path, "tasks"),
@@ -153,7 +169,7 @@ function task(json: any) {
     created: json?.createTime,
     updated: json?.updateTime,
     timeoutSeconds: json?.timeoutSeconds,
-    results: json?.output?.results,
+    results: decodeResults(json?.output?.results),
     error: json?.error ? `${json.error.code ?? ""} ${json.error.message ?? ""}`.trim() : undefined,
   };
 }
@@ -306,6 +322,9 @@ export const gameServerOps: Record<string, CloudOp> = {
         title: `Quack: run Luau on a ${teamTest ? "Team Test" : now.type === "TEAM_CREATE" ? "Team Create" : "game"} server (place ${placeId})`,
         text: `Run this Luau on game server ${jobId} (${now.type ?? "type not said by Roblox"}, version ${now.version ?? "?"}) of place ${placeId} in ${game.long}? It runs as the experience.${teamTest ? "" : now.type === "TEAM_CREATE" ? " This is the place's live edit session: it can change the place, and save it with the key's permissions." : " Roblox did not say it is a Team Test server: it may be the place's live edit session, where a script can change and save the place."}\n\n${script}`,
         with: { serverType: now.type },
+        // Anything but a Team Test server can save the place (a save there published PA, 17/12/26):
+        // the user's Team Create choice holds, not the Luau one
+        ...(teamTest ? {} : { kind: "teamCreate" }),
       };
     },
     run: async (ctx, a) => {

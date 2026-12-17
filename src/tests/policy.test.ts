@@ -34,11 +34,12 @@ function fakeRoblox() {
     calls.push(`${method} ${url.pathname}`);
     const place = /\/universes\/v1\/places\/(\d+)\/universe$/.exec(url.pathname);
     if (place) return json({ universeId: place[1] === String(TEST_PLACE) ? TEST_UNIVERSE : place[1] === String(LIVE_PLACE) ? LIVE_UNIVERSE : null });
-    const server = /^\/game-runtime\/v1\/universes\/(\d+)\/places\/(\d+)\/game-servers\/job-1(\/.*)?$/.exec(url.pathname);
+    // job-1 a Team Test server, job-tc the place's Team Create session
+    const server = /^\/game-runtime\/v1\/universes\/(\d+)\/places\/(\d+)\/game-servers\/(job-1|job-tc)(\/.*)?$/.exec(url.pathname);
     if (server) {
-      const [, u, p, rest] = server;
-      if (!rest) return json({ path: `universes/${u}/places/${p}/versions/3/game-servers/job-1`, serverType: "TEAM_TEST", status: "RUNNING", placeVersion: 3 });
-      if (rest === "/tasks" && method === "POST") return json({ path: `universes/${u}/places/${p}/game-servers/job-1/tasks/t-1`, state: "COMPLETE", output: { results: [42] } }, 201);
+      const [, u, p, job, rest] = server;
+      if (!rest) return json({ path: `universes/${u}/places/${p}/versions/3/game-servers/${job}`, serverType: job === "job-tc" ? "TEAM_CREATE" : "TEAM_TEST", status: "RUNNING", placeVersion: 3 });
+      if (rest === "/tasks" && method === "POST") return json({ path: `universes/${u}/places/${p}/game-servers/${job}/tasks/t-1`, state: "COMPLETE", output: { results: ["42"] } }, 201);
       if (rest === "/tasks/t-1/logs") return json({ gameServerLogs: [] });
     }
     if (/games\.roblox\.com|\/cloud\/v2\/universes\/\d+$/.test(url.href)) return json({ data: [], displayName: "Game" });
@@ -168,6 +169,29 @@ test("policy: an allowed universe with a place of another game asks", async () =
     await runCloudOp(s.ctx, "gameServerRun", run(LIVE_PLACE, TEST_UNIVERSE));
     assert.equal(s.asked.length, 1, "the live place in the allowed universe's URL got the dialog");
     assert.ok(s.logs.some((l) => /is not known to belong to universe 77/.test(l)));
+  } finally {
+    s.done();
+  }
+});
+
+test("policy: a script on a Team Create server follows the Team Create choice, not the Luau one (it can save and publish the place)", async () => {
+  const s = setup();
+  try {
+    const tc = { ...run(), jobId: "job-tc" };
+    await s.policy.save({ defaults: { luau: "allow", teamCreate: "ask" } });
+    await runCloudOp(s.ctx, "gameServerRun", run());
+    assert.equal(s.asked.length, 0, "Team Test: the Luau Allow");
+    await runCloudOp(s.ctx, "gameServerRun", tc);
+    assert.equal(s.asked.length, 1, "Team Create: asked, though Luau is Allow");
+    await s.policy.save({ defaults: { luau: "allow", teamCreate: "deny" } });
+    await assert.rejects(runCloudOp(s.ctx, "gameServerRun", tc), (e: Error) => e instanceof WriteForbidden && /teamCreate/.test(e.message));
+    await s.policy.save({ defaults: { luau: "ask", teamCreate: "deny" } });
+    await assert.rejects(runCloudOp(s.ctx, "gameServerRun", tc), WriteForbidden, "the Ask path refuses a forbidden Team Create before the dialog");
+    assert.equal(s.asked.length, 1);
+    await s.policy.save({ defaults: { luau: "allow", teamCreate: "allow" } });
+    await runCloudOp(s.ctx, "gameServerRun", tc);
+    assert.equal(s.asked.length, 1, "both Allow: no dialog");
+    assert.equal(s.policy.recent().at(-1)?.kind, "teamCreate", "listed as the Team Create kind");
   } finally {
     s.done();
   }

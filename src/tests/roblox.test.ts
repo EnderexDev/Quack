@@ -857,7 +857,7 @@ test("game-server: a Team Test server starts free and waits until Roblox knows i
         taskPolls++;
         // A rate limit while the script runs: the approved run waits and reads again
         if (taskPolls === 1) return json({}, 429, { "retry-after": "1" });
-        return json(taskPolls < 3 ? { path: "x/tasks/task-1", state: "PROCESSING" } : { path: "x/tasks/task-1", state: "COMPLETE", output: { results: ["2"] } });
+        return json(taskPolls < 3 ? { path: "x/tasks/task-1", state: "PROCESSING" } : { path: "x/tasks/task-1", state: "COMPLETE", output: { results: ["2", "\"two\"", "{\"a\":1}"] } });
       }
       if (p === `${servers}/job-1/tasks/task-1/logs`) {
         return json({ gameServerLogs: [{ messageTimestampMs: "2026-12-17T20:00:01Z", severity: 0, message: "hi" }, { severity: 2, message: "careful" }] });
@@ -897,7 +897,7 @@ test("game-server: a Team Test server starts free and waits until Roblox knows i
       const ran = await run("game-server", "run", "job-1", "88", "--universe=77", "--code=print('hi') return 1 + 1", "--timeout", "30");
       assert.equal(ran.code, 0, ran.text);
       assert.deepEqual(posts[2].body, { script: "print('hi') return 1 + 1", timeoutSeconds: 30 }, "timeoutSeconds is a whole number, not luau_run's \"30s\"");
-      assert.match(ran.text, /^hi\n\[warning\] careful\n=> "2"\n\(task task-1 on server job-1, \d+ ms\)$/);
+      assert.match(ran.text, /^hi\n\[warning\] careful\n=> 2, "two", \{"a":1\}\n\(task task-1 on server job-1, \d+ ms\)$/);
 
       // Every page of tasks, not only the first
       assert.match((await run("game-server", "tasks", "job-1", "88", "--universe=77")).text, /^task-1 {2}COMPLETE {2}t\ntask-2 {2}FAILED/);
@@ -909,7 +909,7 @@ test("game-server: a Team Test server starts free and waits until Roblox knows i
       assert.match(untyped.text, /job-x is of a type Roblox did not say: only a Team Test server stops with no question/);
       assert.match((await run("game-server", "list", "88", "--universe=77")).text, /^job-1 {2}TEAM_TEST {2}RUNNING/);
       const shown = await run("game-server", "task", "job-1", "task-1", "88", "--universe=77");
-      assert.match(shown.text, /^hi\n\[warning\] careful\n=> "2"/);
+      assert.match(shown.text, /^hi\n\[warning\] careful\n=> 2, "two"/);
 
       const asks = asked.length;
       const stopped = await run("game-server", "stop", "job-1", "88", "--universe=77");

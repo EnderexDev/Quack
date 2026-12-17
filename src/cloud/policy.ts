@@ -269,8 +269,9 @@ export class CloudPolicy {
    * What the policy says of one write. Forbid is decided from the saved choices alone (no call to
    * Roblox); an Allow with a place checks the place belongs to the universe named.
    */
-  async decide(op: string, args: Record<string, any>): Promise<Decision> {
-    const kind = kindOf(op);
+  async decide(op: string, args: Record<string, any>, kindId?: string): Promise<Decision> {
+    // A kind the question named (ops.ts Question.kind) wins over the op's own; an unknown one asks
+    const kind = kindId ? WRITE_KINDS.find((k) => k.id === kindId) : kindOf(op);
     if (!kind) return { mode: "ask", own: false, why: "a write with no kind in the policy" };
     const { policy } = await this.load();
     const universeId = idText(args?.universeId);
