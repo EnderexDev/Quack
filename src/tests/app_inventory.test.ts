@@ -52,6 +52,7 @@ const KEYS = [
   "addFolder", "aiAccount", "aiBanner", "aiBannerAction", "aiCard", "aiCheck", "aiChoose",
   "aiLabel", "aiMerge", "aiModel", "aiModelDefault", "aiModelPick", "aiNone", "aiOffNote",
   "aiPickKeep", "aiPickNote", "aiPickTitle", "aiUnknown", "aiUse", "analysis", "analysisFindings",
+  "analysisTabErrors", "analysisTabsLabel",
   "analysisInfo", "analysisOff", "analysisRerun", "analysisRunning", "appUpdateReady",
   "approvalAccept", "approvalAsk", "approvalCannotAnswer", "approvalExpires", "approvalLabel",
   "approvalNeedsRestart", "approvalRefuse", "approvalSent", "autoCard", "autoFollowGlobal",
