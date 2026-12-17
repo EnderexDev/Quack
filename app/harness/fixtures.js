@@ -66,7 +66,7 @@
 
   const state = {
     build: "b41afbbb",
-    capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors"],
+    capabilities: ["queue", "approvals", "publish", "analysis", "automation", "production-errors", "game-info", "linked-errors", "cloud-policy"],
     queues: {},
     startedAt: now - 5 * 60 * min,
     paused: false,
@@ -233,6 +233,33 @@
       { id: "code", name: "Code", lastUsed: now - 2 * 24 * 60 * min },
       { id: "zed", name: "Zed", lastUsed: now - 9 * 24 * 60 * min },
     ],
+    // GET /api/cloud-policy (src/cloud/policy.ts view): two test games, Luau free there, two writes run with no Accept
+    cloudPolicy: {
+      state: "saved",
+      savedAt: "2026-12-17T21:00:00.000Z",
+      policy: {
+        testGames: [
+          { universeId: "10771103861", placeId: "138530444532741", name: "PA" },
+          { universeId: "10771951989", placeId: "122779716334700", name: "ANIME ASTRAL COPY" },
+        ],
+        rules: {
+          luau: { test: "allow", other: "ask" }, teamCreate: { test: "ask", other: "ask" }, datastore: { test: "allow", other: "ask" },
+          memorystore: { test: "ask", other: "ask" }, messaging: { test: "ask", other: "deny" }, servers: { test: "ask", other: "ask" },
+          config: { test: "ask", other: "ask" }, universe: { test: "ask", other: "deny" }, bans: { test: "ask", other: "ask" },
+          localization: { test: "ask", other: "ask" }, economy: { test: "ask", other: "ask" },
+        },
+      },
+      kinds: [
+        { id: "luau", ops: ["luauRun", "gameServerRun"] }, { id: "teamCreate", ops: ["gameServerJoinTeamCreate", "gameServerStopTeamCreate"] },
+        { id: "datastore", ops: ["dsSet", "dsIncrement", "dsDelete"] }, { id: "memorystore", ops: ["sortedMapCreate"] }, { id: "messaging", ops: ["messagePublish"] },
+        { id: "servers", ops: ["serversRestart"] }, { id: "config", ops: ["configPublish"] }, { id: "universe", ops: ["universeUpdate"] },
+        { id: "bans", ops: ["banUpdate"] }, { id: "localization", ops: ["loc.push"] }, { id: "economy", ops: ["badge.create"], permanent: true },
+      ],
+      recent: [
+        { at: now - min, op: "gameServerRun", kind: "luau", scope: "test", universeId: "10771103861", game: "PA", title: "Quack: run Luau on a Team Test server (place 138530444532741)", text: "Run this Luau on game server 3f1c... (TEAM_TEST, version 412) of place 138530444532741 in PA?\n\nreturn workspace:GetAttribute(\"Marker\")", ok: true },
+        { at: now - 5 * min, op: "dsSet", kind: "datastore", scope: "test", universeId: "10771951989", game: "ANIME ASTRAL COPY", title: "Quack: save PlayerData/123 (ANIME ASTRAL COPY)", text: "Save the entry...", ok: false, error: "the entry changed since it was read" },
+      ],
+    },
     cloud: { hasKey: true, keyEnd: "x9Qa", userId: "48210377", file: "C:\\Users\\dev\\AppData\\Roaming\\quack\\open-cloud.env", fromEnvironment: [] },
     daemonConfig: { config: { merge: { enabled: true }, deleteOrphansOnConnect: false }, path: "C:\\Users\\dev\\AppData\\Roaming\\quack\\config.json" },
     rule: { version: "e70e5483", text: "# Quack: Roblox Studio synced with disk\n..." },

@@ -10,7 +10,7 @@ import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ANALYSIS_TABS, analysisTabOf, newErrorsCount } from "./errorview.js";
 import { ONBOARDING_STEPS, TAB_LINES, clampStep, firstLanguage, onboardingDue } from "./onboarding.js";
 import { cardView, lookupRunner, prefillName } from "./gamecard.js";
-import { GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf, restartLine } from "./oldhub.js";
+import { CLOUD_POLICY, GAME_INFO, LINKED_ERRORS, hubLacks, placeIdOf, restartLine } from "./oldhub.js";
 import { connectChecklist, pluginBehind } from "./connect.js";
 import { freshNotice, freshPlugin, pluginLoaded } from "./connect.js";
 
@@ -2067,6 +2067,99 @@ function cloudCard(mine) {
   return card;
 }
 
+/**
+ * Cloud writes (Ender's call, 17/12/26): per kind of write, for the games marked as test games
+ * and for every other game, whether it runs with no Accept, asks (the default) or is refused.
+ * The hub keeps it signed with the key (src/cloud/policy.ts) and takes a change only from this
+ * app (cloud_policy_save adds the approval token). Below, the writes the policy let through.
+ */
+const CLOUD_MODES = ["allow", "ask", "deny"];
+function cloudPolicyCard(mine) {
+  const card = h("div", { class: "card set-group" }, setHead(t("cpCard")), setNote(t("cpNoteShort"), t("cpNote")));
+  if (hubLacks(state(), CLOUD_POLICY)) {
+    card.append(h("p", { class: "note", "data-restart": "cpNeedsRestart" }, restartLine("cpNeedsRestart", ui.update, t)));
+    return card;
+  }
+  const body = h("div", { class: "cp-body" }, h("p", { class: "note" }, t("cloudLoading")));
+  card.append(body);
+  let view = null;
+  let draft = null;
+  const paint = () => {
+    if (mine !== generation) return;
+    const games = h("div", { class: "cp-games" });
+    for (const game of draft.testGames) {
+      games.append(h("div", { class: "field" },
+        h("span", { class: "grow" }, game.name ?? t("cpGameUnnamed"), h("span", { class: "mono muted" }, ` ${t("cpUniverse", { id: game.universeId })}${game.placeId ? ` · ${t("cpPlace", { id: game.placeId })}` : ""}`)),
+        h("button", { class: "btn ghost sm press", onclick: () => { draft.testGames = draft.testGames.filter((g) => g !== game); paint(); } }, t("cpRemoveGame"))));
+    }
+    if (!draft.testGames.length) games.append(h("p", { class: "note" }, t("cpNoGames")));
+    const placeInput = h("input", { class: "field-input mono set-id", placeholder: t("cpPlacePlaceholder"), "aria-label": t("cpAddGame") });
+    const add = h("button", { class: "btn press" }, t("cpAddGame"));
+    add.addEventListener("click", () => {
+      const placeId = placeIdOf(placeInput.value);
+      if (!placeId) return fail(t("cpPlaceBad"));
+      if (draft.testGames.some((g) => g.placeId === placeId)) return;
+      // The hub finds the universe (and the name Roblox gives) when it saves
+      const known = (state()?.places ?? []).find((p) => String(p.placeId) === placeId);
+      draft.testGames.push({ placeId, ...(known?.name ? { name: known.name } : {}) });
+      paint();
+    });
+    const table = h("div", { class: "cp-rules" },
+      h("div", { class: "field cp-row cp-headrow" }, h("span", { class: "grow" }), h("span", { class: "label cp-col" }, t("cpTest")), h("span", { class: "label cp-col" }, t("cpOther"))));
+    for (const kind of view.kinds) {
+      const select = (scope) => {
+        const modes = kind.permanent ? ["ask", "deny"] : CLOUD_MODES;
+        const el = h("select", { class: "field-input cp-col", "aria-label": `${t(`cpKind_${kind.id}`)}: ${t(scope === "test" ? "cpTest" : "cpOther")}` },
+          ...modes.map((m) => h("option", { value: m }, t(`cpMode_${m}`))));
+        el.value = draft.rules[kind.id]?.[scope] ?? "ask";
+        el.addEventListener("change", () => { draft.rules[kind.id][scope] = el.value; });
+        return el;
+      };
+      table.append(h("div", { class: "field cp-row" },
+        h("span", { class: "grow", title: kind.ops.join(", ") }, t(`cpKind_${kind.id}`), kind.permanent ? h("span", { class: "muted" }, ` ${t("cpPermanent")}`) : ""),
+        select("test"), select("other")));
+    }
+    const save = h("button", { class: "btn light press" }, t("cpSave"));
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try {
+        const answer = await invoke("cloud_policy_save", { policy: draft });
+        if (mine !== generation) return;
+        load(answer);
+        toast(t("cpSaved"));
+      } catch (error) {
+        if (mine === generation) fail(error);
+      } finally {
+        save.disabled = false;
+      }
+    });
+    const status = h("p", { class: "note set-path" }, t(`cpState_${view.state}`, { at: view.savedAt ? new Date(view.savedAt).toLocaleString() : "" }));
+    const recent = h("div", { class: "cp-recent" }, h("div", { class: "set-head" }, h("span", { class: "label" }, t("cpRecent"))));
+    if (!view.recent.length) recent.append(h("p", { class: "note" }, t("cpRecentNone")));
+    for (const w of view.recent.slice(0, 20)) {
+      recent.append(h("details", { class: "cp-write" },
+        h("summary", {}, h("span", { class: "mono muted" }, `${new Date(w.at).toLocaleTimeString()} `), `${w.title}${w.ok === false ? ` · ${t("cpFailed")}` : ""}`),
+        h("pre", { class: "mono cp-text" }, `${w.text}${w.error ? `\n\n${w.error}` : ""}`)));
+    }
+    body.replaceChildren(
+      h("div", { class: "set-head" }, h("span", { class: "label" }, t("cpGames"))),
+      games,
+      h("div", { class: "field" }, h("span", { class: "grow" }, t("cpAddGameHint")), placeInput, add),
+      table,
+      h("div", { class: "field set-foot" }, status, save),
+      recent);
+  };
+  const load = (answer) => {
+    view = answer;
+    draft = JSON.parse(JSON.stringify(answer.policy));
+    paint();
+  };
+  api.get("/api/cloud-policy").then((answer) => mine === generation && load(answer), (error) => {
+    if (mine === generation) body.replaceChildren(h("p", { class: "note" }, t("error", { e: error })));
+  });
+  return card;
+}
+
 // ---------- The rule for AI: a notice until Connect to AI put it in place (or the user dismisses it) ----------
 
 let ruleKey = "";
@@ -2177,6 +2270,7 @@ const SETTINGS_SECTIONS = [
   ["ai", "aiCard"],
   ["auto", "autoCard"],
   ["cloud", "setCloud"],
+  ["cloudWrites", "cpCard"],
   ["queue", "queueCard"],
   ["daemon", "daemonSettings"],
   ["about", "setAbout"],
@@ -2444,6 +2538,7 @@ async function renderSettings(target) {
     ai: aiCard(ai),
     auto: automationSection,
     cloud: cloudCard(mine),
+    cloudWrites: cloudPolicyCard(mine),
     queue: queueCard(queueSettings),
     daemon: h("div", { class: "card set-group" },
       setHead(t("daemonSettings"), h("span", { class: "pill" }, t("setReadOnly"))),

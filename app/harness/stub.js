@@ -115,6 +115,7 @@
         return { ...g.view, game: { placeId: g.placeId, name: g.name, own: false }, games };
       }
       case "/api/automation": return F.automation;
+      case "/api/cloud-policy": return F.cloudPolicy;
       case "/api/queue": return F.queue;
       case "/api/queue/settings": return { settings: F.queueSettings };
       case "/api/ai": return F.ai;
@@ -269,6 +270,7 @@
     plugin_version: () => (params.get("plugin") === "none" ? null : params.get("plugin") ?? "1.0.38"),
     read_daemon_config: () => F.daemonConfig,
     cloud_settings: () => F.cloud,
+    cloud_policy_save: ({ policy }) => ({ ...F.cloudPolicy, policy, state: "saved", savedAt: new Date().toISOString() }),
     restart_hub: () => null,
     // The hub drops an answered write from its list; the next state no longer carries it
     approval_answer: ({ id }) => {

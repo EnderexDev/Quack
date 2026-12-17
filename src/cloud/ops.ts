@@ -1,5 +1,6 @@
 import { downloadPlace, placeVersions, RobloxError, uploadAsset, type RobloxEnv } from "../control/roblox.js";
 import { ApprovalBusy, type Approver } from "./approve.js";
+import type { CloudPolicy } from "./policy.js";
 import { configOps } from "./configs.js";
 import { datastoreOps } from "./datastore.js";
 import { keyInfoOps } from "./keyinfo.js";
@@ -19,7 +20,8 @@ import { SERVER_OPS } from "./servers.js";
  * Everything Quack does with the Open Cloud key, by name: the hub's /api/cloud runs one of these
  * and nothing else (no raw request: any local program can call the hub, so a free-form proxy
  * would hand it the key's whole power). Each one says whether it writes to Roblox; a write runs
- * only after the user's Accept in Quack's app (approve.ts), and its `describe` is what the
+ * only after the user's Accept in Quack's app (approve.ts), unless the user's write policy
+ * (policy.ts, Settings) allows or forbids that kind of write, and its `describe` is what the
  * app's popup asks. Uploads are not gated: they make a new asset, never change or delete one, and
  * their log never sends the same file twice.
  */
@@ -28,6 +30,8 @@ export interface CloudContext {
   env: RobloxEnv;
   approve: Approver;
   log?: (line: string) => void;
+  /** The user's choices in Settings: which writes run with no Accept, which are refused (policy.ts) */
+  policy?: Pick<CloudPolicy, "decide" | "note">;
 }
 
 export interface CloudOp {
@@ -51,6 +55,8 @@ export interface Question {
 }
 
 export class ApprovalRefused extends RobloxError {}
+/** The user's Settings forbid this kind of write: refused before anything reached Roblox */
+export class WriteForbidden extends RobloxError {}
 
 /** The contexts with a write between its first step and its end (one hub: one context) */
 const writing = new WeakSet<CloudContext>();
@@ -98,11 +104,38 @@ export function isWrite(name: string): boolean {
   return OPS[name]?.write === true;
 }
 
-/** Runs one named operation; a write asks the user first and stops on anything but yes */
+/**
+ * Runs one named operation. A write follows the user's policy (Settings): Forbid refuses before
+ * any work, Allow runs it with no dialog (its question goes to the app's list of allowed writes
+ * and the hub's log), Ask waits for the user's Accept and stops on anything but yes.
+ */
 export async function runCloudOp(ctx: CloudContext, name: string, args: Record<string, any>): Promise<unknown> {
   const op = Object.prototype.hasOwnProperty.call(OPS, name) ? OPS[name] : undefined;
   if (!op) throw new RobloxError(`no cloud operation ${name} (there are: ${cloudOpNames().join(", ")})`);
   if (op.write) {
+    // Decided first: a forbidden write never reads Roblox nor builds its question
+    const decision = ctx.policy ? await ctx.policy.decide(name, args) : undefined;
+    if (decision?.mode === "deny") {
+      ctx.log?.(`cloud ${name}: forbidden by the write policy (${decision.kind}, ${decision.scope === "test" ? "test game" : "other games"})`);
+      throw new WriteForbidden(`${name} is forbidden in Quack's Settings (Cloud writes, ${decision.kind}, ${decision.scope === "test" ? "test games" : "other games"}): nothing was sent to Roblox. Only the user changes that choice; do not retry`);
+    }
+    if (decision?.mode === "allow") {
+      // No dialog, so no slot: the question is still built (it checks the arguments and pins what the write uses)
+      const question = op.describe ? await op.describe(args, ctx) : { title: `Quack: ${name}`, text: `Run ${name} on Roblox?` };
+      const game = decision.game?.name ?? decision.game?.universeId ?? args.universeId;
+      ctx.log?.(`cloud ${name}: allowed by the write policy with no Accept (${decision.kind}, ${decision.scope === "test" ? `test game ${game}` : "other games"}): ${question.title}\n${question.text}`);
+      const entry = ctx.policy!.note({ at: Date.now(), op: name, kind: decision.kind!, scope: decision.scope, ...(args.universeId !== undefined ? { universeId: String(args.universeId) } : {}), ...(decision.game?.name ? { game: decision.game.name } : {}), title: question.title, text: question.text });
+      try {
+        const result = await op.run(ctx, { ...args, ...question.with });
+        entry.ok = true;
+        return result;
+      } catch (error) {
+        entry.ok = false;
+        entry.error = (error as Error).message.slice(0, 500);
+        throw error;
+      }
+    }
+    if (decision?.why) ctx.log?.(`cloud ${name}: asks the user (${decision.why})`);
     // One write at a time, the slot taken before any work (no Roblox read, no question built for
     // a write that would be refused), and given back however it ends
     if (writing.has(ctx) || ctx.approve.busy?.()) throw new ApprovalBusy("another write is waiting for the user's answer in Quack's app: ask again once it is answered");

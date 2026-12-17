@@ -101,3 +101,11 @@
 .set-empty { padding: 3rem 1rem; }
 .set-empty strong { overflow-wrap: anywhere; }
 
+
+/* Cloud writes: the kinds of write against the two columns, and the writes run with no Accept */
+.cp-row .cp-col { width: 8.5rem; flex: none; text-align: left; }
+.cp-headrow { padding-bottom: 0; }
+.cp-games .field .muted { margin-left: 0.25rem; }
+.cp-recent { margin-top: 0.75rem; }
+.cp-write summary { cursor: pointer; font-size: 0.8125rem; padding: 0.25rem 0; overflow-wrap: anywhere; }
+.cp-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; font-size: 0.75rem; margin: 0.25rem 0 0.5rem; padding: 0.5rem; border-radius: 0.5rem; background: var(--surface-1); }

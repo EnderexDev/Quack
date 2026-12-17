@@ -532,6 +532,21 @@ async fn approval_answer(app: AppHandle, id: String, approve: bool) -> Result<Va
     res
 }
 
+/**
+ * Saves which cloud writes skip the user's Accept, ask, or are refused (Settings, Cloud writes).
+ * The hub takes it only with the approval token, added here like an approval's answer: no other
+ * program on the PC can free a write by posting a policy.
+ */
+#[tauri::command]
+async fn cloud_policy_save(app: AppHandle, policy: Value) -> Result<Value, String> {
+    let port = port_of(&app);
+    let token = app.state::<Shared>().approval_token.lock().unwrap().clone();
+    let Some(token) = token else { return Err("restart the hub to change the write policy".into()) };
+    tauri::async_runtime::spawn_blocking(move || hub_call_with(port, "POST", "/api/cloud-policy", Some(&json!({ "policy": policy })), Some(&token)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn get_settings(app: AppHandle) -> Settings {
     app.state::<Shared>().settings.lock().unwrap().clone()
@@ -3386,6 +3401,7 @@ fn main() {
             hub_get,
             hub_post,
             approval_answer,
+            cloud_policy_save,
             get_settings,
             set_settings,
             get_autostart,

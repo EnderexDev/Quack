@@ -6,6 +6,11 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Added
+
+- `game_server` (MCP) and `quack game-server` (CLI) drive Roblox's Game Server API (beta): start a Team Test server of a place with no Studio open, run Luau scripts on it one after the other on the same state (each answer brings its return values, error and log lines), list its scripts and read one again, and stop it. A Team Test server starts and stops with no question; the place's Team Create session can be joined and stopped too, with the Accept.
+- Settings > Cloud writes: for each kind of Open Cloud write (run Luau, Team Create, DataStores, MemoryStore, messages, server restarts, configs, the experience's settings, bans, translations, badges/products/passes), choose Allow (no Accept), Ask (the popup, the default) or Forbid (refused before anything reaches Roblox), once for the games you mark as test games and once for every other game. Running Luau on a test game is allowed from the start; badges, products and passes can never be deleted, so they always ask at least. Writes run with no Accept are listed under the choices with their whole text. The choices are signed with your Open Cloud key, so a file changed outside the app (or a new key) puts everything back to Ask, and only the app can save them. Quack and Quack Dev keep their own choices.
+
 ## [1.0.60] - 2026-12-17
 
 ### Changed

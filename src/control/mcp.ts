@@ -1422,7 +1422,7 @@ function universeArgs(args: Record<string, unknown>): string[] {
   return text(args, "place");
 }
 
-const WRITE_RULE = "A write runs only when the user asked for this exact change in so many words; otherwise refuse and ask them first. Even then Quack asks the user in its app and changes nothing without their Accept (5 minutes, then No). An answer saying Quack is opening means its app was closed: ask again in a few seconds.";
+const WRITE_RULE = "A write runs only when the user asked for this exact change in so many words; otherwise refuse and ask them first. Even then Quack asks the user in its app and changes nothing without their Accept (5 minutes, then No), unless the user's Settings (Cloud writes) allow that kind of write with no question or forbid it. An answer saying Quack is opening means its app was closed: ask again in a few seconds.";
 
 TOOLS.push(
   {
@@ -1589,7 +1589,7 @@ function optionText(args: Record<string, unknown>, key: string, flag: string): s
  * experience is universeId, or the place's (place, or the place the AI runs in).
  */
 function LIVE_TOOLS(): Tool[] {
-  const WRITE_NOTE = "A write: the hub asks the user in Quack's app first and does nothing without their Accept (no answer in 5 minutes is a No); a refusal comes back as an error that says nothing changed. Never retry a refused write: ask the user. An answer saying Quack is opening means its app was closed and is starting: ask again in a few seconds.";
+  const WRITE_NOTE = "A write: the hub asks the user in Quack's app first and does nothing without their Accept (no answer in 5 minutes is a No), unless the user's Settings (Cloud writes) allow that kind of write with no question or forbid it; a refusal or a forbidden write comes back as an error that says nothing changed. Never retry a refused write: ask the user. An answer saying Quack is opening means its app was closed and is starting: ask again in a few seconds.";
   const target = {
     universeId: { type: "string", description: "The experience (universe) id; left out, the experience of `place`" },
     ...placeProp,
