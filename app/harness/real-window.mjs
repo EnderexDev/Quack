@@ -244,10 +244,10 @@ async function titlebarChecks({ main, tray, out, hubPort, app, helper, mainWindo
     const p = JSON.parse(text);
     // A dialog a shot left open (connect-ai) covers the page: then the band drags, the layer
     // lies exactly on the bar, the bar's own buttons are inert and the dialog keeps out of it, as
-    // in the harness's titlebar-dialog-* shots (task B's shell: the rail and the crumb)
+    // in the harness's titlebar-dialog-* shots (task B's shell: the shortcuts and the tabs)
     // (capture.mjs TITLEBAR_OK's fields, plus the maximise state and the dialog's own band)
-    const ok = p.buttonsHit.length === 3 && p.buttonsHit.every(Boolean) && !p.buttonsDrag.some(Boolean) && p.controlsGapDrags && p.gapDrags && p.brandDrags && p.crumbDrags && !p.railDrag && p.railCount === 7
-      && p.inView && p.clearOfCrumb && p.railFits && p.maxState === maxState
+    const ok = p.buttonsHit.length === 3 && p.buttonsHit.every(Boolean) && !p.buttonsDrag.some(Boolean) && p.controlsGapDrags && p.gapDrags && p.brandDrags && p.tabsFit && !p.railDrag && p.railCount === 7
+      && p.inView && p.clearOfTools && p.railFits && p.maxState === maxState
       && (p.dialog ? !p.railHit && p.layerShown && p.layerExact && p.ownInert && p.dialog.top >= p.dialog.barBottom - 0.5 && p.dialog.clearOfButtons && p.dialog.bandDrags : p.railHit && !p.layerShown && !p.ownInert);
     return { ok, p, text };
   };

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1560" height="836" viewBox="0 0 780 418" preserveAspectRatio="xMidYMid slice"><defs>
+<linearGradient id="warmft1" x2="95%" y2="35%"><stop stop-color="#a42d17" stop-opacity=".15"/><stop offset=".48" stop-color="#f58d20"/><stop offset=".74" stop-color="#ffdf75"/><stop offset="1" stop-color="#a42d17"/></linearGradient>
+<linearGradient id="coolft1" x1=".7" y1="0" x2=".28" y2=".64"><stop stop-color="#a42d17"/><stop offset=".3" stop-color="#f58d20"/><stop offset=".46" stop-color="#ffc040"/><stop offset=".65" stop-color="#9d4b0d"/><stop offset="1" stop-color="#110f20"/></linearGradient>
+<radialGradient id="softft1" cx=".57" cy=".2" r=".72"><stop stop-color="#a42d17"/><stop offset="1" stop-color="#10121f"/></radialGradient>
+<filter id="grft1"><feTurbulence type="fractalNoise" baseFrequency=".67" numOctaves="3" stitchTiles="stitch"/></filter></defs>
+<rect width="780" height="418" fill="url(#softft1)"/>
+<path d="M-50 351 C200 67 294 379 572 -47L800 -45L800 258 Q430 374 -50 400" fill="url(#warmft1)"/>
+<path d="M-30 380C330 130 413 392 679 -44L803 -35V444H0Z" fill="url(#coolft1)"/>
+<path d="M300 410C540 90 640 325 830 5V427Z" fill="url(#warmft1)"/>
+<path d="M340 417C569 132 684 332 830 65V427Z" fill="url(#coolft1)"/>
+<path d="M-30 380C330 130 413 392 679 -44 M300 410C540 90 640 325 830 5" stroke="#fff" opacity=".35" fill="none"/>
+<rect width="100%" height="100%" opacity=".105" filter="url(#grft1)"/></svg>

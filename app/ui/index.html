@@ -12,26 +12,30 @@
 <link rel="stylesheet" href="views-settings.css">
 <link rel="stylesheet" href="dialogs.css">
 <link rel="stylesheet" href="tray.css">
+<link rel="stylesheet" href="fita.css">
 <script type="module" src="main.js"></script>
 </head>
 <body>
-  <div class="app">
+  <div class="app fita">
     <header class="topbar" data-tauri-drag-region>
       <span class="brand" data-tauri-drag-region="deep"><span class="mark"></span><span class="word">Quack</span></span>
       <span class="crumb" id="crumb" data-tauri-drag-region="deep"></span>
+      <nav class="fita-tabs">
+        <button data-page="overview" data-t="overview"></button>
+        <button data-page="projects" data-t="projects"></button>
+        <button data-page="output" data-t="activity"></button>
+      </nav>
+      <!-- Keep the seven shortcuts and their live counters beside the tabs. -->
+      <nav class="rail kit-rail kit-panel" id="rail">
+        <button class="navlink kit-rail-item" data-view="output"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.75" width="12" height="10.5" rx="2"/><path d="M4.9 6.1 6.9 8l-2 1.9M8.6 10h2.6"/></svg></button>
+        <button class="navlink kit-rail-item" data-view="playtest"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.95v8.1a.8.8 0 0 0 1.22.68l6.2-4.05a.8.8 0 0 0 0-1.36l-6.2-4.05a.8.8 0 0 0-1.22.68z"/></svg></button>
+        <button class="navlink kit-rail-item" data-view="merges"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.75" r="1.75"/><circle cx="4.5" cy="12.25" r="1.75"/><circle cx="11.75" cy="8" r="1.75"/><path d="M4.5 5.5v5M4.5 5.5c0 1.75 1.25 2.5 3 2.5H10"/></svg><span class="n hidden" id="mergeBadge"></span></button>
+        <button class="navlink kit-rail-item" data-view="analysis"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75"/><path d="M10.5 10.5 13.75 13.75M5 7.1l1.4 1.4 2.6-2.6"/></svg><span class="n hidden" id="analysisBadge"></span></button>
+        <button class="navlink kit-rail-item" data-view="queue"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/><path class="dots" d="M2.9 4h.01M2.9 8h.01M2.9 12h.01"/></svg></button>
+        <button class="navlink kit-rail-item" data-view="folder"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.25 4.75c0-.83.67-1.5 1.5-1.5h2.6l1.5 1.5h4.4c.83 0 1.5.67 1.5 1.5v5.5c0 .83-.67 1.5-1.5 1.5h-8.5c-.83 0-1.5-.67-1.5-1.5z"/></svg></button>
+        <button class="navlink kit-rail-item gear" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+      </nav>
     </header>
-    <!-- The game's six screens as icons, Settings on the gear at the foot. Each icon's name (title,
-         aria-label) comes from i18n.js in main.js renderNav; the counters sit on the icon -->
-    <nav class="rail kit-rail kit-panel" id="rail">
-      <button class="navlink kit-rail-item" data-view="output"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.75" width="12" height="10.5" rx="2"/><path d="M4.9 6.1 6.9 8l-2 1.9M8.6 10h2.6"/></svg></button>
-      <button class="navlink kit-rail-item" data-view="playtest"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 3.95v8.1a.8.8 0 0 0 1.22.68l6.2-4.05a.8.8 0 0 0 0-1.36l-6.2-4.05a.8.8 0 0 0-1.22.68z"/></svg></button>
-      <button class="navlink kit-rail-item" data-view="merges"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.5" cy="3.75" r="1.75"/><circle cx="4.5" cy="12.25" r="1.75"/><circle cx="11.75" cy="8" r="1.75"/><path d="M4.5 5.5v5M4.5 5.5c0 1.75 1.25 2.5 3 2.5H10"/></svg><span class="n hidden" id="mergeBadge"></span></button>
-      <button class="navlink kit-rail-item" data-view="analysis"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75"/><path d="M10.5 10.5 13.75 13.75M5 7.1l1.4 1.4 2.6-2.6"/></svg><span class="n hidden" id="analysisBadge"></span></button>
-      <button class="navlink kit-rail-item" data-view="queue"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/><path class="dots" d="M2.9 4h.01M2.9 8h.01M2.9 12h.01"/></svg></button>
-      <button class="navlink kit-rail-item" data-view="folder"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.25 4.75c0-.83.67-1.5 1.5-1.5h2.6l1.5 1.5h4.4c.83 0 1.5.67 1.5 1.5v5.5c0 .83-.67 1.5-1.5 1.5h-8.5c-.83 0-1.5-.67-1.5-1.5z"/></svg></button>
-      <span class="kit-rail-fill"></span>
-      <button class="navlink kit-rail-item gear" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
-    </nav>
     <div class="stage">
       <div class="notices">
         <div class="update row kit-panel hidden" id="appUpdate"></div>

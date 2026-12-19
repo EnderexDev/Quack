@@ -1081,12 +1081,14 @@ AI
   rule [--prompt]           How an AI uses ${info.appName}, for its instructions file (CLAUDE.md, AGENTS.md);
                             --prompt adds how the AI puts it there or swaps an older copy
                             (for an AI connect-ai does not know; the app's "Copy rule for another AI")
-  ai-clients                Claude Code, Cursor and Codex on this computer: the MCP, the rule, the guard
-  connect-ai [claude|cursor|codex|<id>]...   Set up each one named (default: every one installed): the
-                            MCP, the rule in CLAUDE.md / AGENTS.md (an older copy replaced where it
-                            is) and, in Claude Code, Quack's guard hook.
+  ai-clients                Claude Code, Cursor, Codex and Antigravity on this computer: the MCP, the
+                            rule, the guard
+  connect-ai [claude|cursor|codex|antigravity|<id>]...   Set up each one named (default: every one
+                            installed): the MCP, the rule in CLAUDE.md / AGENTS.md / Antigravity's
+                            rules/ (an older copy replaced where it is) and, in Claude Code and
+                            Antigravity, Quack's guard hook.
                             Every config folder counts: CLAUDE_CONFIG_DIR / CODEX_HOME, ~/.claude-*,
-                            ~/.codex-*, and each T3 Code provider's home. --exact: each name is
+                            ~/.codex-*, ~/.gemini/config, and each T3 Code provider's home. --exact: each name is
                             one folder's id ("claude" the default folder alone), as the app's
                             dialog sends the folders ticked
 

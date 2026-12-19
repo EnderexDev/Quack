@@ -34,7 +34,8 @@ test("layout C1: each block of the three screens is one kit card, none inside an
   const main = read("main.js");
   const merges = body(main, "renderMerges");
   assert.equal([...merges.matchAll(/kit-card/g)].length, 1, "Merges: the list is one card");
-  assert.ok(merges.includes(`h("div", { class: "panel mpanel kit-card" }, h("div", { class: "panel-top" }, h("span", { class: "label" }, t("merges"))), list)`));
+  assert.ok(merges.includes(`h("div", { class: "panel mpanel kit-card" }, conflictHeader ?? h("div", { class: "panel-top" }, h("span", { class: "label" }, t("merges"))), list)`));
+  assert.ok(merges.includes("entry.agentVersion && !entry.resolved"), "the overview filter keeps only unresolved conflicts");
   const analysis = body(main, "renderAnalysis");
   assert.equal([...analysis.matchAll(/class: "panel apanel kit-card"/g)].length, 2, "Analysis: the findings and the production errors, a card each");
   assert.ok(analysis.includes(`const own = h("div", { class: "card aown kit-card" }, h("span", { class: "label" }, t("autoPlace")));`), "Analysis: this game's automation, a card");

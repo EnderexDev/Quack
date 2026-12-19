@@ -78,14 +78,13 @@ test("titlebar: the top bar drags the window, its path and logo with it, its but
   assert.match(main, /function renderNav\(\) \{\n {2}applyStatic\(\);\n {2}relabelWindowControls\(\);/);
 });
 
-// The new layout (04/12/26, his answer): the six screens of a game are the rail's icons, with the
-// counters on them, Settings is the gear at its foot, and the strip of tabs at the top is gone
-test("layout: the rail holds the six screens and the gear, the top bar no tabs", () => {
+test("layout: the overview, projects and activity tabs share the title bar with every tool and counter", () => {
   const index = read("ui", "index.html");
   const bar = index.slice(index.indexOf('<header class="topbar"'), index.indexOf("</header>"));
-  assert.doesNotMatch(bar, /navlink|class="tabs"/, "no tab in the title bar");
-  assert.doesNotMatch(index, /class="tabs"/);
-  const rail = index.slice(index.indexOf('<nav class="rail'), index.indexOf("</nav>"));
+  const tabs = [...bar.matchAll(/data-page="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(tabs, ["overview", "projects", "output"]);
+  const rail = bar.slice(bar.indexOf('<nav class="rail'), bar.lastIndexOf("</nav>"));
+  assert.match(read("ui", "fita.css"), /\.fita \.topbar \.rail \{[^}]*flex-direction: row/);
   const views = [...rail.matchAll(/<button class="navlink kit-rail-item[^"]*" data-view="(\w+)">/g)].map((m) => m[1]);
   assert.deepEqual(views, ["output", "playtest", "merges", "analysis", "queue", "folder", "settings"]);
   // Each icon is drawn inline, with no text under it: its name is its title and aria-label
@@ -100,7 +99,7 @@ test("layout: the rail holds the six screens and the gear, the top bar no tabs",
   assert.ok(main.includes(`setAttr(link, "title", name);`) && main.includes(`setAttr(link, "aria-label", counts[link.dataset.view] ? \`\${name} (\${counts[link.dataset.view]})\` : name);`));
   // The gear opens Settings even with no game; the screens need one
   assert.ok(main.includes(`link.disabled = !ui.placeId && link.dataset.view !== "settings";`));
-  // Settings left the games panel: its index of sections is that panel now
+  // In Settings the same slot shows the horizontal section index
   assert.doesNotMatch(main, /onclick: \(\) => show\("settings"\) \}, h\("span", \{ class: "ico sliders" \}\)/);
   assert.ok(main.includes(`const slot = document.getElementById("setIndexSlot");`));
   // The big title says the screen open, dimmed, outside the h1 that holds the game's name

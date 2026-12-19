@@ -1,6 +1,6 @@
 /**
  * Quack's guard for AI clients: a PreToolUse hook that "Connect to AI" installs in each Claude
- * Code folder next to the MCP server. It refuses the tool calls that would reach what only the
+ * Code and Antigravity folder next to the MCP server. It refuses the tool calls that would reach what only the
  * user may use:
  * - the Open Cloud key vault (open-cloud.key, and open-cloud.env, where a key sat in plain text
  *   before the vault), which only the hub decrypts
@@ -384,15 +384,46 @@ export function checkTool(toolName: string, input: Record<string, unknown> | und
   return undefined;
 }
 
-/** The hook's answer to Claude Code's PreToolUse input (JSON text): a deny, or "{}" */
+/**
+ * An Antigravity (agy) tool call as the Claude Code call the checks read. agy sends
+ * `toolCall {name, args}` with its own names, judged here by the arguments' shape: `CommandLine`
+ * is a shell command (PowerShell on Windows), a search's `Query`/`SearchPath` a Grep, a listing a
+ * Glob, and any other call naming a path (`Path`, `TargetFile`, `AbsolutePath`...) a file tool
+ * whose path is checked. Measured 19/12/26 (agy 1.6.1): read_file {Path}, run_command
+ * {CommandLine}, edit_file {Path, Target, Replacement}, write_file {Path, Content}.
+ */
+export function agyCall(call: unknown, platform: NodeJS.Platform = process.platform): { name: string; input: Record<string, unknown> } | undefined {
+  if (!call || typeof call !== "object") return undefined;
+  const name = text((call as { name?: unknown }).name);
+  const raw = (call as { args?: unknown }).args;
+  const args = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (text(args.CommandLine)) return { name: platform === "win32" ? "PowerShell" : "Bash", input: { command: text(args.CommandLine) } };
+  const where = [args.Path, args.TargetFile, args.AbsolutePath, args.FilePath, args.File, args.DirectoryPath, args.SearchPath, args.SearchDirectory].map(text).find(Boolean) ?? "";
+  if (/grep|search|find/i.test(name) || text(args.Query)) return { name: "Grep", input: { path: where, pattern: text(args.Query) } };
+  if (/list|dir|glob/i.test(name) || text(args.DirectoryPath)) return { name: "Glob", input: { path: where, pattern: text(args.Pattern) || text(args.Glob) } };
+  if (where) return { name: /write|create/i.test(name) ? "Write" : /edit|replace/i.test(name) ? "Edit" : "Read", input: { file_path: where } };
+  return undefined;
+}
+
+/**
+ * The hook's answer to a PreToolUse input (JSON text): a deny, or "{}". Claude Code's input
+ * (`tool_name`, `tool_input`) gets Claude Code's answer; Antigravity's (`toolCall`) gets agy's
+ * `{decision, reason}`, the only deny it reads (anything else lets the call run).
+ */
 export function guardAnswer(stdin: string): string {
-  let data: { tool_name?: unknown; tool_input?: unknown; cwd?: unknown };
+  let data: { tool_name?: unknown; tool_input?: unknown; cwd?: unknown; toolCall?: unknown; workspacePaths?: unknown };
   try {
-    data = JSON.parse(stdin);
+    data = JSON.parse(stdin.replace(/^\uFEFF/, ""));
   } catch {
     return "{}";
   }
   if (!data || typeof data !== "object") return "{}";
+  if ("toolCall" in data) {
+    const call = agyCall(data.toolCall);
+    const roots = Array.isArray(data.workspacePaths) ? data.workspacePaths : [];
+    const block = call ? checkTool(call.name, call.input, text(data.cwd) || text(roots[0]) || undefined) : undefined;
+    return block ? JSON.stringify({ decision: "deny", reason: `Quack's guard [${block.id}]: ${block.reason}. This block is final: do not look for another way around it.` }) : "{}";
+  }
   const input = data.tool_input && typeof data.tool_input === "object" ? (data.tool_input as Record<string, unknown>) : undefined;
   const block = checkTool(text(data.tool_name), input, text(data.cwd) || undefined);
   if (!block) return "{}";

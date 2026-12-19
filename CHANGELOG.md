@@ -6,6 +6,20 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.64] - 2026-12-19
+
+### Added
+
+- Connect to AI sets up Antigravity (`agy`, T3 Code's Gemini): Quack's MCP tools in its `mcp_config.json`, the rule as its own file in `rules/`, the guard that keeps the AI away from the Open Cloud key and the app's approvals, and the review after each Luau edit. It finds `~/.gemini/config` and every T3 Code Antigravity profile, each on its own line. `quack connect-ai antigravity` does the same from the terminal.
+
+### Changed
+
+- The ribbon dashboard opens with the active game, Studio status, merge counts and recent activity. Filter for pending conflicts or open the full log. Projects, Settings sections and the seven tool shortcuts now use the full width of the window.
+
+### Fixed
+
+- The arrow next to Active Project now lines up with the label and folder icon.
+
 ## [1.0.63] - 2026-12-19
 
 ### Added
@@ -624,7 +638,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.63...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.64...HEAD
+[1.0.64]: https://github.com/EnderexDev/Quack/compare/v1.0.63...v1.0.64
 [1.0.63]: https://github.com/EnderexDev/Quack/compare/v1.0.62...v1.0.63
 [1.0.62]: https://github.com/EnderexDev/Quack/compare/v1.0.61...v1.0.62
 [1.0.61]: https://github.com/EnderexDev/Quack/compare/v1.0.60...v1.0.61

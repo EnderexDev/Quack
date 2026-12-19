@@ -12,8 +12,8 @@ import { PassThrough } from "node:stream";
 import { afterPlay, helpText, runControl, type ControlContext } from "../control/commands.js";
 import { serveMcp } from "../control/mcp.js";
 import { instructions, rule } from "../control/rule.js";
-import { checkTool, guardAnswer } from "../control/guard.js";
-import { hookLine, installGuard, installRule } from "../control/connect.js";
+import { agyCall, checkTool, guardAnswer } from "../control/guard.js";
+import { AGY_RULE_HEAD, hookLine, installGuard, installRule, listClients } from "../control/connect.js";
 import { flavorInfo, HubClient, type Flavor } from "../control/hubClient.js";
 import { QuackHub } from "../hub/hub.js";
 import { removeDir } from "./removeDir.js";
@@ -859,6 +859,24 @@ test("Quack's guard refuses the vault, the approval token, DPAPI, the vault's co
   assert.equal(guardAnswer(JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } })), "{}");
   assert.equal(guardAnswer("not json"), "{}");
   assert.equal(guardAnswer("null"), "{}", "JSON that is not an object answers, never throws");
+  // As Antigravity sends a call (agy 1.6.1, 19/12/26) and reads the answer: {decision, reason} only
+  const agy = (name: string, args: object) => guardAnswer(JSON.stringify({ hookEventName: "PreToolUse", cwd: "D:/work", workspacePaths: ["D:/work"], toolCall: { id: "t", name, args } }));
+  const agyDeny = JSON.parse(agy("read_file", { Path: "x/open-cloud.key" }));
+  assert.deepEqual(Object.keys(agyDeny), ["decision", "reason"]);
+  assert.equal(agyDeny.decision, "deny");
+  assert.match(agyDeny.reason, /quack-vault-file/);
+  for (const [name, args] of [
+    ["edit_file", { Path: "x/open-cloud.key", Target: "a", Replacement: "b" }],
+    ["write_file", { Path: "x/approval-token.dpapi", Content: "a" }],
+    ["view_file", { AbsolutePath: "x/open-cloud.key" }],
+    ["run_command", { CommandLine: "type x/open-cloud.key" }],
+    ["grep_search", { Query: "KEY", SearchPath: `${os.homedir()}/AppData` }],
+  ] as const) assert.equal(JSON.parse(agy(name, args)).decision, "deny", `${name} ${JSON.stringify(args)}`);
+  assert.equal(agy("read_file", { Path: "D:/work/readme.txt" }), "{}");
+  assert.equal(agy("run_command", { CommandLine: "echo probe" }), "{}");
+  assert.equal(agy("some_new_tool", {}), "{}", "a call naming nothing runs");
+  assert.deepEqual(agyCall({ name: "run_command", args: { CommandLine: "ls" } }, "linux"), { name: "Bash", input: { command: "ls" } });
+  assert.deepEqual(agyCall({ name: "run_command", args: { CommandLine: "ls" } }, "win32"), { name: "PowerShell", input: { command: "ls" } });
   // A long command of near misses answers, and in time linear in its length: the time for 4x the
   // words stays far from the 16x a pattern that backtracks would take. A ratio, not a budget in
   // ms, so a slow machine (the release's runner took 625 ms for all of these) cannot fail it
@@ -994,6 +1012,10 @@ test("hook line: Codex on Windows gets a line cmd /C runs, Claude Code and Curso
     }
   }
   assert.equal(hookLine(["/usr/bin/node", "/opt/q/review.mjs"], tail, "codex", "linux"), `"/usr/bin/node" "/opt/q/review.mjs" ${tail}`);
+  // Antigravity runs a hook through cmd /c too, but keeps a line that starts with a quote (measured
+  // 19/12/26): Codex's extra pair broke it ("'""C:' is not recognized")
+  assert.equal(hookLine([nvm, review], tail, "antigravity", "win32"), `"C:/nvm4w/nodejs/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}`);
+  assert.equal(hookLine(["C:\\Program Files\\nodejs\\node.exe", review], tail, "antigravity", "win32"), `"C:/Program Files/nodejs/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}`);
   // The line the user wrote by hand and approved in Codex's /hooks (11/12/26), to the letter
   assert.equal(hookLine([nvm, review], tail, "codex", "win32"), `C:/nvm4w/nodejs/node.exe "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}`);
   assert.equal(hookLine(["C:\\Program Files\\nodejs\\node.exe", review], tail, "codex", "win32"), `""C:/Program Files/nodejs/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}"`);
@@ -1082,6 +1104,100 @@ test("connect-ai: Cursor's file keeps every other server and key, a broken one i
   }
 });
 
+test("connect-ai sets up Antigravity: ~/.gemini/config and each T3 Code profile, the MCP, its own rules file, the guard and the review in one named hook", { timeout: 30000 }, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "quack-agy-"));
+  try {
+    const main = path.join(home, ".gemini", "config");
+    fs.mkdirSync(path.join(main, "rules"), { recursive: true });
+    // agy leaves a 0-byte mcp_config.json; the user's own hooks and rules stay
+    fs.writeFileSync(path.join(main, "mcp_config.json"), "");
+    fs.writeFileSync(path.join(main, "hooks.json"), JSON.stringify({ "enderex-guards": { PreToolUse: [{ matcher: "*", hooks: [{ command: "mine" }] }] } }));
+    fs.writeFileSync(path.join(main, "rules", "mine.md"), "---\ntrigger: always_on\n---\nmine\n");
+    // T3 Code: <userdata>/providers/antigravity/<sha256 of the instance key>/config
+    const t3Settings = path.join(home, "t3", "settings.json");
+    const hash = "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32";
+    const profile = path.join(home, "t3", "providers", "antigravity", hash, "config");
+    const orphan = path.join(home, "t3", "providers", "antigravity", "0123456789abcdef", "config");
+    for (const dir of [profile, orphan]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(t3Settings, JSON.stringify({ providerInstances: { antigravity: { driver: "antigravity", displayName: "Gemini" } } }));
+    const clients = { home, claudeBin: "quack-no-such-claude", codexBin: "quack-no-such-codex", env: {}, t3Settings };
+    const server = {
+      command: process.execPath,
+      args: ["C:\\Quack Dev\\cli.mjs", "--flavor", "dev", "mcp"],
+      guard: { command: process.execPath, args: ["C:\\Quack Dev\\guard.mjs"] },
+      review: { command: process.execPath, args: ["C:\\Quack Dev\\review.mjs"], port: 3826 },
+    };
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      const code = await runControl(["--json", ...argv], {
+        info: flavorInfo("dev"), client: new HubClient(await freePort()), out: (l) => out.push(l), err: (l) => out.push(l),
+        confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, server, clients,
+      });
+      return { code, clients: (JSON.parse(out.join("\n")).clients as any[]).filter((c) => c.client === "antigravity") };
+    };
+
+    const listed = await run("ai-clients");
+    assert.deepEqual(listed.clients.map((c) => [c.id, c.label, c.installed, c.connected]), [
+      ["antigravity", "Antigravity", true, false],
+      [`antigravity:${profile}`, "Antigravity (T3 Code: Gemini)", true, false],
+      [`antigravity:${orphan}`, "Antigravity (T3 Code 01234567)", true, false],
+    ]);
+    assert.ok(listed.clients.every((c) => c.rule === "missing" && c.guarded === false && c.reviewed === false));
+
+    // The app's dialog: the folders ticked, by id; the orphan profile is left alone
+    await run("connect-ai", "--exact", "--", "antigravity", `antigravity:${profile}`);
+    const connected = await run("connect-ai", "--exact", "--", "antigravity", `antigravity:${profile}`);
+    assert.equal(connected.code, 0);
+    assert.deepEqual(connected.clients.map((c) => [c.connected, c.guarded, c.reviewed, c.rule]), [
+      [true, true, true, "current"], [true, true, true, "current"], [false, false, false, "missing"],
+    ]);
+    assert.equal(fs.readdirSync(orphan).length, 0, "a folder not ticked gets nothing");
+    const node = process.execPath.replace(/\\/g, "/");
+    const devRule = rule(flavorInfo("dev")).text;
+    for (const dir of [main, profile]) {
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "mcp_config.json"), "utf8")).mcpServers, { "quack-dev": { command: server.command, args: server.args } });
+      const hooks = JSON.parse(fs.readFileSync(path.join(dir, "hooks.json"), "utf8"));
+      assert.deepEqual(hooks["quack-dev"], {
+        PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `"${node}" "C:/Quack Dev/guard.mjs" --quack-guard quack-dev`, timeout: 10 }] }],
+        PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `"${node}" "C:/Quack Dev/review.mjs" --port 3826 --client antigravity --quack-review quack-dev`, timeout: 30 }] }],
+      }, "connecting twice leaves one of each");
+      const ruleFile = fs.readFileSync(path.join(dir, "rules", "quack-dev.md"), "utf8");
+      assert.equal(ruleFile, `${AGY_RULE_HEAD}${devRule}\n`);
+      // agy cuts a rules file past 24,000 bytes, silently
+      assert.ok(Buffer.byteLength(ruleFile) < 24000, `the rule is ${Buffer.byteLength(ruleFile)} bytes`);
+    }
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(main, "hooks.json"), "utf8"))["enderex-guards"], { PreToolUse: [{ matcher: "*", hooks: [{ command: "mine" }] }] });
+    assert.equal(fs.readFileSync(path.join(main, "rules", "mine.md"), "utf8"), "---\ntrigger: always_on\n---\nmine\n");
+
+    // An older rule the user moved into another rules file is replaced there
+    fs.rmSync(path.join(main, "rules", "quack-dev.md"));
+    const old = devRule.replace(/<!-- quackdev-rule [0-9a-f]{8} -->/, "<!-- quackdev-rule 00000000 -->");
+    fs.writeFileSync(path.join(main, "rules", "mine.md"), `mine\n${old}\nafter\n`);
+    assert.equal((await run("ai-clients")).clients[0].rule, "outdated");
+    await run("connect-ai", "antigravity");
+    assert.equal(fs.readFileSync(path.join(main, "rules", "mine.md"), "utf8"), `mine\n${devRule}\nafter\n`);
+    assert.equal(fs.existsSync(path.join(main, "rules", "quack-dev.md")), false);
+
+    // A file that is not JSON is never written over
+    fs.writeFileSync(path.join(main, "mcp_config.json"), "{ not json");
+    const broken = await run("connect-ai", "antigravity");
+    assert.equal(broken.code, 1);
+    assert.match(broken.clients[0].problem, /JSON/);
+    assert.equal(fs.readFileSync(path.join(main, "mcp_config.json"), "utf8"), "{ not json");
+
+    // No ~/.gemini: not installed
+    const bare = fs.mkdtempSync(path.join(os.tmpdir(), "quack-agy-none-"));
+    try {
+      const none = await listClients(flavorInfo("dev"), { home: bare, claudeBin: "x", codexBin: "x", env: {} });
+      assert.equal(none.find((c) => c.id === "antigravity")?.installed, false);
+    } finally {
+      fs.rmSync(bare, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex-* and T3 Code's providers, named by app and proxy", { timeout: 60000, skip: process.platform !== "win32" }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "quack-homes-"));
   const savedDir = process.env.CLAUDE_CONFIG_DIR;
@@ -1146,7 +1262,7 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
 
     const listed = await run("ai-clients");
     assert.deepEqual(listed.clients.map((c) => c.label), [
-      "Claude Code", "Claude Code (T3 Code: Proxy, CLIProxyAPI)", "Claude Code (T3 Code: Second)", "Cursor", "Codex", "Codex (.codex-work)",
+      "Claude Code", "Claude Code (T3 Code: Proxy, CLIProxyAPI)", "Claude Code (T3 Code: Second)", "Cursor", "Codex", "Codex (.codex-work)", "Antigravity",
     ], "~/.claude, a folder with no .claude.json and an empty T3 home are not targets");
 
     // --exact (the app's dialog): "claude" is the default folder alone, never every Claude folder
@@ -1178,7 +1294,7 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
 
     const all = await run("connect-ai", "claude", "codex");
     assert.equal(all.code, 0);
-    assert.deepEqual(all.clients.filter((c) => !c.connected).map((c) => c.id), ["cursor"]);
+    assert.deepEqual(all.clients.filter((c) => !c.connected).map((c) => c.id), ["cursor", "antigravity"]);
     assert.ok(stored(`${process.env.QUACK_FAKE_DEFAULT}-claude`).quack, "the default target ran without this process's CLAUDE_CONFIG_DIR");
     assert.ok(stored(proxy).quack);
     assert.ok(stored(work).quack);
@@ -1219,13 +1335,13 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
       const line = `"C:/Quack/review.mjs" --port 3825 --client codex --quack-review quack`;
       assert.equal(ours[0].hooks[0].command, /^[\w.:/-]+$/.test(node) ? `${node} ${line}` : `""${node}" ${line}"`);
     }
-    assert.ok((await run("ai-clients")).clients.filter((c) => c.client !== "cursor").every((c) => c.reviewed), "ai-clients reads the review back");
+    assert.ok((await run("ai-clients")).clients.filter((c) => c.installed && c.client !== "cursor").every((c) => c.reviewed), "ai-clients reads the review back");
     // and the rule in each Claude Code folder's CLAUDE.md and each Codex folder's AGENTS.md
     const officialRule = rule(flavorInfo("official")).text;
     for (const file of [path.join(proxy, "CLAUDE.md"), path.join(t3Claude, "CLAUDE.md"), path.join(home, ".claude", "CLAUDE.md"), path.join(work, "AGENTS.md"), path.join(home, ".codex", "AGENTS.md")]) {
       assert.ok(fs.readFileSync(file, "utf8").includes(officialRule), file);
     }
-    assert.ok(all.clients.filter((c) => c.client !== "cursor").every((c) => c.rule === "current"), "ai-clients reads the rule back");
+    assert.ok(all.clients.filter((c) => c.installed && c.client !== "cursor").every((c) => c.rule === "current"), "ai-clients reads the rule back");
   } finally {
     if (savedDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
     else process.env.CLAUDE_CONFIG_DIR = savedDir;

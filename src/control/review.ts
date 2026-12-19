@@ -12,6 +12,10 @@
  *    same answer. Codex asks the user to trust a new hook once, in its /hooks
  *  - Cursor: postToolUse (its edit tools' names are not documented: every tool comes, and only a
  *    call naming a Luau file goes further); the answer is `additional_context`
+ *  - Antigravity: PostToolUse on every tool (`toolCall {name, args}`), and only a call that wrote
+ *    (edit_file, write_file: `Path` with `Content` or `Replacement`) goes further. agy has no
+ *    added context after a tool: the answer is `overwriteResult`, which replaces the tool's
+ *    result, so it says the edit was applied before the findings (measured 19/12/26)
  *
  * Quack Test's specs the edit reaches run too (the `tests` setting), and what they say goes in the
  * same answer.
@@ -24,7 +28,7 @@ import http from "node:http";
 import path from "node:path";
 import { editText } from "../quacktest/text.js";
 
-export type ReviewClient = "claude" | "codex" | "cursor";
+export type ReviewClient = "claude" | "codex" | "cursor" | "antigravity";
 
 /** The tools the Claude Code hook is called for */
 export const REVIEW_MATCHER = "Edit|Write|MultiEdit";
@@ -41,8 +45,15 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 /** The files a tool call wrote: named in its input, or in an apply_patch patch */
 export function editedFiles(data: any): string[] {
   const input = data?.tool_input && typeof data.tool_input === "object" ? data.tool_input : {};
-  const cwd = text(data?.cwd) || text(data?.workspace_roots?.[0]) || process.cwd();
+  const cwd = text(data?.cwd) || text(data?.workspace_roots?.[0]) || text(data?.workspacePaths?.[0]) || process.cwd();
   const found: string[] = [];
+  // Antigravity: a call that failed wrote nothing, and a read names a file too
+  if (data?.toolCall && typeof data.toolCall === "object" && !text(data.error)) {
+    const name = text(data.toolCall.name);
+    const args = data.toolCall.args && typeof data.toolCall.args === "object" ? data.toolCall.args : {};
+    const wrote = /edit|write|replace|create|patch/i.test(name) || ["Content", "CodeContent", "Replacement", "ReplacementContent", "ReplacementChunks"].some((k) => k in args);
+    if (wrote && !/read|view/i.test(name)) for (const key of ["Path", "TargetFile", "AbsolutePath", "FilePath"]) if (text(args[key])) found.push(text(args[key]));
+  }
   for (const key of ["file_path", "path", "target_file", "filePath", "notebook_path"]) if (text(input[key])) found.push(text(input[key]));
   if (Array.isArray(input.edits)) for (const e of input.edits) if (text(e?.file_path)) found.push(text(e.file_path));
   // apply_patch: the patch is the command (a string, or argv with the patch last) or the input
@@ -81,9 +92,10 @@ export function reviewText(answer: { findings?: ReviewFinding[]; elsewhere?: Rev
   return lines.join("\n");
 }
 
-/** The answer in the client's format; "" (Claude, Codex) or "{}" (Cursor) when there is nothing */
+/** The answer in the client's format; "" (Claude, Codex) or "{}" (Cursor, Antigravity) when there is nothing */
 export function reviewOutput(client: ReviewClient, message: string): string {
   if (client === "cursor") return JSON.stringify(message ? { additional_context: message } : {});
+  if (client === "antigravity") return JSON.stringify(message ? { overwriteResult: `The edit was applied.\n\n${message}` } : {});
   if (!message) return "";
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: message } });
 }
