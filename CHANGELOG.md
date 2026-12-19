@@ -6,6 +6,8 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.63] - 2026-12-19
+
 ### Added
 
 - Roblox's new Open Cloud APIs of December 2026 (all marked Experimental by Roblox), every one read-only unless said:
@@ -622,7 +624,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.62...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.63...HEAD
+[1.0.63]: https://github.com/EnderexDev/Quack/compare/v1.0.62...v1.0.63
 [1.0.62]: https://github.com/EnderexDev/Quack/compare/v1.0.61...v1.0.62
 [1.0.61]: https://github.com/EnderexDev/Quack/compare/v1.0.60...v1.0.61
 [1.0.60]: https://github.com/EnderexDev/Quack/compare/v1.0.59...v1.0.60
