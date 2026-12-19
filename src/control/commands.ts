@@ -15,7 +15,7 @@ import {
   type RobloxEnv, cloudSettings, saveCloudSettings, versionsText,
 } from "./roblox.js";
 import { BADGE_COST } from "../cloud/economy.js";
-import { lintTranslations, LOC_TABLE_MAX } from "../cloud/localization.js";
+import { lintTranslations, LOC_TABLE_MAX, quotaText } from "../cloud/localization.js";
 import { ANALYTICS_KINDS, defaultAnalyticsBody } from "../cloud/analytics.js";
 import { RobloxHttpError } from "../cloud/http.js";
 import { counted, fmtCount, isRetryStatus, logClockOffMs, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, QUERY_MAX, unionSessions, rateWindows, relevantSessions, searchSessionLogs, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, spanText, SESSION_SAMPLE_MAX, summarizeByVersion, TOTAL_CAP, versionColumn, WINDOW_DAYS_MAX, windowStart, windowStartHours, type LogLine, type PlaySession, type SpanKnown, type SpanStart, type VersionColumn, type VersionSummary } from "../cloud/observability.js";
@@ -241,6 +241,14 @@ interface Options {
   amount?: string;
   ttl?: string;
   sortKey?: string;
+  etag?: string;
+  noValues: boolean;
+  incidents: boolean;
+  firing: boolean;
+  scorecard?: string;
+  dump?: string;
+  offset?: string;
+  since?: string;
   priority?: string;
   count?: string;
   invisible?: string;
@@ -430,6 +438,14 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       amount: { type: "string" },
       ttl: { type: "string" },
       "sort-key": { type: "string" },
+      etag: { type: "string" },
+      "no-values": { type: "boolean" },
+      incidents: { type: "boolean" },
+      firing: { type: "boolean" },
+      scorecard: { type: "string" },
+      dump: { type: "string" },
+      offset: { type: "string" },
+      since: { type: "string" },
       priority: { type: "string" },
       count: { type: "string" },
       invisible: { type: "string" },
@@ -615,6 +631,14 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       amount: values["amount"],
       ttl: values["ttl"],
       sortKey: values["sort-key"],
+      etag: values["etag"],
+      noValues: values["no-values"] === true,
+      incidents: values.incidents === true,
+      firing: values.firing === true,
+      scorecard: values.scorecard,
+      dump: values["dump"],
+      offset: values["offset"],
+      since: values["since"],
       priority: values["priority"],
       count: values["count"],
       invisible: values["invisible"],
@@ -920,6 +944,15 @@ Open Cloud (run by the hub with its key; a create, change or delete asks you in 
   loc check <universeId> <source text> [--locales <a,b>]   The latest translation of one string
   loc langs <universeId> [pt=on de=off ...]   Which languages get automatic translation; a change asks
   analytics <universeId> [--body=<json> | --file <query.json>] [--kind metrics|dimension-values]
+  analytics live <universeId> [--type custom|economy|progression|journey] [--limit <n>] [--page <t>]
+                            The newest events TelemetryService sent, seconds after they happened
+                            (the hourly data waits 1 to 2 h): proof an event arrives after a deploy
+  analytics insights <universeId> [--type <BENCHMARK,...>] [--limit <n>] [--cursor <c>] | --id <id>
+                            Roblox's insights on the experience, or one in detail
+  analytics insights <universeId> --scorecard <metric|all>   Where it ranks on a metric (percentiles)
+  analytics summary <universeId> --file <input.json> | --body=<json>   Roblox's written summary of metric queries
+  alerts [place] [--firing] [--incidents] [--days <n>] [--universe <id>]   The experience's analytics
+                            alert rules, or the incidents open in the last days (default 7)
   errors [place] [--days <n>] [--limit <n>] [--universe <id>]   The live game's errors, most
                             frequent first (Error Reporting, read-only): count, client or server,
                             the message, and the script file and line in the place's folder
@@ -945,6 +978,12 @@ Open Cloud (run by the hub with its key; a create, change or delete asks you in 
                             of up to ${SESSION_SAMPLE_MAX} matching sessions, crashed ones first, then ended ones
                             (the same search as the new-error alert's example): in how many, on
                             which device and version
+  crash-dumps [place] [--in-place <id>] [--version <n>] [--hours <n> | --days <n> | --since <iso>]
+              [--limit <n>] [--offset <n>]   The live game's game server crash dumps (Experimental):
+                            when, place, version, engine and uptime of each; --version keeps one
+                            place version (it reads at most 100 and filters them here)
+  crash-dumps --dump <id> [--out <file.json>]   One dump whole (its JSON goes to the file when
+                            given, else its top-level keys and sizes are printed)
 The live game (Open Cloud, run by the hub with its key; every change asks the user in Quack's app
 and runs only after their Accept. [place] is the last argument and names the experience
 through its place; --universe <id> names it instead. Left out: the place whose folder you run in,
@@ -966,12 +1005,20 @@ does not register, by the place its sourcemap.json names)
   memory-store map get|delete <map> <item> [place]
   memory-store map create|update <map> <item> [place] --value=<json> --ttl <s> [--sort-key=<k>]
                [--upsert]   A sorted map's items (a value that is not JSON goes as text)
+  memory-store hash list <map> [place] [--limit <n>] [--page <t>] [--no-values]
+                            A hash map's keys (page after page past empty ones, each key once),
+                            with their values unless --no-values (Experimental)
+  memory-store hash get|delete <map> <item> [place]
+  memory-store hash batch-get <map> [place] --keys=<json list>   Up to 200 items in one read
+  memory-store hash create|update <map> <item> [place] --value=<json> --ttl <s> [--upsert]
+               [--etag=<e>]   An update pins the etag read for the dialog: a change in between
+                            makes Roblox refuse it
   memory-store queue read <queue> [place] [--count <n>] [--invisible <s>] [--all-or-nothing]
                             Takes items from the front: the game does not see them for --invisible
                             seconds (default 30), then they come back unless discarded
   memory-store queue add <queue> [place] --value=<json> --ttl <s> [--priority=<n>]
   memory-store queue discard <queue> <read id> [place]
-  memory-store flush [place] [--test]   Erase every map and queue (LIVE; --test: Studio's)
+  memory-store flush [place] [--test]   Erase every map, hash map and queue (LIVE; --test: Studio's)
   leaderboard list <store> [place] [--scope <name>] [--ascending] [--min=<n>] [--max=<n>] [--limit <n>]
   leaderboard get|delete <store> <entry> [place] [--scope <name>]
   leaderboard create|set <store> <entry> [place] --value=<n> [--upsert]
@@ -1249,6 +1296,10 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
       return sessionsCommand(ctx, options, args[0]);
     case "session-logs":
       return sessionLogsCommand(ctx, options, args);
+    case "crash-dumps":
+      return crashDumpsCommand(ctx, options, args[0]);
+    case "alerts":
+      return alertsCommand(ctx, options, args[0]);
     case "rule": {
       const { version, text } = rule(ctx.info);
       const body = options.prompt ? rulePrompt(ctx.info) : text;
@@ -3127,6 +3178,7 @@ async function locCommand(ctx: ControlContext, options: Options, args: string[])
     print(r, () => [
       `table ${r.tableId} | ${r.entries} entries of ${r.max.toLocaleString("en-US")} | ${r.untranslated} with no translation yet | source ${r.sourceLanguage}`,
       `  auto-localization ${r.autoLocalization} | text capture ${r.textCapture} | capture cleanup ${r.captureCleanup} | uses table ${r.usesTable}`,
+      `  ${quotaText(r)}`,
     ].join("\n"));
     return EXIT.ok;
   }
@@ -3145,6 +3197,7 @@ async function locCommand(ctx: ControlContext, options: Options, args: string[])
         ctx.out(`table read: ${plan.total} entries`);
         ctx.out(`${plan.strings} strings | ${plan.already} already in the table | ${plan.missing} to add | ${plan.tooLong.length} over 300 characters (skipped)`);
         for (const s of plan.tooLong) ctx.out(`  too long: ${s}`);
+        if (plan.quota || plan.quotaError) ctx.out(`${quotaText(plan)}: each string added spends one per language with automatic translation on`);
         if (plan.overCap) ctx.out(`The table would pass ${LOC_TABLE_MAX.toLocaleString("en-US")} entries (${plan.total} + ${plan.missing}): Roblox refuses new entries past it, and a slot a delete frees takes minutes to count.`);
       }
       if (options.dryRun || plan.missing === 0) {
@@ -3218,9 +3271,55 @@ async function locCommand(ctx: ControlContext, options: Options, args: string[])
   throw new UsageError(`usage: ${LOC_USAGE}`);
 }
 
-const ANALYTICS_USAGE = "analytics <universeId> [--body=<json> | --file <query.json>] [--kind metrics|dimension-values]";
+const ANALYTICS_USAGE = "analytics <universeId> [--body=<json> | --file <query.json>] [--kind metrics|dimension-values] | analytics live <universeId> [--type custom] | analytics insights <universeId> [--id <id> | --scorecard <metric>] | analytics summary <universeId> --file <input.json>";
+
+/** One live event in a line: when, and its data as JSON */
+const liveEventLine = (e: any) => `  ${String(e.timestamp ?? "?").replace("T", " ").replace(/\.\d+Z$/, "Z")}  ${(JSON.stringify(e.data) ?? "").slice(0, 300)}`;
+
+/** One insight in a line: its type, when, and its headline fields */
+function insightLine(i: any): string {
+  const type = String(i?.insightType ?? "?").replace(/^INSIGHT_TYPE_/, "");
+  const when = String(i?.createTime ?? i?.createdUtcTime ?? i?.createdTime ?? "").slice(0, 10);
+  const title = i?.title ?? i?.metric ?? i?.headline ?? "";
+  return `  ${i?.id ?? "?"}  ${type}${when ? `  ${when}` : ""}${title ? `  ${String(title).slice(0, 160)}` : ""}`;
+}
 
 async function analyticsCommand(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
+  if (args[0] === "live" || args[0] === "insights" || args[0] === "summary") {
+    const sub = args[0];
+    const universeId = universeArg(args[1], ANALYTICS_USAGE);
+    const print = (value: unknown, text: () => string) => ctx.out(options.json ? JSON.stringify(value, null, 2) : text());
+    if (sub === "live") {
+      const r = await cloudCall(ctx, "analytics.liveEvents", { universeId, eventType: options.type ?? "custom", ...(options.limit ? { limit: positiveInt(options.limit, "limit") } : {}), ...(options.page ? { pageToken: options.page } : {}) });
+      print(r, () => [`${r.eventType} of universe ${universeId}: ${fmtCount(r.total)} found, the newest ${r.events.length}:`, ...r.events.map(liveEventLine), ...(r.nextPageToken && r.events.length ? [`More: --page ${r.nextPageToken}`] : [])].join("\n"));
+      return EXIT.ok;
+    }
+    if (sub === "summary") {
+      if ((options.file === undefined) === (options.body === undefined)) throw new UsageError("analytics summary needs --file <input.json> or --body=<json>: { startUtcTime, endUtcTime, queries, pageKey }");
+      let input: unknown;
+      try {
+        input = JSON.parse((options.body ?? fs.readFileSync(path.resolve(ctx.cwd, options.file!), "utf8")).replace(/^\uFEFF/, ""));
+      } catch (error) {
+        throw new UsageError(`the input is not JSON: ${(error as Error).message}`);
+      }
+      const r = await cloudCall(ctx, "insights.metricsSummary", { universeId, input });
+      print(r, () => `${r.done ? "Summary ready" : "Roblox is still writing the summary: run it again in a little"} (id ${r.id ?? "?"}):\n${JSON.stringify(r.insight, null, 2)}`);
+      return EXIT.ok;
+    }
+    if (options.id !== undefined) {
+      const r = await cloudCall(ctx, "insights.detail", { universeId, id: options.id });
+      print(r, () => JSON.stringify(r.insight, null, 2));
+      return EXIT.ok;
+    }
+    if (options.scorecard !== undefined) {
+      const r = await cloudCall(ctx, "insights.scorecard", { universeId, ...(options.scorecard !== "all" ? { metric: options.scorecard } : {}) });
+      print(r, () => `Benchmark scorecard of universe ${universeId}${options.scorecard !== "all" ? ` for ${options.scorecard}` : ""}:\n${JSON.stringify(r.scorecard, null, 2)}`);
+      return EXIT.ok;
+    }
+    const r = await cloudCall(ctx, "insights.list", { universeId, ...(options.type ? { types: options.type.split(",").map((t) => t.trim()).filter(Boolean) } : {}), ...(options.limit ? { limit: positiveInt(options.limit, "limit") } : {}), ...(options.cursor ? { cursor: options.cursor } : {}) });
+    print(r, () => [`Insights of universe ${universeId}: ${r.insights.length}${r.insights.length ? ` (one in detail: ${ctx.info.command} analytics insights ${universeId} --id <id>)` : ""}`, ...r.insights.map(insightLine), ...(r.nextCursor ? [`More: --cursor ${r.nextCursor}`] : [])].join("\n"));
+    return EXIT.ok;
+  }
   const universeId = universeArg(args[0], ANALYTICS_USAGE);
   if (options.body !== undefined && options.file !== undefined) throw new UsageError("give --body or --file, not both");
   const kind = options.kind ?? "metrics";
@@ -3285,11 +3384,36 @@ async function sourcemapCommand(ctx: ControlContext, options: Options, folder: s
  * its message and the file and line it points at in the place's synced folder (the path in the
  * message or the stack, mapped as the probe maps a play's errors)
  */
+/** One alert rule in a line */
+const alertLine = (a: any) => `  ${a.alertId ?? a.id ?? "?"}  ${a.firingStatus === "Firing" ? "FIRING" : (a.firingStatus ?? "?")}  ${a.severity ?? "?"}  ${a.name ?? "?"}  (${a.metric ?? "?"}${a.condition ? ` ${a.condition.operator ?? ""} ${a.condition.threshold ?? ""}` : ""}, every ${a.interval ?? "?"}, ${a.configState ?? "?"})`;
+/** One incident in a line: when it opened (and closed), its rule, the value that fired */
+const incidentLine = (i: any) => `  ${String(i.openedAt ?? "?").slice(0, 16).replace("T", " ")}${i.closedAt ? ` to ${String(i.closedAt).slice(0, 16).replace("T", " ")}` : " (open)"}  ${i.status ?? "?"}  ${i.alertConfig?.severity ?? "?"}  ${i.alertConfig?.name ?? "?"} (${i.alertConfig?.metric ?? "?"})${Array.isArray(i.latestFiringMetadata?.firingCondition) && i.latestFiringMetadata.firingCondition[0] ? `  value ${i.latestFiringMetadata.firingCondition[0].firingValue}` : ""}`;
+
+/** alerts: the experience's analytics alert rules, or the incidents of the last days (read-only) */
+async function alertsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
+  const { universeId, via } = await universeTarget(ctx, options, query, true);
+  if (options.incidents) {
+    const days = options.days === undefined ? 7 : wholeOption(options.days, "days")!;
+    const r = await cloudCall(ctx, "alerts.incidents", { universeId, startTime: new Date(Date.now() - days * 86_400_000).toISOString() });
+    if (options.json) ctx.out(JSON.stringify(r, null, 2));
+    else ctx.out([`Universe ${universeId} (${via}): ${r.incidents.length ? `${r.incidents.length} alert incident${r.incidents.length === 1 ? "" : "s"} open at some time in the last ${days} days:` : `no alert incident in the last ${days} days.`}`, ...r.incidents.map(incidentLine)].join("\n"));
+    return EXIT.ok;
+  }
+  const r = await cloudCall(ctx, "alerts.list", { universeId, firing: options.firing });
+  if (options.json) ctx.out(JSON.stringify(r, null, 2));
+  else ctx.out([`Universe ${universeId} (${via}): ${r.alerts.length ? `${r.alerts.length} ${options.firing ? "firing " : ""}alert rule${r.alerts.length === 1 ? "" : "s"}:` : options.firing ? "no alert firing." : "no alert rule (Creator Hub, Analytics, Alerts makes them)."}`, ...r.alerts.map(alertLine)].join("\n"));
+  return EXIT.ok;
+}
+
 async function errorsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
   const { universeId, fromPlace } = await universeTarget(ctx, options, query, true);
   const days = options.days === undefined ? 3 : wholeOption(options.days, "days")!;
   const limit = options.limit === undefined ? 20 : positiveInt(options.limit, "limit")!;
-  const r = await cloudCall(ctx, "errors.list", { universeId, days, limit });
+  // The alerts firing now come with the errors when the key may read them; a refusal is one line, never the command's failure
+  const [r, firing] = await Promise.all([
+    cloudCall(ctx, "errors.list", { universeId, days, limit }),
+    cloudCall(ctx, "alerts.list", { universeId, firing: true }).then((a) => ({ alerts: a.alerts as any[] }), (e: Error) => ({ error: e.message })),
+  ]);
   const { folder, tree } = await productionTree(ctx, options, query, universeId);
   const alerted = await alertedErrors(ctx, fromPlace);
   const errors = (r.errors ?? []).map((e: any) => {
@@ -3298,9 +3422,12 @@ async function errorsCommand(ctx: ControlContext, options: Options, query: strin
     return { ...e, at: productionErrorAt(tree, folder, e), ...(alert ? { alert } : {}) };
   });
   if (options.json) {
-    ctx.out(JSON.stringify({ ...r, errors }, null, 2));
+    ctx.out(JSON.stringify({ ...r, errors, firingAlerts: firing }, null, 2));
     return EXIT.ok;
   }
+  // An experience with no analytics alerts at all (not enrolled) has nothing to say here
+  if ("error" in firing) { if (!/not enrolled/i.test(firing.error)) ctx.out(`Alerts firing now: not read (${firing.error.slice(0, 200)})`); }
+  else if (firing.alerts.length) ctx.out([`Alerts firing now (${ctx.info.command} alerts --incidents for their history):`, ...firing.alerts.map(alertLine)].join("\n"));
   ctx.out(`${r.kinds} kinds of error, ${r.total} in all, in universe ${universeId} since ${String(r.startTime).slice(0, 10)} (counted over the 100 most frequent kinds)${r.kinds > errors.length ? `; the ${errors.length} most frequent` : ""}:`);
   for (const e of errors) {
     const message = (e.message ?? "(no log kept for it in these days)").replace(/^.+?:\d+: /, "").split("\n")[0];
@@ -3842,6 +3969,78 @@ const isGuid = (s: string | undefined) => !!s && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a
  * game server's log of the same time (--server); or, with --search and no session, in how many of
  * up to SESSION_SAMPLE_MAX matching sessions the text appears
  */
+/** Seconds as "3 h 12 min" */
+function uptimeText(s: unknown): string {
+  if (typeof s !== "number" || !Number.isFinite(s) || s < 0) return "?";
+  if (s < 60) return `${Math.round(s)} s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  const h = Math.floor(s / 3600);
+  return h < 48 ? `${h} h ${Math.round((s % 3600) / 60)} min` : `${(s / 86400).toFixed(1)} d`;
+}
+
+/**
+ * crash-dumps: the live game's game server crash dumps (Experimental), or one of them whole.
+ * A dump is a server's (no job id, no player session): it lines up with a session only by place,
+ * version and time, which the hint line says how to ask
+ */
+async function crashDumpsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
+  if (options.dump !== undefined) {
+    const r = await cloudCall(ctx, "crashDumps.get", { dumpId: options.dump });
+    if (options.out !== undefined) {
+      const file = path.resolve(ctx.cwd, options.out);
+      fs.writeFileSync(file, JSON.stringify(r.dump, null, 2));
+      ctx.out(options.json ? JSON.stringify({ dumpId: r.dumpId, file }, null, 2) : `Crash dump ${r.dumpId}: ${file} (${Math.round(fs.statSync(file).size / 1024)} KB).`);
+      return EXIT.ok;
+    }
+    if (options.json) {
+      ctx.out(JSON.stringify(r, null, 2));
+      return EXIT.ok;
+    }
+    const dump = r.dump;
+    const lines = [`Crash dump ${r.dumpId}:`];
+    if (dump && typeof dump === "object" && !Array.isArray(dump)) {
+      for (const [k, v] of Object.entries(dump)) {
+        const text = JSON.stringify(v) ?? "null";
+        lines.push(`  ${k}: ${text.length <= 160 ? text : `${Array.isArray(v) ? `a list of ${v.length}` : typeof v === "object" && v ? `an object of ${Object.keys(v).length} keys` : typeof v}, ${fmtCount(text.length)} characters as JSON`}`);
+      }
+      lines.push(`The whole dump: ${ctx.info.command} crash-dumps --dump ${r.dumpId} --out <file.json>`);
+    } else lines.push(`  ${JSON.stringify(dump)?.slice(0, 2000)}`);
+    ctx.out(lines.join("\n"));
+    return EXIT.ok;
+  }
+  const target = await universeTarget(ctx, options, query, true);
+  const { universeId } = target;
+  const now = Date.now();
+  if ([options.days, options.hours, options.since].filter((x) => x !== undefined).length > 1) throw new UsageError("give one of --days, --hours or --since");
+  const startTime = options.since !== undefined ? options.since
+    : options.hours !== undefined ? windowStartHours(now, wholeOption(options.hours, "hours")!)
+    : options.days !== undefined ? windowStart(now, wholeOption(options.days, "days")!) : undefined;
+  const version = options.version === undefined ? undefined : wholeOption(options.version, "version");
+  const placeId = options.inPlace;
+  if (version !== undefined && placeId === undefined) throw new UsageError("--version needs --in-place <place id>: a version number is per place");
+  const limit = version !== undefined ? 100 : options.limit === undefined ? 25 : positiveInt(options.limit, "limit")!;
+  if (limit > 100) throw new UsageError("--limit is at most 100");
+  const offset = options.offset === undefined ? undefined : wholeOption(options.offset, "offset");
+  const r = await cloudCall(ctx, "crashDumps.list", { universeId, ...(placeId ? { placeId } : {}), ...(startTime ? { startTime } : {}), limit, ...(offset ? { offset } : {}) });
+  const dumps: any[] = version === undefined ? r.dumps : r.dumps.filter((d: any) => d.place_version === version);
+  if (options.json) {
+    ctx.out(JSON.stringify({ ...r, ...(version !== undefined ? { version, dumps } : {}), via: target.via }, null, 2));
+    return EXIT.ok;
+  }
+  const where = `${placeId ? `place ${placeId}` : "every place"}${version !== undefined ? ` version ${version}` : ""}${startTime ? ` since ${String(startTime).slice(0, 16).replace("T", " ")} UTC` : ""}`;
+  ctx.out(`Universe ${universeId} (${target.via}).`);
+  ctx.out(r.total === 0 || !dumps.length
+    ? `No game server crash dump for ${where}${version !== undefined && r.dumps.length ? ` among the ${r.dumps.length} newest read` : ""}.`
+    : `${fmtCount(r.total)} game server crash dump${r.total === 1 ? "" : "s"} for ${placeId ? `place ${placeId}` : "every place"}${startTime ? ` since ${String(startTime).slice(0, 16).replace("T", " ")} UTC` : ""}${version !== undefined ? `; ${dumps.length} of the ${r.dumps.length} read are version ${version}` : `; ${dumps.length} shown from ${r.offset}`}:`);
+  for (const d of dumps) ctx.out(`  ${d.dump_id}  ${String(d.timestamp ?? "?").slice(0, 19).replace("T", " ")}  place ${d.place_id ?? "?"} v${d.place_version ?? "?"}  engine ${d.engine_version ?? "?"}  up ${uptimeText(d.server_uptime)}`);
+  if (dumps.length) {
+    const d = dumps[0];
+    ctx.out(`One whole: ${ctx.info.command} crash-dumps --dump ${d.dump_id}. A dump is a game server's (no job or player session): the players' sessions of that version that crashed are ${ctx.info.command} play-sessions --in-place ${d.place_id ?? "<place>"} --version ${d.place_version ?? "<n>"} --crashed.`);
+    if (version === undefined && r.offset + r.dumps.length < r.total) ctx.out(`More: --offset ${r.offset + r.dumps.length}`);
+  }
+  return EXIT.ok;
+}
+
 async function sessionLogsCommand(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
   const sessionId = isGuid(args[0]) ? args[0] : undefined;
   const query = sessionId ? args[1] : args[0];
@@ -4240,9 +4439,12 @@ async function placeCommand(ctx: ControlContext, options: Options, args: string[
   const action = need(args[0], PLACE_USAGE);
   if (action === "info") {
     const place = await resolvePlace(ctx, args[1]);
+    // Roblox's side of the place, asked while Studio answers: it never fails nor holds up Studio's answer
+    const roblox = placeCloudState(ctx, place.placeId);
     const result = await studio(ctx, place, "placeInfo", {}, 15_000);
-    if (options.json) ctx.out(JSON.stringify(result, null, 2));
-    else ctx.out(placeInfoText(result));
+    const cloud = await roblox;
+    if (options.json) ctx.out(JSON.stringify({ ...result, ...cloud }, null, 2));
+    else ctx.out([placeInfoText(result), ...placeCloudLines(cloud)].join("\n"));
     return EXIT.ok;
   }
   if (action === "versions") {
@@ -4264,6 +4466,53 @@ async function placeCommand(ctx: ControlContext, options: Options, args: string[
     return EXIT.ok;
   }
   throw new UsageError(`usage: ${PLACE_USAGE}`);
+}
+
+/** How long get_place_info waits for Roblox's side of the place, from the start (Studio's own wait is as long) */
+const PLACE_CLOUD_WAIT_MS = 15_000;
+
+export interface PlaceCloudState {
+  /** The place's content safety status as Roblox exposes it, or why it could not be read */
+  moderation?: { status: Record<string, unknown> | null } | { error: string };
+  /** Who is in its Team Create session now, or why it could not be read */
+  teamCreate?: { members: { id: number; name?: string; displayName?: string }[]; more?: boolean } | { error: string };
+}
+
+/** Both reads at once, each capped; a refusal becomes its line's text, never a throw */
+async function placeCloudState(ctx: ControlContext, placeId: string): Promise<PlaceCloudState> {
+  const capped = (op: string, args: Record<string, unknown>) => Promise.race([
+    cloudCall(ctx, op, args, PLACE_CLOUD_WAIT_MS).then((r) => r, (e: Error) => ({ error: e.message })),
+    new Promise<{ error: string }>((resolve) => setTimeout(() => resolve({ error: `Roblox did not answer in ${PLACE_CLOUD_WAIT_MS / 1000} s` }), PLACE_CLOUD_WAIT_MS).unref()),
+  ]);
+  const [safety, team] = await Promise.all([capped("place.safety", { placeId }), capped("teamCreate.placeMembers", { placeId })]);
+  return {
+    moderation: "error" in safety ? { error: safety.error } : { status: safety.status ?? null },
+    teamCreate: "error" in team ? { error: team.error } : { members: team.members ?? [], ...(team.more ? { more: true } : {}) },
+  };
+}
+
+/** A safety status value in one short phrase */
+const statusValue = (v: unknown): string => (v === null || v === undefined ? "none" : typeof v === "object" ? JSON.stringify(v).slice(0, 200) : String(v));
+
+export function placeCloudLines(c: PlaceCloudState): string[] {
+  const lines: string[] = [];
+  const m = c.moderation;
+  if (m && "error" in m) lines.push(`Moderation status: not read (${m.error.slice(0, 300)})`);
+  else if (m) {
+    // Measured 19/12/26 on PA and the Astral copy: seven "...Blocked"/"...Restrictions" keys, each null when nothing holds
+    const entries = m.status ? Object.entries(m.status) : [];
+    const set = entries.filter(([, v]) => v !== null && v !== undefined && v !== false);
+    lines.push(!entries.length ? "Moderation status: Roblox reports nothing for this place"
+      : set.length ? `Moderation status: ${set.map(([k, v]) => `${k} ${statusValue(v)}`).join("; ")} (the rest of ${entries.map(([k]) => k).join(", ")} clear)`
+      : `Moderation status: nothing blocked (${entries.map(([k]) => k).join(", ")} all clear)`);
+  }
+  const t = c.teamCreate;
+  if (t && "error" in t) lines.push(`Team Create: not read (${t.error.slice(0, 300)})`);
+  else if (t) {
+    const who = t.members.map((u) => (u.displayName && u.name && u.displayName !== u.name ? `${u.displayName} (@${u.name}, ${u.id})` : `${u.name ?? u.displayName ?? "user"} (${u.id})`));
+    lines.push(who.length ? `In Team Create now: ${who.join(", ")}${t.more ? " and more" : ""}` : "In Team Create now: nobody");
+  }
+  return lines;
 }
 
 export function placeInfoText(r: any): string {

@@ -30,6 +30,9 @@ export interface LiveOptions {
   amount?: string;
   ttl?: string;
   sortKey?: string;
+  etag?: string;
+  keys?: string;
+  noValues?: boolean;
   priority?: string;
   count?: string;
   invisible?: string;
@@ -60,7 +63,7 @@ export const LIVE_USAGE: Record<(typeof LIVE_COMMANDS)[number], string> = {
   universe: "universe [get] [place] [--universe <id>] | universe set [place] [--universe <id>] --props=<json>",
   servers: "servers restart [place] [--universe <id>] [--places <id>,<id>] [--all-versions] [--bleed <minutes>]",
   message: "message publish <topic> [place] [--universe <id>] --message=<text>",
-  "memory-store": "memory-store map list <map> | map get|delete <map> <item> | map create|update <map> <item> --value=<json> --ttl <s> [--sort-key=<k>] [--upsert] | queue read <queue> [--count <n>] [--invisible <s>] | queue add <queue> --value=<json> --ttl <s> [--priority=<n>] | queue discard <queue> <read id> | flush [--test]   (each takes [place] last and --universe <id>)",
+  "memory-store": "memory-store map list <map> | map get|delete <map> <item> | map create|update <map> <item> --value=<json> --ttl <s> [--sort-key=<k>] [--upsert] | hash list <map> [--limit <n>] [--no-values] | hash get|delete <map> <item> | hash batch-get <map> --keys=<json list> | hash create|update <map> <item> --value=<json> --ttl <s> [--upsert] [--etag=<e>] | queue read <queue> [--count <n>] [--invisible <s>] | queue add <queue> --value=<json> --ttl <s> [--priority=<n>] | queue discard <queue> <read id> | flush [--test]   (each takes [place] last and --universe <id>)",
   leaderboard: "leaderboard list <store> | get|delete <store> <entry> | create|set <store> <entry> --value=<n> [--upsert] | increment <store> <entry> --amount=<n>   (each takes [place] last, --universe <id> and --scope <name>)",
   ban: "ban list [place] | ban get|lift <user id> [place] | ban set <user id> [place] [--duration <time>] [--display=<shown to them>] [--reason=<private>] [--keep-alts] | ban logs [place] [--user <id>]   (each takes --universe <id> and --in-place <place id>)",
 };
@@ -228,6 +231,52 @@ export async function liveCommand(deps: LiveDeps, options: LiveOptions, command:
         const key = options.sortKey === undefined ? {} : /^-?\d+(\.\d+)?$/.test(options.sortKey) ? { numericSortKey: Number(options.sortKey) } : { stringSortKey: options.sortKey };
         const r = await deps.cloudCall(action === "create" ? "sortedMapCreate" : "sortedMapUpdate", { universeId, map, item, value, ttlSeconds, ...key, ...(action === "update" && options.upsert ? { allowMissing: true } : {}) });
         print(r, () => `${action === "create" ? "Created" : "Set"} ${item} in sorted map "${map}" (approved in the dialog): ${JSON.stringify(r.value ?? value)}${r.expireTime ? `, expires ${when(r.expireTime)}` : ""}.`);
+        return 0;
+      }
+      throw new LiveUsage(`usage: ${usage}`);
+    }
+    if (kind === "hash") {
+      const map = need(args[2], usage);
+      const itemLine = (i: any) => `  ${i.id ?? String(i.path ?? "").split("/").pop()}  ${i.gone ? "(gone before its value was read)" : i.value === undefined ? "" : JSON.stringify(i.value)}${i.expireTime ? `  expires ${when(i.expireTime)}` : ""}`;
+      if (action === "list") {
+        const universeId = await universeOf(deps, options, args[3]);
+        const r = await deps.cloudCall("hashMapList", { universeId, map, limit: intOption(options.limit, "limit", 1, 200), pageToken: options.page, values: !options.noValues });
+        print(r, () => [r.items.length ? `Hash map "${map}" of experience ${universeId} (${r.items.length} key${r.items.length === 1 ? "" : "s"}, ${r.pagesRead} page${r.pagesRead === 1 ? "" : "s"} read):` : `Hash map "${map}" of experience ${universeId}: no key in ${r.pagesRead} page${r.pagesRead === 1 ? "" : "s"}${r.nextPageToken ? " (Roblox has more pages: an empty page is normal there)" : ""}.`,
+          ...r.items.map(itemLine), ...nextPage(r, `${q} memory-store hash list`)].join("\n"));
+        return 0;
+      }
+      if (action === "batch-get") {
+        let keys: unknown;
+        try {
+          keys = JSON.parse(options.keys ?? "");
+        } catch {
+          throw new LiveUsage(`--keys must be a JSON list of item keys, like --keys='["a","b"]'. Usage: ${usage}`);
+        }
+        const universeId = await universeOf(deps, options, args[3]);
+        const r = await deps.cloudCall("hashMapBatchGet", { universeId, map, keys });
+        print(r, () => [`Hash map "${map}" of experience ${universeId}: ${r.items.length} found${r.missing.length ? `, not found or expired: ${r.missing.join(", ")}` : ""}.`, ...r.items.map(itemLine)].join("\n"));
+        return 0;
+      }
+      const item = need(args[3], usage);
+      const universeId = await universeOf(deps, options, args[4]);
+      if (action === "get") {
+        const r = await deps.cloudCall("hashMapGet", { universeId, map, item });
+        print(r, () => `${item} = ${JSON.stringify(r.value)}${r.expireTime ? `, expires ${when(r.expireTime)}` : ""}${r.etag ? `, etag ${r.etag}` : ""}`);
+        return 0;
+      }
+      if (action === "delete") {
+        const r = await deps.cloudCall("hashMapDelete", { universeId, map, item });
+        print(r, () => `Deleted ${item} from hash map "${map}" (approved in the dialog).`);
+        return 0;
+      }
+      if (action === "create" || action === "update") {
+        const value = jsonValue(options.value, usage);
+        const ttlSeconds = intOption(options.ttl, "ttl", 1, 3_888_000);
+        if (ttlSeconds === undefined) throw new LiveUsage("--ttl <seconds> is required: how long the item lives (at most 3888000, 45 days)");
+        const r = await deps.cloudCall(action === "create" ? "hashMapCreate" : "hashMapUpdate", {
+          universeId, map, item, value, ttlSeconds, ...(action === "update" && options.upsert ? { allowMissing: true } : {}), ...(action === "update" && options.etag ? { etag: options.etag } : {}),
+        });
+        print(r, () => `${action === "create" ? "Created" : "Set"} ${item} in hash map "${map}" (approved in the dialog): ${JSON.stringify(r.value ?? value)}${r.expireTime ? `, expires ${when(r.expireTime)}` : ""}.`);
         return 0;
       }
       throw new LiveUsage(`usage: ${usage}`);

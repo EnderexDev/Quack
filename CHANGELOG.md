@@ -6,6 +6,18 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Added
+
+- Roblox's new Open Cloud APIs of December 2026 (all marked Experimental by Roblox), every one read-only unless said:
+  - `memory_store_hash_map` (MCP) and `quack memory-store hash` (CLI): a MemoryStore hash map's keys and values (list pages on past the empty pages Roblox sends and counts each key once), one item, or up to 200 in one read. Create, update and delete are writes that ask in the app like the sorted map's; an update carries the version of the value the popup showed, so a change made in between is refused instead of overwritten.
+  - `get_place_info` adds two lines from Roblox: the place's moderation status (what is blocked, if anything) and who is in its Team Create session now. Neither one slows down or fails Studio's answer.
+  - `production_crash_dumps` (MCP) and `quack crash-dumps` (CLI): the game servers' crash dumps (when, place, version, engine, uptime), and one dump whole. A dump has no player session, so it points at the crashed sessions of the same version in `production_sessions`. Not yet checked against Roblox itself: the Creator Hub does not offer its permission (`universe.crash-dump:read`) for API keys yet.
+  - `analytics_live_events` (MCP) and `quack analytics live` (CLI): the newest events TelemetryService sent, seconds after they happen, instead of the 1 to 2 hours the hourly numbers wait.
+  - `analytics_insights` (MCP) and `quack analytics insights|summary` (CLI): Roblox's insights on the experience, one in detail, its benchmark scorecard and the written summary of metric queries.
+  - `production_alerts` (MCP) and `quack alerts` (CLI): the experience's analytics alert rules and the incidents of the last days; `production_errors` lists the alerts firing now first.
+  - `localization info` shows the automatic translation quota left this month and in the bank, and a push shows it in its plan and popup before spending it.
+  - `cloud_permissions` names the permission each of these needs.
+
 ### Changed
 
 - The queue labels a completed job that ran no checks as `NO CHECKS` in the terminal, even if a conditional check appears in its source.

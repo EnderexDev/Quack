@@ -218,7 +218,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "production_errors",
-    description: "The live game's errors, most frequent first (Roblox's Error Reporting, read-only, run by Quack's hub with its key, which needs universe.analytics:read): each one's count over the last days, client or server, its message and stack, and the script file and line it points at in the place's synced folder. An error Quack's new-error alert holds for the place (not dismissed in the app) gets a line more: the version it first appeared in and, for a client error, an example play session whose log holds it (device, version, how it ended, its id for production_session_logs), or how many sessions were read looking for one. Start a production bug hunt here.",
+    description: "The live game's errors, most frequent first (Roblox's Error Reporting, read-only, run by Quack's hub with its key, which needs universe.analytics:read): each one's count over the last days, client or server, its message and stack, and the script file and line it points at in the place's synced folder. An error Quack's new-error alert holds for the place (not dismissed in the app) gets a line more: the version it first appeared in and, for a client error, an example play session whose log holds it (device, version, how it ended, its id for production_session_logs), or how many sessions were read looking for one. The experience's analytics alerts firing now come first (universe.analytics.alert:read; production_alerts for their rules and incidents). Start a production bug hunt here.",
     inputSchema: {
       type: "object",
       properties: {
@@ -260,6 +260,31 @@ export const TOOLS: Tool[] = [
       },
     },
     argv: (args) => ["session-logs", ...text(args, "sessionId"), ...text(args, "place"), ...option(args, "search", "search"), ...flagIf(args, "server", "server"), ...option(args, "severity", "severity"), ...sessionFilterArgv(args), ...number(args, "limit", "--limit")],
+  },
+  {
+    name: "production_crash_dumps",
+    description: "The live game's game server crash dumps (Roblox Observability, Experimental, read-only, run by Quack's hub with its key, which needs universe.crash-dump:read): how many, and per dump its id, when, place, place version, engine version and how long the server had run. dumpId reads one dump whole (its top-level keys and sizes; out writes the whole JSON to a file). A dump is a game server's: it carries no job id and no player session, so it lines up with production_sessions only by place, version and time (the answer names the play-sessions call for the crashed sessions of that version). version needs inPlace (a version number is per place) and filters the newest 100. With no place and no universe: the place of the folder the AI runs in.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...placeProp,
+        universe: { type: "string", description: "The experience (universe) id, instead of the place" },
+        inPlace: { type: "string", description: "Only this place's dumps (default every place of the experience)" },
+        version: { type: "number", description: "With inPlace: only this place version" },
+        days: { type: "number", description: "Dumps of the last days" },
+        hours: { type: "number", description: "Instead of days: dumps of the last hours" },
+        since: { type: "string", description: "Instead of days or hours: dumps from this ISO time on" },
+        limit: { type: "number", description: "Dumps listed (default 25, at most 100)" },
+        offset: { type: "number", description: "Skip this many (the list pages by offset)" },
+        dumpId: { type: "string", description: "One dump whole, by the id the list gave" },
+        out: { type: "string", description: "With dumpId: write the whole dump's JSON to this file" },
+      },
+    },
+    argv: (args) => {
+      if (args.dumpId !== undefined) return ["crash-dumps", ...option(args, "dumpId", "dump"), ...option(args, "out", "out")];
+      return ["crash-dumps", ...text(args, "place"), ...(args.universe !== undefined ? [`--universe=${String(args.universe)}`] : []), ...option(args, "inPlace", "in-place"), ...number(args, "version", "--version"),
+        ...number(args, "days", "--days"), ...number(args, "hours", "--hours"), ...option(args, "since", "since"), ...number(args, "limit", "--limit"), ...number(args, "offset", "--offset")];
+    },
   },
   {
     name: "probe",
@@ -1095,7 +1120,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "get_place_info",
-    description: "The place open in Studio: its place and experience ids, saved version, owner, published name and description, whether Studio is in edit mode or a play, StreamingEnabled and gravity.",
+    description: "The place open in Studio: its place and experience ids, saved version, owner, published name and description, whether Studio is in edit mode or a play, StreamingEnabled and gravity. Two lines more from Roblox (Open Cloud, Experimental, run by Quack's hub with its key; each one read at once with Studio and capped at 15 s, and a refusal only says why on its line): the place's moderation (content safety) status (universe.place:read) and who is in its Team Create session now (legacy-team-collaboration:manage).",
     inputSchema: { type: "object", properties: { ...placeProp } },
     argv: (args) => ["place", "info", ...text(args, "place")],
   },
@@ -1306,7 +1331,7 @@ export const TOOLS: Tool[] = [
   }),
   {
     name: "localization",
-    description: "A universe's auto-localization table through Open Cloud (run by Quack's hub, which holds the key). Read: info (entries of the 10,000 the table holds, untranslated, settings), dump (every entry to a .json file, the copy to keep before a delete), lint (a translations file checked alone: placeholders, RichText tags, icons, redeem codes, the 300-character limit, locales; no Roblox call), check (one string's latest translation per locale), langs (which languages get automatic translation). Write, each asking the user in Quack's app and running only after their Accept, only when the user asked: push (adds a JSON array's English strings the table lacks, untranslated; automatic translation then fills them and spends the universe's translation quota), delete (removes those entries and their translations, no undo; a deleted string cannot be added back as it was), translate ({ \"<English source>\": { \"<locale>\": \"<text>\" } }, checked as lint does first; spends no quota and Roblox never overwrites it), langs with changes (automatic translation on or off per language). dryRun on push, delete and translate only reports what would happen.",
+    description: "A universe's auto-localization table through Open Cloud (run by Quack's hub, which holds the key). Read: info (entries of the 10,000 the table holds, untranslated, settings, and the automatic translation quota left this month and in the bank, which needs universe.localization:read), dump (every entry to a .json file, the copy to keep before a delete), lint (a translations file checked alone: placeholders, RichText tags, icons, redeem codes, the 300-character limit, locales; no Roblox call), check (one string's latest translation per locale), langs (which languages get automatic translation). Write, each asking the user in Quack's app and running only after their Accept, only when the user asked: push (adds a JSON array's English strings the table lacks, untranslated; automatic translation then fills them and spends the universe's translation quota, which its plan and dialog show first), delete (removes those entries and their translations, no undo; a deleted string cannot be added back as it was), translate ({ \"<English source>\": { \"<locale>\": \"<text>\" } }, checked as lint does first; spends no quota and Roblox never overwrites it), langs with changes (automatic translation on or off per language). dryRun on push, delete and translate only reports what would happen.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1359,6 +1384,66 @@ export const TOOLS: Tool[] = [
       }
       throw new ToolInputError("action must be info, dump, push, delete, translate, lint, check or langs");
     },
+  },
+  {
+    name: "analytics_live_events",
+    description: "The newest events TelemetryService sent for a universe, seconds after they happened (Roblox's live stats, Experimental, read-only, run by Quack's hub with its key, which needs universe.analytics:read): each one's time and data. The hourly numbers of analytics_query wait 1 to 2 hours: this is the proof a new event arrives right after a deploy. eventType custom (default), economy, progression or journey.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        universeId: { type: "string" },
+        eventType: { type: "string", enum: ["custom", "economy", "progression", "journey"] },
+        limit: { type: "number", description: "Events at most (default 100, at most 1000)" },
+        pageToken: { type: "string", description: "The nextPageToken of the page before" },
+      },
+      required: ["universeId"],
+    },
+    argv: (args) => ["analytics", "live", universeIdArg(args), ...option(args, "eventType", "type"), ...number(args, "limit", "--limit"), ...option(args, "pageToken", "page")],
+  },
+  {
+    name: "analytics_insights",
+    description: "Roblox's insights on a universe (Experimental, read-only, run by Quack's hub with its key, which needs universe.analytics:read): list (newest first, filtered by types like BENCHMARK, PERCENT_CHANGE, PERIOD_HIGH, EXPERIENCE_QUALITY, SUMMARY_REPORT, PLAYER_FEEDBACK_REPORT), detail of one by id, scorecard (where the universe ranks on a metric against similar experiences, percentiles; metric \"all\" for every one), and summary (Roblox's written summary of metric queries: input { startUtcTime, endUtcTime, queries, pageKey }; done false means ask again). Snoozing an insight is left out.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        universeId: { type: "string" },
+        action: { type: "string", enum: ["list", "detail", "scorecard", "summary"] },
+        types: { type: "array", items: { type: "string" }, description: "list: insight types (BENCHMARK, PERCENT_CHANGE...)" },
+        limit: { type: "number", description: "list: 1 to 100 (default 20)" },
+        cursor: { type: "string", description: "list: the nextCursor of the page before" },
+        id: { type: "string", description: "detail: the insight's id" },
+        metric: { type: "string", description: "scorecard: the metric (default all)" },
+        input: { type: "object", description: "summary: { startUtcTime, endUtcTime, queries, pageKey }" },
+      },
+      required: ["universeId"],
+    },
+    argv: (args) => {
+      const a = args.action === undefined ? "list" : String(args.action);
+      if (!["list", "detail", "scorecard", "summary"].includes(a)) throw new ToolInputError("action must be list, detail, scorecard or summary");
+      const head = ["analytics", a === "summary" ? "summary" : "insights", universeIdArg(args)];
+      if (a === "detail") return [...head, ...option(args, "id", "id")];
+      if (a === "scorecard") return [...head, `--scorecard=${typeof args.metric === "string" && args.metric ? args.metric : "all"}`];
+      if (a === "summary") {
+        if (!args.input || typeof args.input !== "object" || Array.isArray(args.input)) throw new ToolInputError("input must be an object");
+        return [...head, `--body=${JSON.stringify(args.input)}`];
+      }
+      return [...head, ...(Array.isArray(args.types) && args.types.length ? option({ types: args.types }, "types", "type") : []), ...number(args, "limit", "--limit"), ...option(args, "cursor", "cursor")];
+    },
+  },
+  {
+    name: "production_alerts",
+    description: "The live game's analytics alerts (Experimental, read-only, run by Quack's hub with its key, which needs universe.analytics.alert:read): the alert rules (name, metric, condition, severity, whether firing now; firing: true keeps only those), or with incidents: true the incidents open at any time in the last days (default 7), each with when it opened and closed, its rule and the value that fired. Making, changing and deleting alerts are left out (the Creator Hub does them). With no place and no universe: the place of the folder the AI runs in.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...placeProp,
+        universe: { type: "string", description: "The experience (universe) id, instead of the place" },
+        firing: { type: "boolean" },
+        incidents: { type: "boolean" },
+        days: { type: "number", description: "incidents: the last days (default 7)" },
+      },
+    },
+    argv: (args) => ["alerts", ...text(args, "place"), ...(args.universe !== undefined ? [`--universe=${String(args.universe)}`] : []), ...flagIf(args, "firing", "firing"), ...flagIf(args, "incidents", "incidents"), ...number(args, "days", "--days")],
   },
   {
     name: "analytics_query",
@@ -1684,6 +1769,42 @@ function LIVE_TOOLS(): Tool[] {
         if (args.value === undefined) throw new ToolInputError("value is required");
         if (args.sortKey !== undefined && typeof args.sortKey !== "number" && typeof args.sortKey !== "string") throw new ToolInputError("sortKey must be a number or a string");
         return [...out, ...flag(args, "value", "value", "json"), ...number(args, "ttlSeconds", "--ttl"), ...(args.sortKey !== undefined ? [`--sort-key=${args.sortKey}`] : []), ...(a === "update" ? bool(args, "upsert", "upsert") : [])];
+      },
+    },
+    {
+      name: "memory_store_hash_map",
+      description: `A live experience's MemoryStore hash map (Experimental). list (keys page after page past the empty pages Roblox may send, each key once, with their values unless values: false), get and batchGet (up to 200 keys in one read) read; create, update (upsert: create if missing) and delete are writes. ${WRITE_NOTE} value: any JSON value but null (32 KB at most); ttlSeconds: how long it lives (1 to 3888000, 45 days), required to create or update. An update carries the etag of the value the dialog showed (or the one given), so a change in between makes Roblox refuse it instead of overwriting it; an etag cannot go with upsert.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "get", "batchGet", "create", "update", "delete"] },
+          map: { type: "string", description: "The hash map's name" },
+          item: { type: "string", description: "The item's key (get, create, update, delete)" },
+          keys: { type: "array", items: { type: "string" }, description: "batchGet: 1 to 200 keys" },
+          value: { description: "create/update: the item's value (any JSON but null)" },
+          ttlSeconds: { type: "number" },
+          upsert: { type: "boolean" },
+          etag: { type: "string", description: "update: refuse unless the item's etag is still this" },
+          values: { type: "boolean", description: "list: false lists keys only (default true: one more read for the values)" },
+          limit: { type: "number", description: "list: keys at most (default 20, at most 200)" },
+          pageToken: { type: "string", description: "list: the nextPageToken of the list before" },
+          ...target,
+        },
+        required: ["action", "map"],
+      },
+      argv: (args) => {
+        const a = action(args, ["list", "get", "batchGet", "create", "update", "delete"]);
+        const head = ["memory-store", "hash", a === "batchGet" ? "batch-get" : a, ...text(args, "map", true)];
+        if (a === "list") return [...head, ...universe(args), ...number(args, "limit", "--limit"), ...(typeof args.pageToken === "string" && args.pageToken ? [`--page=${args.pageToken}`] : []), ...(args.values === false ? ["--no-values"] : [])];
+        if (a === "batchGet") {
+          if (!Array.isArray(args.keys) || !args.keys.length || args.keys.some((k) => typeof k !== "string")) throw new ToolInputError("keys must be a list of item keys");
+          return [...head, ...universe(args), `--keys=${JSON.stringify(args.keys)}`];
+        }
+        const out = [...head, ...text(args, "item", true), ...universe(args)];
+        if (a === "get" || a === "delete") return out;
+        if (args.value === undefined || args.value === null) throw new ToolInputError("value is required (any JSON but null)");
+        if (args.etag !== undefined && a !== "update") throw new ToolInputError("etag goes with update only");
+        return [...out, ...flag(args, "value", "value", "json"), ...number(args, "ttlSeconds", "--ttl"), ...(a === "update" ? bool(args, "upsert", "upsert") : []), ...(a === "update" ? flag(args, "etag", "etag", "string") : [])];
       },
     },
     {

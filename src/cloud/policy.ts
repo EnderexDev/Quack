@@ -47,7 +47,7 @@ export const WRITE_KINDS: readonly WriteKind[] = [
   { id: "luau", ops: ["luauRun", "gameServerRun"] },
   { id: "teamCreate", ops: ["gameServerJoinTeamCreate", "gameServerStopTeamCreate"] },
   { id: "datastore", ops: ["dsSet", "dsIncrement", "dsDelete", "leaderboardCreate", "leaderboardUpdate", "leaderboardIncrement", "leaderboardDelete"] },
-  { id: "memorystore", ops: ["sortedMapCreate", "sortedMapUpdate", "sortedMapDelete", "queueRead", "queueAdd", "queueDiscard", "memoryStoreFlush"] },
+  { id: "memorystore", ops: ["sortedMapCreate", "sortedMapUpdate", "sortedMapDelete", "hashMapCreate", "hashMapUpdate", "hashMapDelete", "queueRead", "queueAdd", "queueDiscard", "memoryStoreFlush"] },
   { id: "messaging", ops: ["messagePublish"] },
   { id: "servers", ops: ["serversRestart"] },
   { id: "config", ops: ["configPublish"] },
