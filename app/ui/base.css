@@ -1,8 +1,9 @@
 /*
   Quack app styles, on Quackify's look (its src/styles/tokens.css, as Wyll and Quack Time use it):
   a near-black page under a soft aura, glass panels with hairline edges, neutral surfaces in
-  white at low alpha, pills, one easing curve. The brand colour (yellow, green in Quack Dev) is
-  kept for the logo and the screen's main action or state; everything else is neutral.
+  white at low alpha, pills, one easing curve. The accent (amber, the same in Quack Dev) is kept
+  for the screen's main action or state, the open item of a navigation and the focus ring; the
+  logo's gold is the brand's own; everything else is neutral.
 
   The styles are split by owner, linked by index.html and tray.html in this order (a later file
   wins a tie): base.css (fonts, tokens, page), kit.css (the pieces shared with the other Quack
@@ -36,8 +37,12 @@
   --text-soft: #d8d5cd;
   --muted: #9a978f;
   --faint: #6b6861;
-  /* The brand: the logo, the main action and the main state of a screen (green in Quack Dev) */
-  --brand-300: #ffe48a; --brand-400: #ffd84d; --brand-500: #ffb800; --brand-end: #ff8a0f; --brand-ink: #1a1400;
+  /* The accent (Astra 6.3, 19/12/26, the same in Quack Dev): amber on the screen's main action,
+     the open item of a navigation and the focus ring; orange only in depth (a filled button's
+     lower edge, the aura). The filled button's text is near black (10.8:1 on #ffbe32) */
+  --brand-300: #ffd577; --brand-400: #ffbe32; --brand-500: #f5a623; --brand-end: #ff8a0f; --brand-ink: #17181c;
+  /* Its states: hover lighter, pressed deeper, a picked item's faint wash */
+  --brand-hover: #ffca55; --brand-press: #eba01c; --brand-soft: color-mix(in srgb, var(--brand-400) 13%, transparent);
   /* The wordmark's gradient, top to bottom (Figma "Quack - Logo", lockup "quack-lockup-ouro") */
   --word-1: #fff6c8; --word-2: #ffcc1f; --word-3: #b87400;
   /* States: strong against the dark so a glance tells them apart */
@@ -60,10 +65,9 @@
   --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
   color-scheme: dark;
 }
-/* Quack Dev wears green where Official wears yellow, so the two apps tell apart by colour alone
-   (common.js sets the class; the same greens are in app/scripts/icons.mjs and the plugin) */
-html.dev { --brand-300: #a8f29c; --brand-400: #5ee36a; --brand-500: #2fbf4a; --brand-end: #1fa88c; --brand-ink: #0f3d16;
-  --word-1: #f0ffe8; --word-2: #5ee36a; --word-3: #1f8a3a; }
+/* Quack Dev wears the same palette and the gold wordmark: its logo's green code badge
+   (logo-dev.svg) and the "Dev" tag beside the name (controls.css html.dev .brand::after) tell
+   it apart. common.js sets html.dev */
 
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
@@ -93,7 +97,7 @@ body {
   -webkit-font-smoothing: antialiased; user-select: none; overflow: hidden;
 }
 ::selection { background: var(--brand-400); color: var(--brand-ink); }
-:focus-visible { outline: 2px solid color-mix(in srgb, var(--brand-400) 80%, transparent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--brand-400); outline-offset: 2px; }
 ::-webkit-scrollbar { width: 0.75rem; height: 0.75rem; }
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border: 0.1875rem solid transparent; background-clip: padding-box; border-radius: 0.5rem; }
 ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.28); }

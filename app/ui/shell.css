@@ -49,6 +49,10 @@
 .rail svg { width: 1.1875rem; height: 1.1875rem; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .rail svg .dots { stroke-width: 2.4; }
 .rail .gear svg { stroke-width: 2.2; }
+/* The screen open (Astra 6.3, 19/12/26): an amber icon on a faint amber wash, and an amber bar on
+   the panel's edge beside it, in place of the kit's white square */
+.rail .kit-rail-item.on { background: var(--brand-soft); color: var(--brand-400); }
+.rail .kit-rail-item.on::before { content: ""; position: absolute; left: -0.6875rem; top: 0.625rem; bottom: 0.625rem; width: 0.1875rem; border-radius: 0 var(--r-pill) var(--r-pill) 0; background: var(--brand-400); }
 /* A count that needs the user (conflicts, findings), on the icon's corner, in the old tab
    counter's colours: the warning colour, dark figures; a ring of the panel's colour sets it apart */
 .navlink .n { position: absolute; top: -0.25rem; right: -0.3125rem; display: inline-grid; place-items: center; min-width: 1.1875rem; height: 1.1875rem; padding: 0 0.3125rem;
@@ -93,7 +97,10 @@
 .side .game { background: transparent; color: var(--muted); min-height: 2.625rem; padding: 0 0.75rem; border-radius: 0.75rem; border: 1px solid transparent; }
 .side .game b { font-weight: 600; }
 .side .game:hover { background: var(--surface-2); color: var(--text); }
-.side .game.sel { background: var(--surface-2); border-color: var(--line); color: var(--text); }
+/* The game picked: the navigation's faint amber wash and a short amber bar at its left edge */
+.side .game { position: relative; }
+.side .game.sel { background: var(--brand-soft); border-color: transparent; color: var(--text); }
+.side .game.sel::before { content: ""; position: absolute; left: 0.25rem; top: 0.75rem; bottom: 0.75rem; width: 0.1875rem; border-radius: var(--r-pill); background: var(--brand-400); }
 .side > .grow { min-height: 0.75rem; }
 .side-add { flex: none; display: flex; align-items: center; justify-content: center; min-height: 2.5rem; border-radius: 0.75rem; border: 1.5px dashed var(--line-strong);
   color: var(--muted); font-size: 0.8125rem; font-weight: 600; transition: border-color var(--t-fast), color var(--t-fast); }

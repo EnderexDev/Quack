@@ -86,12 +86,16 @@
    height cap */
 .view.analysis { gap: var(--kit-gap); }
 /* The tab row sits over the view's scroll and never scrolls away. The settings index's look laid
-   flat (views-settings.css .set-index): muted text, the lit one on a neutral surface, no brand
-   color. The per-game chips (.etabs) are a level below it, inside the errors card */
+   flat (views-settings.css .set-index): muted text, the open one on the navigation's faint amber
+   wash with an amber bar under its label (Astra 6.3, 19/12/26). The per-game chips (.etabs) are a
+   level below it, inside the errors card, and stay neutral */
 .atabs { flex: none; display: flex; flex-wrap: wrap; gap: 0.25rem; margin-bottom: var(--kit-gap); }
 .atab { display: inline-flex; align-items: center; gap: 0.5rem; height: 2.25rem; padding: 0 0.875rem; border-radius: 0.75rem; color: var(--muted); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; transition: background-color var(--t-fast), color var(--t-fast); }
-.atab:hover, .atab.on { background: var(--surface-2); color: var(--text); }
-.atab:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.atab { position: relative; }
+.atab:hover { background: var(--surface-2); color: var(--text); }
+.atab.on { background: var(--brand-soft); color: var(--text); }
+.atab.on::before { content: ""; position: absolute; left: 0.875rem; right: 0.875rem; bottom: 0.25rem; height: 0.125rem; border-radius: var(--r-pill); background: var(--brand-400); }
+.atab:focus-visible { outline: 2px solid var(--brand-400); outline-offset: 2px; }
 .atab-count { flex: none; min-width: 1.125rem; height: 1.125rem; padding: 0 0.3125rem; border-radius: var(--r-pill); background: var(--surface-3); color: var(--text); font-size: 0.6875rem; line-height: 1.125rem; text-align: center; }
 .atab-count.bad { background: var(--bad); color: #fff; }
 .analysis .apanel { flex: none; overflow: visible; }

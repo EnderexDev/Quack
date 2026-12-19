@@ -282,11 +282,13 @@ test("app: the Analysis screen draws its three cards under a tab row, with count
   assert.match(tabs, /ArrowRight: at === last \? 0 : at \+ 1, ArrowLeft: at === 0 \? last : at - 1, Home: 0, End: last/);
   // No count at zero
   assert.match(tabs, /counts\[key\]\.classList\.toggle\("hidden", !shown\);/);
-  // The kit's neutral look, no brand color on the row
+  // Neutral on hover; the open tab in the navigation's amber (Astra 6.3, 19/12/26: a faint wash
+  // and a bar under it), never a filled brand button
   const css = read("ui", "views-merges.css");
   assert.match(css, /\.atabs \{ flex: none;/);
-  assert.match(css, /\.atab:hover, \.atab\.on \{ background: var\(--surface-2\); color: var\(--text\); \}/);
-  assert.doesNotMatch(css.slice(css.indexOf(".atabs {"), css.indexOf(".atab-count.bad")), /yellow|--brand|--accent/);
+  assert.match(css, /\.atab:hover \{ background: var\(--surface-2\); color: var\(--text\); \}/);
+  assert.match(css, /\.atab\.on \{ background: var\(--brand-soft\); color: var\(--text\); \}/);
+  assert.doesNotMatch(css.slice(css.indexOf(".atabs {"), css.indexOf(".atab-count.bad")), /yellow|--brand-500|--brand-ink/);
   // The field's hairline now under it, over the per-game tabs
   assert.match(css, /\.elink \{[^}]*border-bottom: 1px solid var\(--line\);/);
   // The off text no longer points down the page

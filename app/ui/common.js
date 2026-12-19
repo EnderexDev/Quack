@@ -47,7 +47,7 @@ export const api = {
 };
 export { invoke, listen };
 
-// Dev wears green instead of yellow (html.dev in base.css). Both windows start hidden, so the
+// Dev wears its badge and a "Dev" tag (html.dev in base.css and controls.css). Both windows start hidden, so the
 // class is on before anything shows.
 document.documentElement.classList.toggle("dev", appInfo.flavor === "dev");
 

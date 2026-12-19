@@ -29,7 +29,10 @@
 .set-index button { flex: none; height: 2.25rem; padding: 0 0.75rem; border-radius: 0.75rem; text-align: left; color: var(--muted); font-size: 0.8125rem; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color var(--t-fast), color var(--t-fast), opacity var(--t-fast); }
 .set-index button:hover { background: var(--surface-2); color: var(--text); }
-.set-index button.on { background: var(--surface-2); color: var(--text); }
+/* The section lit: the navigation's faint amber wash and a short amber bar at its left edge */
+.set-index button { position: relative; }
+.set-index button.on { background: var(--brand-soft); color: var(--text); }
+.set-index button.on::before { content: ""; position: absolute; left: 0.25rem; top: 0.625rem; bottom: 0.625rem; width: 0.1875rem; border-radius: var(--r-pill); background: var(--brand-400); }
 /* A section the search hid: still there to click, quieter */
 .set-index button.set-out { opacity: .35; }
 .set-list { min-height: 0; display: flex; flex-direction: column; gap: var(--kit-gap); padding-bottom: 0.25rem; }

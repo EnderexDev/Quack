@@ -2,7 +2,7 @@
 // the example data of fixtures.js, so app/ui runs in a plain browser with no app, no hub and no
 // Studio. An unknown command or path rejects loudly. Classic script, loaded before the modules.
 //
-// The page's URL picks the state: ?flavor=dev (green), &lang=pt, &update=1.0.41 (an update
+// The page's URL picks the state: ?flavor=dev (the badge and the Dev tag), &lang=pt, &update=1.0.41 (an update
 // ready), &rule=1 (the rule notice), &hubOld=1 (an outdated hub), &offline=1 (no hub),
 // &paused=1, &aiChoose=1 (the two banners over a game), &refused=1 (a Studio turned away),
 // &noGames=1, &onboarding=1 (a first run: no game, the tour never finished), &approval=1 (a write waiting for the user), &choice=folder|setup (a connection

@@ -6,6 +6,11 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Changed
+
+- The app's accent is now amber: the main button of each screen (near-black text on amber), the open screen in the icon bar, the picked game, the Settings index and the Analysis tabs (a faint amber wash and a bar beside the item), and the focus ring. Hover and pressed states are lighter and deeper amber. The gold logo and wordmark stay as they were.
+- Quack Dev uses the same amber as Quack instead of green, keeps the gold wordmark, and shows a "Dev" tag beside the name in the window and the tray panel, next to the green code badge on its logo.
+
 ## [1.0.61] - 2026-12-17
 
 ### Added
