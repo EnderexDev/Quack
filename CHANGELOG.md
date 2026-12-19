@@ -8,6 +8,7 @@ has release notes with the details and the source commits.
 
 ### Changed
 
+- The queue labels a completed job that ran no checks as `NO CHECKS` in the terminal, even if a conditional check appears in its source.
 - Studio gives an idle lock back after one minute when someone is waiting. The queue allows up to five seconds to group jobs from multiple sessions, keeping the usual 2.5 seconds for a single session.
 - Starting a play checks the specs reached by changed scripts and tests. A deletion or unavailable Git diff runs the full suite. Quack Test also keeps its ready process when a sourcemap rewrite leaves the instance tree unchanged.
 

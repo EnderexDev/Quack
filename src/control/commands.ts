@@ -4673,7 +4673,9 @@ export function queueText(q: any): string {
 
 /** A verdict as the CLI prints it */
 export function verdictText(r: any): string {
-  const lines = [`${r.pass ? "PASS" : r.infra ? "INFRA" : r.dropped ? "DROPPED" : "FAIL"}  ${r.name}${r.play ? `  (${r.play})` : ""}`];
+  const checked = Object.values<any>(r.phases ?? {}).some(p => p.checks?.length);
+  const status = r.pass ? (checked ? "PASS" : "NO CHECKS") : r.infra ? "INFRA" : r.dropped ? "DROPPED" : "FAIL";
+  const lines = [`${status}  ${r.name}${r.play ? `  (${r.play})` : ""}`];
   if (r.dropped) lines.push(`  ${r.dropped}`);
   if (r.reason) lines.push(`  reason: ${r.reason}`);
   if (r.infra) lines.push("  not a verdict on the job: Studio, the daemon or the play failed (retried first). Submit again once the reason is gone.");

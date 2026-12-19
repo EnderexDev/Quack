@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { verdictText } from "../control/commands.js";
 import { fnv1a, inferJobFiles, jobFingerprint, planGroups, playTestFiles } from "../queue/disk.js";
 import { RUNNER, StudioLock, rankWaiters, type GrantRecord, type Waiter } from "../queue/lock.js";
 import { PRELUDE } from "../queue/prelude.js";
@@ -12,6 +13,13 @@ import { DEFAULT_SETTINGS, effectiveSettings, loadSettings, saveSettings, type Q
 import { removeDir } from "./removeDir.js";
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+test("the verdict distinguishes a completed job that skipped all its checks", () => {
+  const job = { name: "profile", pass: true, phases: { check: { checks: [] } } };
+  assert.match(verdictText(job), /^NO CHECKS  profile/);
+  assert.match(verdictText({ ...job, pass: false }), /^FAIL  profile/);
+  assert.match(verdictText({ ...job, phases: { client: { checks: [{ ok: true }] } } }), /^PASS  profile/);
+});
 
 test("worktree jobs and play tests include committed, staged and open changes", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "queue-diff-"));
