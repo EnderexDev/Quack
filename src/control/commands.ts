@@ -2043,7 +2043,7 @@ async function runLuau(ctx: ControlContext, options: Options, command: string, q
 }
 
 /**
- * Quack Test before a play (the playTests setting, his call 23/11/26): every spec of the folder
+ * Quack Test before a play (the playTests setting, his call 23/11/26): affected specs of the folder
  * that plays, run in the hub while Studio starts the play. Resolves the warning to print after the
  * play's own answer, "" when they all pass, the setting is off, there are no specs, or the hub
  * cannot run them. Never a reason not to play

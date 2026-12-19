@@ -4,14 +4,60 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fnv1a, jobFingerprint, planGroups } from "../queue/disk.js";
+import { fnv1a, inferJobFiles, jobFingerprint, planGroups, playTestFiles } from "../queue/disk.js";
 import { RUNNER, StudioLock, rankWaiters, type GrantRecord, type Waiter } from "../queue/lock.js";
 import { PRELUDE } from "../queue/prelude.js";
-import { PlaceQueue, queueDir, type StudioPort, type Verdict } from "../queue/queue.js";
+import { collectionMs, PlaceQueue, queueDir, type StudioPort, type Verdict } from "../queue/queue.js";
 import { DEFAULT_SETTINGS, effectiveSettings, loadSettings, saveSettings, type QueueSettings } from "../queue/settings.js";
 import { removeDir } from "./removeDir.js";
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+test("worktree jobs and play tests include committed, staged and open changes", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "queue-diff-"));
+  const game = path.join(tmp, "game"), branch = path.join(tmp, "branch");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, stdio: "pipe" });
+  try {
+    fs.mkdirSync(path.join(game, "sync"), { recursive: true });
+    fs.writeFileSync(path.join(game, "sync/A.luau"), "return 1");
+    git(game, "init", "-q");
+    git(game, "add", "sync");
+    git(game, "commit", "-qm", "base");
+    git(game, "worktree", "add", "--detach", branch);
+    assert.equal(await inferJobFiles(branch, game), null);
+    fs.writeFileSync(path.join(branch, "sync/B.luau"), "return 2");
+    git(branch, "add", "sync");
+    git(branch, "commit", "-qm", "add B");
+    fs.writeFileSync(path.join(branch, "sync/A.luau"), "return 3");
+    fs.writeFileSync(path.join(branch, "sync/C.luau"), "return 4");
+    assert.equal(await inferJobFiles(branch, game), null);
+    git(branch, "add", "sync/C.luau");
+    const files = ["sync/A.luau", "sync/B.luau", "sync/C.luau"];
+    assert.deepEqual(await inferJobFiles(branch, game), files);
+    assert.deepEqual(await playTestFiles(branch, game), files.map(f => path.join(branch, f)));
+    fs.unlinkSync(path.join(branch, "sync/A.luau"));
+    assert.equal(await inferJobFiles(branch, game), null);
+    assert.equal(await playTestFiles(branch, game), null);
+  } finally {
+    removeDir(tmp);
+  }
+});
+
+test("an explicit request upgrades a lock first acquired by an MCP call", () => {
+  const { lock } = lockWith({ now: { t: 1 } });
+  const client = { id: "single" };
+  lock.claim(client, "quack play");
+  assert.ok(!lock.state.holder?.explicit);
+  lock.claim(client, "studio-test exclusive", true);
+  lock.claim(client, "quack solo_playtest");
+  assert.ok(lock.state.holder?.explicit);
+});
+
+test("only different submitting sessions extend the collection window", () => {
+  const job = (id: string) => ({ client: { id } });
+  assert.equal(collectionMs([job("a"), job("a")], 2500), 2500);
+  assert.equal(collectionMs([job("a"), job("b")], 2500), 5000);
+});
 
 // ---------------------------------------------------------------------------------------
 // The lock and its waiting list
@@ -225,6 +271,7 @@ test("settings: defaults, a checked patch saved, and a game's own file on top", 
     const file = path.join(tmp, "hub-queue.json");
     assert.deepEqual(loadSettings(file), DEFAULT_SETTINGS);
     assert.equal(loadSettings(file).lingerSec, 20);
+    assert.equal(loadSettings(file).lockIdleWaitingMin, 1);
     assert.equal(loadSettings(file).holdSec, 60);
     assert.throws(() => saveSettings(file, { capMin: -1 }), /capMin/);
     assert.throws(() => saveSettings(file, { sharedRetry: "some" }), /sharedRetry/);
@@ -1116,7 +1163,7 @@ test("hub queues: a job's name from its header is cut to 200 characters", async 
   const { port } = fakeStudio(folder);
   const queues = new HubQueues({ registryFile: path.join(tmp, "hub.json"), places: () => ({ "9": { folder } }), port: () => port, log: () => {}, settingsFile: path.join(tmp, "s.json") });
   try {
-    const { id } = queues.handlePost("/api/queue/submit", { placeId: "9", client: { id: "c" }, job: { root: folder, source: `--! name: ${"x".repeat(10_000)}\nreturn {}` } }) as any;
+    const { id } = await queues.handlePost("/api/queue/submit", { placeId: "9", client: { id: "c" }, job: { root: folder, source: `--! name: ${"x".repeat(10_000)}\nreturn {}` } }) as any;
     assert.equal((queues.queueOf("9").status().jobs.find((j: any) => j.id === id) as any).name.length, 200);
   } finally {
     queues.stop();

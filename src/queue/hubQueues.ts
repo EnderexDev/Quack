@@ -3,7 +3,7 @@ import path from "node:path";
 import { isLevel, RUNNER, type Client } from "./lock.js";
 import { PlaceQueue, queueDir, readClient, type StudioPort, type Timings } from "./queue.js";
 import { loadSettings, saveSettings, SettingsError, settingsFileFor, type QueueSettings } from "./settings.js";
-import { parseJob, samePath, untrackable } from "./disk.js";
+import { inferJobFiles, parseJob, samePath, untrackable } from "./disk.js";
 import { PublishError, type PublishGit } from "./publish.js";
 
 /**
@@ -224,14 +224,17 @@ export class HubQueues {
           const bad = untrackable(files);
           if (bad.length) throw new QueueError(400, `these files cannot be tracked (scripts under sync/ ending .luau, written plainly): ${bad.join(", ")}`);
         }
-        const submitted = queue.submit(client, {
-          name: typeof job.name === "string" && job.name ? job.name.slice(0, 200) : meta.name.slice(0, 200),
-          files,
-          fresh: job.fresh === true || meta.fresh,
-          root: job.root,
-          source: job.source,
-        });
-        return { id: submitted.id, placeId: queue.placeId };
+        const submit = (tracked: string[] | null) => {
+          const submitted = queue.submit(client, {
+            name: typeof job.name === "string" && job.name ? job.name.slice(0, 200) : meta.name.slice(0, 200),
+            files: tracked,
+            fresh: job.fresh === true || meta.fresh,
+            root: job.root,
+            source: job.source,
+          });
+          return { id: submitted.id, placeId: queue.placeId };
+        };
+        return files?.length ? submit(files) : inferJobFiles(job.root, queue.folder).then(submit);
       }
       case "/api/queue/lock":
         return this.lockOp(body);
@@ -312,13 +315,18 @@ export class HubQueues {
     const tool = typeof body.tool === "string" ? body.tool.slice(0, 120) : "lock";
     switch (op) {
       case "claim": {
-        const result = queue.lock.claim(client, tool);
+        const result = queue.lock.claim(client, tool, body.explicit === true);
         if (result.ok && result.fresh) queue.kick();
         return result;
       }
       case "touch":
         return { ok: queue.lock.touch(client.id, tool) };
       case "release": {
+        const holder = queue.lock.state.holder;
+        if (body.implicitOnly && (!holder || holder.explicit || holder.runner || holder.publish ||
+            holder.requestedMin !== null || holder.acquiredAt !== body.acquiredAt || holder.tool !== body.tool)) {
+          return { released: false, holder };
+        }
         const was = queue.lock.release(client.id);
         if (was) queue.kick();
         return { released: Boolean(was), holder: was ?? queue.lock.state.holder };

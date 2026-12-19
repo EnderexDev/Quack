@@ -8,6 +8,9 @@ has release notes with the details and the source commits.
 
 ### Changed
 
+- Studio gives an idle lock back after one minute when someone is waiting. The queue allows up to five seconds to group jobs from multiple sessions, keeping the usual 2.5 seconds for a single session.
+- Starting a play checks the specs reached by changed scripts and tests. A deletion or unavailable Git diff runs the full suite. Quack Test also keeps its ready process when a sourcemap rewrite leaves the instance tree unchanged.
+
 - The Studio queue now waits 20 seconds for another job after a play goes idle, down from 60. A failed job still gets 60 seconds for a corrected submission. Custom timings are unchanged.
 
 ## [1.0.62] - 2026-12-19

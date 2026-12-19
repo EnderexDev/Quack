@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { borrowedSourcemap, projectFileOf } from "../analyze/locator.js";
 import { sourcemapFromProject } from "../analyze/project.js";
 import { scriptOfFile, treeFromSyncFolder, type SourcemapNode, type TreeNode } from "../analyze/tree.js";
@@ -13,7 +14,7 @@ import { cacheDir } from "./lune.js";
  *
  *  - A synced place: the sourcemap the daemon writes (Studio's whole tree, every instance), or in
  *    a git worktree the synced checkout's (its sourcemap is not committed). Built once into an
- *    .rbxl kept in the cache by the sourcemap's size and time. The scripts' text is always read
+ *    .rbxl kept by the structure Lune uses. The scripts' text is always read
  *    from this project's own folder, and the scripts of its sync/ the sourcemap lacks go in (a
  *    file made since, a worktree's new file) while those the folder no longer has go out.
  *  - No sourcemap: the sync folder alone (scripts and their folders).
@@ -36,7 +37,7 @@ export interface TreeSource {
   cache?: string;
   /** Said in the report: which tree the specs ran against */
   label: string;
-  /** A sourcemap's path, size and time: another one, another tree */
+  /** The sourcemap structure, excluding Studio session identifiers. */
   stamp?: string;
 }
 
@@ -118,8 +119,7 @@ export function presentScripts(root: string): PresentScript[] {
 }
 
 /**
- * Sourcemaps Lune could not build from (one cut mid-write that passed the quick check), by path,
- * size and time: the sync folder's tree is used for them until the sourcemap is written again
+ * Trees Lune could not build. Use the sync folder until the structure changes.
  */
 const unreadable = new Set<string>();
 
@@ -131,34 +131,48 @@ export function markUnreadable(tree: TreeSource): void {
 function stampOf(file: string): string | null {
   try {
     const st = fs.statSync(file);
-    return st.isFile() ? `${path.resolve(file)}:${st.size}:${st.mtimeMs}` : null;
+    return st.isFile() ? `${path.resolve(file)}:${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}` : null;
   } catch {
     return null;
   }
 }
 
-/**
- * A sourcemap whole enough to build from: a JSON object from its first byte to its last. One cut
- * mid-write (the daemon writes it often) or emptied ends otherwise; reading all of it to check
- * would cost ~1 s for a big place on every run
- */
-function wholeJson(file: string): boolean {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(file, "r");
-    const size = fs.fstatSync(fd).size;
-    if (size < 2) return false;
-    const edge = Math.min(256, size);
-    const head = Buffer.alloc(edge);
-    const tailBytes = Buffer.alloc(edge);
-    fs.readSync(fd, head, 0, edge, 0);
-    fs.readSync(fd, tailBytes, 0, edge, size - edge);
-    return head.toString("utf8").trimStart().startsWith("{") && tailBytes.toString("utf8").trimEnd().endsWith("}");
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
+// One read per rewrite across all borrowing worktrees. A large place can exceed 100 MB,
+// so parsing stays off the hub thread. Preserve sibling order (duplicate names use it).
+type Snapshot = { stamp: string; source: string };
+const versions = new Map<string, { version: string; result: Promise<Snapshot | null> }>();
+function structure(file: string, version: string): Promise<Snapshot | null> {
+  const dir = path.join(cacheDir(), "trees");
+  const previous = versions.get(file);
+  if (previous?.version === version) return previous.result;
+  const result = new Promise<Snapshot | null>((resolve) => {
+    const worker = new Worker(`
+      const { parentPort, workerData } = require("node:worker_threads");
+      const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+      const map = JSON.parse(fs.readFileSync(workerData.file, "utf8"));
+      const tree = JSON.stringify(map, ["name", "className", "filePaths", "children"]);
+      const stamp = crypto.createHash("sha256").update(tree).digest("hex");
+      // Lune may start after the next rewrite. Never build yesterday's cache from today's file.
+      const source = path.join(workerData.dir, stamp + ".json");
+      try {
+        if (!fs.existsSync(source)) {
+          fs.mkdirSync(workerData.dir, { recursive: true });
+          const temp = source + "." + crypto.randomUUID() + ".tmp";
+          fs.writeFileSync(temp, tree);
+          fs.renameSync(temp, source);
+        }
+        parentPort.postMessage({ stamp, source });
+      } catch {
+        parentPort.postMessage({ stamp, source: workerData.file });
+      }
+    `, { eval: true, execArgv: [], workerData: { file, dir } });
+    worker.once("message", (snapshot: Snapshot) => resolve(stampOf(file) === version ? snapshot : null));
+    worker.once("error", () => resolve(null));
+    worker.once("exit", () => resolve(null));
+  });
+  versions.set(file, { version, result });
+  if (versions.size > 64) versions.delete(versions.keys().next().value!);
+  return result;
 }
 
 /**
@@ -219,23 +233,16 @@ export async function treeSource(
       sourcemap = placeFolders ? await borrowedSourcemap(root, placeFolders).catch(() => undefined) : undefined;
       borrowed = !!sourcemap;
     }
-    const stamp = sourcemap ? stampOf(sourcemap) : null;
-    if (sourcemap && stamp && !unreadable.has(stamp)) {
+    const version = sourcemap ? stampOf(sourcemap) : null;
+    const snapshot = sourcemap && version ? await structure(sourcemap, version) : null;
+    if (sourcemap && snapshot && !unreadable.has(snapshot.stamp)) {
+      const { stamp, source } = snapshot;
       const key = createHash("sha256").update(stamp).update("tree-v1").digest("hex").slice(0, 16);
-      let cache: string | undefined = path.join(cacheDir(), "trees", `${key}.rbxl`);
-      try {
-        fs.mkdirSync(path.dirname(cache), { recursive: true });
-      } catch {
-        // no cache folder (no permission, a full disk): the tree is built for each run
-        cache = undefined;
-      }
-      // a tree already kept for this sourcemap was built from it whole
-      if ((cache && fs.existsSync(cache)) || wholeJson(sourcemap)) {
-        return {
-          tree: { kind: "sourcemap", source: sourcemap, ...(cache ? { cache } : {}), stamp, label: borrowed ? `tree from ${sourcemap}` : "tree from the sourcemap" },
-          ...(includePresent ? { present: presentScripts(root) } : {}),
-        };
-      }
+      const cache = source === sourcemap ? undefined : path.join(cacheDir(), "trees", `${key}.rbxl`);
+      return {
+        tree: { kind: "sourcemap", source, ...(cache ? { cache } : {}), stamp, label: borrowed ? `tree from ${sourcemap}` : "tree from the sourcemap" },
+        ...(includePresent ? { present: presentScripts(root) } : {}),
+      };
     }
     // no sourcemap, or one cut or emptied: the sync folder, as the analyzer does
     return { tree: syncFolderTree(root, sourcemap) };
@@ -261,7 +268,10 @@ export function pruneTrees(maxAgeDays = 14): void {
   for (const name of names) {
     const file = path.join(dir, name);
     try {
-      if (fs.statSync(file).mtimeMs < cutoff) fs.rmSync(file, { force: true });
+      if (fs.statSync(file).mtimeMs < cutoff) {
+        fs.rmSync(file, { force: true });
+        if (/^[a-f0-9]{64}\.json$/.test(name)) versions.clear();
+      }
     } catch {
       // removed by another process meanwhile, or in use: the others are still looked at
     }

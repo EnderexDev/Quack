@@ -59,7 +59,7 @@ export class StandbyPool {
   }
 
   private static key(engine: Engine, tree: TreeSource): string {
-    // the sourcemap's size and time too: with no cache (none could be made) the paths stay the same
+    // Include the structure even when the cache directory is unavailable.
     return `${engine.dir}|${tree.source}|${tree.cache ?? ""}|${tree.stamp ?? ""}`;
   }
 

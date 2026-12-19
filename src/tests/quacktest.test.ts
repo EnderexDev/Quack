@@ -340,7 +340,7 @@ return { ["bonus"] = function() expect(require(game:GetService("ReplicatedStorag
   assert.match(report.rows[1].message!, /expected 22 \(number\) to be 20/);
 });
 
-test("hub: /api/test runs what quack test asks, the specs an AI's edit reaches, every spec before a play, each as its setting says", { timeout: 120000 }, async (t) => {
+test("hub: /api/test runs explicit suites and selects specs for edits and plays", { timeout: 120000 }, async (t) => {
   if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-hub-"));
   const folder = path.join(tmp, "Game");
@@ -403,6 +403,18 @@ return { ["count"] = function() expect(require(RS.Pets).count).toBe(4) end }`,
     // before a play: every spec, a warning
     const play = (await post(port, "/api/test", { feature: "play", placeId: "777" })).body;
     assert.match(playText(play.report), /Quack Test before this play: 1 passed, 1 failed/);
+    // In a checkout, use the same reach graph as edits, including newly written specs.
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: folder, stdio: "pipe" });
+    git("init", "-q");
+    git("add", "sync", "tests");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+    const beforePlay = async () => (await post(port, "/api/test", { feature: "play", placeId: "777" })).body.report;
+    fs.appendFileSync(config, "\n-- changed");
+    assert.deepEqual((await beforePlay()).rows.map((r: any) => r.test), ["price"]);
+    fs.writeFileSync(path.join(folder, "tests", "AddedSpec.luau"), "return { added = function() end }");
+    assert.deepEqual((await beforePlay()).rows.map((r: any) => r.test).sort(), ["added", "price"]);
+    fs.unlinkSync(lonely);
+    assert.equal((await beforePlay()).stats.specs, 3, "a deletion falls back to all specs");
     // each one off in the place's settings
     await post(port, "/api/automation", { placeId: "777", values: { tests: false, playTests: false } });
     assert.equal((await post(port, "/api/test", { feature: "edit", files: [pets] })).body.disabled, true);
@@ -443,9 +455,21 @@ test("the pool remakes a ready process when the project's sourcemap changes, bef
   const pool = new StandbyPool({ refreshMs: 60_000 });
   try {
     assert.equal((await executeTests({ root, pool })).stats.warm, false);
+    const ready = () => (pool as any).kept.values().next().value.proc;
+    const first = ready();
+    const map = path.join(root, "sourcemap.json");
+    const snapshot = await treeSource(root);
+    assert.ok("tree" in snapshot);
+    const same = JSON.parse(fs.readFileSync(map, "utf8"));
+    same.children[0].guid = "another-session";
+    fs.writeFileSync(map, JSON.stringify(same, null, 2));
+    await pool.refreshAll();
+    assert.equal(ready(), first, "timestamps, GUIDs and formatting do not change the Lune tree");
     // Studio made a module: the sourcemap is written again
     fs.writeFileSync(path.join(root, "sourcemap.json"), JSON.stringify({ name: "Game", className: "DataModel", children: tree(["A", "B"]) }));
+    assert.equal(JSON.parse(fs.readFileSync(snapshot.tree.source, "utf8")).children[0].children.length, 1, "an older launch still reads its original tree");
     await pool.refreshAll();
+    assert.notEqual(ready(), first);
     const after = await executeTests({ root, pool });
     assert.equal(after.stats.warm, true, "the process the refresh made has the new tree ready");
     assert.equal(after.stats.passed, 1);
