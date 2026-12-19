@@ -51,7 +51,7 @@ test("settings layout: each choice of two is the kit's segmented control, with i
   assert.equal(settings.join("\n").match(/kitSeg\(/g)?.length, 4);
 });
 
-test("settings layout: the panel beside the rail holds only the index, its title gone", () => {
+test("settings layout: the horizontal shortcuts above Settings hold only its index", () => {
   const main = read("main.js");
   const branch = slice(main, 'if (ui.view === "settings") {\n    side.append(', "return;");
   assert.doesNotMatch(branch, /side-title/, "the page's title says Settings; the panel does not say it again");

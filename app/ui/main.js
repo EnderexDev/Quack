@@ -31,7 +31,8 @@ const ui = {
   settings: { hubPort: 3826, language: "en" },
   hub: { online: false },
   placeId: null,
-  view: "output",
+  view: "overview",
+  conflictsOnly: false,
   conflictId: null,
   register: null,
   /** The code editors on this computer, the one "Open in …" uses first (Rust ranks them) */
@@ -57,8 +58,8 @@ const mergeBadge = document.getElementById("mergeBadge");
 const analysisBadge = document.getElementById("analysisBadge");
 const crumb = document.getElementById("crumb");
 
-const compactFmt = new Intl.NumberFormat("en", { notation: "compact" });
-const compact = (n) => (n === undefined || n === null ? "–" : compactFmt.format(n));
+const compactFmt = { en: new Intl.NumberFormat("en", { notation: "compact" }), pt: new Intl.NumberFormat("pt-BR", { notation: "compact" }) };
+const compact = (n) => (n === undefined || n === null ? "–" : compactFmt[getLanguage()].format(n));
 const state = () => ui.hub.state;
 const placeOf = (placeId) => state()?.places.find((p) => p.placeId === placeId);
 const sessionOf = (placeId) => state()?.sessions.find((s) => s.placeId === placeId);
@@ -138,6 +139,7 @@ async function readLog(placeId) {
 
 /** Add lines to the open log view, keeping it pinned to the bottom if it was */
 function appendLog(lines, reset) {
+  if (ui.view === "overview") return renderRecent();
   const box = document.getElementById("log");
   if (!box || (ui.view !== "output" && ui.view !== "playtest")) return;
   const playtest = ui.view === "playtest";
@@ -155,13 +157,14 @@ function appendLog(lines, reset) {
 }
 
 every(LOG_POLL_MS, () => {
-  if (!ui.hub.online || !ui.placeId || (ui.view !== "output" && ui.view !== "playtest")) return;
+  if (!ui.hub.online || !ui.placeId || !["overview", "output", "playtest"].includes(ui.view)) return;
+  if (ui.view === "overview" && ui.conflictsOnly) return;
   // Without a running daemon the log file cannot grow once read
   if (!sessionOf(ui.placeId) && logs.get(ui.placeId)?.next !== undefined) return;
   readLog(ui.placeId);
 });
 
-// ---------- Sidebar and header ----------
+// ---------- Projects, settings shortcuts and header ----------
 
 let sideKey = "";
 let topKey = "";
@@ -190,8 +193,8 @@ function renderSide() {
   const connected = s.places.filter((p) => sessions.get(p.placeId)?.studioConnected);
   const others = s.places.filter((p) => !sessions.get(p.placeId)?.studioConnected);
   const item = (place, dot) => h("button", {
-    class: `game${place.placeId === ui.placeId && ui.view !== "settings" ? " sel" : ""}`,
-    onclick: () => select(place.placeId, ui.view === "settings" || ui.view === "conflict" ? "output" : ui.view),
+    class: `game${place.placeId === ui.placeId ? " sel" : ""}`,
+    onclick: () => select(place.placeId, "overview"),
   }, h("span", { class: `dot ${place.conflicts ? "warn" : dot}` }), h("b", { class: "grow" }, nameOf(place)));
   if (connected.length) side.append(h("span", { class: "label" }, t("connected")), ...connected.map((p) => item(p, "live")));
   if (others.length) side.append(h("span", { class: "label" }, t("offlineGames")), ...others.map((p) => item(p, "")));
@@ -200,7 +203,7 @@ function renderSide() {
       class: "game", onclick: () => openRegister(r),
     }, h("span", { class: "dot bad" }), h("b", { class: "grow" }, nameOf(r)))));
   }
-  // Below the games: add one (Settings is the rail's gear)
+  // Below the games: add one
   side.append(
     h("span", { class: "grow" }),
     h("button", { class: "side-add", onclick: () => openRegister(null) }, t("addFolder")),
@@ -209,6 +212,8 @@ function renderSide() {
 
 /** A screen's name, as the rail's icon, the title bar's path and the big title say it */
 function viewName(view) {
+  if (view === "overview") return t("overview");
+  if (view === "projects") return t("projects");
   if (view === "output") return t("output");
   if (view === "playtest") return t("playtest");
   if (view === "merges") return t("merges");
@@ -241,6 +246,12 @@ function renderNav() {
   const place = placeOf(ui.placeId);
   // The panel's findings and the production errors not yet dismissed
   const flagged = (place?.findings ?? 0) + (place?.newErrors ?? 0);
+  for (const button of document.querySelectorAll(".fita-tabs button")) {
+    const page = button.dataset.page;
+    button.disabled = !ui.hub.online || (page === "output" && !place);
+    const selected = page === ui.view || (page === "output" && ui.view === "playtest");
+    setAttr(button, "aria-pressed", String(selected && ui.hub.online));
+  }
   const counts = { merges: place?.conflicts ?? 0, analysis: flagged };
   for (const link of document.querySelectorAll(".navlink")) {
     // A game's screens need a game; Settings (the gear) is always there. A screen that cannot
@@ -379,6 +390,8 @@ function header(place) {
   // name); Studio's state beside it, the game's main action (#openCode, moved in by renderMain)
   // at the row's end, and the facts under it
   return h("div", { class: "head" },
+    h("button", { class: "fita-label project-picker", onclick: () => show("projects") },
+      h("span", { class: "ico i-folder" }), t("activeProject"), h("span", { class: "chev" }, "⌄")),
     h("div", { class: "head-row" },
       h("div", { class: "head-title" }, h("h1", { class: "display kit-title", title: nameOf(place) }, nameOf(place)), h("span", { class: "head-screen kit-title kit-dim" }, viewName(ui.view))),
       h("span", { class: "head-status" }, status)),
@@ -652,7 +665,7 @@ function renderMain() {
   renderSide();
   titleNotices();
   // Which screen the page shows (main's data-view, which the harness reads)
-  const frame = !ui.hub.online ? "offline" : ui.view === "settings" ? "settings" : placeOf(ui.placeId) ? ui.view : "none";
+  const frame = !ui.hub.online ? "offline" : ["settings", "projects"].includes(ui.view) ? ui.view : placeOf(ui.placeId) ? ui.view : "none";
   if (main.dataset.view !== frame) main.dataset.view = frame;
   // The empty states are one panel; Settings and every game screen draw their own loose cards
   // straight on the stage (#content is never a card itself)
@@ -665,6 +678,14 @@ function renderMain() {
       h("h2", { class: "display" }, t("hubOffline")),
       h("p", { class: "muted", style: "margin:0;line-height:1.6" }, t("hubOfflineText", { port: ui.settings.hubPort })),
       h("p", { class: "mono muted", style: "margin:0" }, t("hubLog"))));
+    return;
+  }
+  if (ui.view === "projects") {
+    if (contentKey !== "projects") {
+      stopContent();
+      contentKey = "projects";
+      main.replaceChildren();
+    }
     return;
   }
   if (ui.view === "settings") return renderContent();
@@ -730,12 +751,57 @@ function renderContent() {
   const target = ui.view === "settings" ? main : document.getElementById("content");
   if (!target) return;
   if (ui.view === "settings") return renderSettings(target);
+  if (ui.view === "overview") return renderOverview(target);
   if (ui.view === "output" || ui.view === "playtest") return renderLog(target);
   if (ui.view === "merges") return renderMerges(target);
   if (ui.view === "folder") return renderFolder(target);
   if (ui.view === "queue") return renderQueue(target);
   if (ui.view === "analysis") return renderAnalysis(target);
   if (ui.view === "conflict") return renderConflict(target);
+}
+
+// Use the daemon's parsed log and existing cursor. Its complete output stays available
+// on the Activity tab, including multi-line messages and older entries.
+function renderRecent() {
+  const box = document.getElementById("recent");
+  if (!box) return;
+  const log = logs.get(ui.placeId);
+  const recent = [];
+  if (log && log.folder === placeOf(ui.placeId)?.folder) {
+    for (let i = log.lines.length - 1; i >= 0 && recent.length < 20; i--) {
+      const line = log.lines[i];
+      if (!line.sep && !line.play) recent.push(line);
+    }
+  }
+  if (!recent.length) return box.replaceChildren(emptyState(t("noLog")));
+  const actions = { "~": t("scriptUpdated"), "+": t("scriptAdded"), "−": t("scriptRemoved") };
+  box.replaceChildren(...recent.map(line => {
+    const action = Object.hasOwn(actions, line.sym) ? actions[line.sym] : null;
+    return h("button", { class: "recent-line", title: line.msg, onclick: () => show("output") },
+      h("span", { class: "mono" }, line.time),
+      h("span", { class: SYMBOL_CLASS[line.sym] ?? "" }, line.sym),
+      h("span", { class: "recent-label" }, action || line.msg),
+      action && h("span", { class: "mono file" }, splitPath(line.msg)[1]),
+      h("span", { class: "chev" }, "›"));
+  }));
+}
+
+function renderOverview(target) {
+  const pick = (label, conflictsOnly) => h("button", {
+    "aria-pressed": String(ui.conflictsOnly === conflictsOnly),
+    onclick: () => {
+      if (ui.conflictsOnly === conflictsOnly) return;
+      ui.conflictsOnly = conflictsOnly;
+      contentKey = "";
+      renderContent();
+    },
+  }, label);
+  const top = h("div", { class: "panel-top" }, h("strong", { class: "grow" }, t("activity")),
+    h("div", { class: "activity-options" }, pick(t("activityAll"), false), pick(t("conflictsLabel"), true)));
+  if (ui.conflictsOnly) return renderMerges(target, top);
+  target.replaceChildren(h("div", { class: "panel log-panel kit-card" }, top, h("div", { id: "recent" })));
+  renderRecent();
+  readLog(ui.placeId);
 }
 
 function renderLog(target) {
@@ -799,10 +865,10 @@ function emptyState(text) {
     : h("div", { class: "empty" }, h("strong", {}, text.slice(0, at + 1)), text.slice(at + 2));
 }
 
-async function renderMerges(target) {
+async function renderMerges(target, conflictHeader = null) {
   const list = h("div", { class: "list mlist" });
   // One kit card on the stage, as tall as its rows (views-merges.css): a long history scrolls inside it
-  target.replaceChildren(h("div", { class: "panel mpanel kit-card" }, h("div", { class: "panel-top" }, h("span", { class: "label" }, t("merges"))), list));
+  target.replaceChildren(h("div", { class: "panel mpanel kit-card" }, conflictHeader ?? h("div", { class: "panel-top" }, h("span", { class: "label" }, t("merges"))), list));
   const placeId = ui.placeId;
   const mine = generation;
   let pending = false;
@@ -831,8 +897,9 @@ async function renderMerges(target) {
     lastKey = key;
     // Unresolved conflicts older than the listed history still need a row to be opened from
     const listed = new Set(merges.entries.map((e) => e.agentVersion).filter(Boolean));
-    const rows = [...merges.conflicts.filter((c) => !listed.has(c.agentVersion)), ...merges.entries];
-    if (!rows.length) return list.replaceChildren(emptyState(t("noMerges")));
+    const history = [...merges.conflicts.filter((c) => !listed.has(c.agentVersion)), ...merges.entries];
+    const rows = conflictHeader ? history.filter((entry) => entry.agentVersion && !entry.resolved) : history;
+    if (!rows.length) return list.replaceChildren(emptyState(conflictHeader ? t("noConflictsPending") : t("noMerges")));
     list.replaceChildren(...rows.map((entry) => {
       // A conflict older than the history comes with its file and id only: no time, no method
       const method = entry.method === "ai" ? h("span", { class: "pill sky" }, t("methodAi"))
@@ -2710,8 +2777,7 @@ async function renderSettings(target) {
       h("h1", { class: "display kit-title" }, t("settings")),
       h("label", { class: "search-field" }, h("span", { class: "ico i-search" }), search)),
     h("div", { class: "set-body" }, list)));
-  // The index is the shell's navigation panel beside the rail (renderSide leaves its slot); with
-  // no slot (no hub state yet) it stays beside the list, as before
+  // The shell leaves a slot for the section shortcuts above Settings.
   const slot = document.getElementById("setIndexSlot");
   if (slot) slot.replaceChildren(index);
   else target.querySelector(".set-body").prepend(index);
@@ -2793,6 +2859,10 @@ function queueCard(settings) {
 }
 
 function show(view, conflictId = null) {
+  if (view === "overview" && ui.conflictsOnly) {
+    ui.conflictsOnly = false;
+    contentKey = "";
+  }
   ui.view = view;
   ui.conflictId = conflictId;
   renderMain();
@@ -2811,6 +2881,7 @@ function openRegister(refusal) {
   show("settings");
 }
 
+for (const button of document.querySelectorAll(".fita-tabs button")) button.addEventListener("click", () => show(button.dataset.page));
 for (const link of document.querySelectorAll(".navlink")) link.addEventListener("click", () => show(link.dataset.view));
 // The window's own minimise, maximise and close, at the top bar's end (the window has no frame)
 document.querySelector(".topbar").append(windowControls());
@@ -3229,7 +3300,7 @@ await start({
       // Keep the chosen game while it exists; otherwise the first connected one, then any
       if (!placeOf(ui.placeId)) {
         ui.placeId = (s.sessions.find((x) => x.studioConnected) ?? s.places[0])?.placeId ?? null;
-        if (ui.view !== "settings") ui.view = "output";
+        if (!["settings", "projects"].includes(ui.view)) ui.view = "overview";
       }
     }
     if (wasOnline !== payload.online) contentKey = "";

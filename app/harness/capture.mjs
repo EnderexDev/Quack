@@ -23,10 +23,18 @@ const WINDOW = { width: 1120, height: 740 };
 const BIG = { width: 1920, height: 1080 };
 const HUGE = { width: 2560, height: 1440 };
 const SMALL = { width: 820, height: 560 };
-const WAIT_LOG = "document.querySelectorAll('#log .ln').length > 5";
+const WAIT_LOG = "document.querySelectorAll('#log .ln, #recent .recent-line').length > 5";
 
 /** name, page and query, size, what to wait for, and what to do once it is there */
 export const SHOTS = [
+  { name: "overview", query: "", size: WINDOW, ready: "document.querySelector('#recent .recent-line')",
+    check: "document.querySelector('.main').dataset.view === 'overview' && !document.querySelector('#side').getClientRects().length" },
+  { name: "overview-conflicts", query: "lang=pt&flavor=dev", size: SMALL, ready: WAIT_LOG,
+    then: "document.querySelector('.activity-options button:last-child').click()", settle: "document.querySelector('.mrow.waiting')",
+    check: "document.querySelectorAll('.mrow').length === 1 && document.querySelectorAll('.mrow.waiting').length === 1" },
+  { name: "projects-switch", query: "", size: WINDOW, ready: WAIT_LOG,
+    then: "document.querySelector('.project-picker').click(); document.querySelectorAll('#side .game')[1].click()",
+    settle: "document.querySelector('.head h1')?.textContent === 'PA'", check: "document.querySelector('.main').dataset.view === 'overview'" },
   { name: "official", query: "update=1.0.41", size: WINDOW, ready: WAIT_LOG },
   // Dev: the tag beside the lockup, and not on the update notice's .pill.brand (another .brand)
   { name: "dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: WAIT_LOG,
@@ -563,7 +571,7 @@ function G1_SHOTS() {
 
 // Settings (one long page: the index, the search, each section). Ready once every card is in and
 // the rows that arrive later (the AIs found, the Open Cloud file) are there too
-const SET_READY = "document.querySelectorAll('.set-group').length === 9 && document.querySelectorAll('#set-connect .field').length > 3 && document.querySelector('#set-cloud .set-path')?.textContent.includes('open-cloud.env')";
+const SET_READY = "document.querySelectorAll('.set-group').length === 10 && document.querySelectorAll('#set-connect .field').length > 3 && document.querySelector('#set-cloud .set-path')?.textContent.includes('open-cloud.env')";
 /** True once the list stopped scrolling between two reads (a smooth scroll is still moving) and `cond` holds */
 const setStill = (cond) => `(() => { const l = document.querySelector('.set-list'); const top = l && l.scrollTop; const same = window.__setTop === top; window.__setTop = top; return same && (${cond}); })()`;
 /** The index lit on `id`, and its section at the list's top (or the list at its end, for the short last ones) */
@@ -652,7 +660,7 @@ const SET_FORM_SHOWN = "(() => { const l = document.querySelector('.set-list').g
 const SET_GO_REFUSED = "window.__harness.go('register', null, '77001234567890')";
 const SET_PLACE_FOCUSED = "document.activeElement === document.querySelector('.set-form input')";
 SHOTS.push(
-  { name: "set-add-folder", query: "", size: WINDOW, ready: WAIT_LOG, then: "document.querySelector('.side-add').click()",
+  { name: "set-add-folder", query: "", size: WINDOW, ready: WAIT_LOG, then: "document.querySelector('[data-page=projects]').click(); document.querySelector('.side-add').click()",
     settle: `${SET_READY} && ${SET_PLACE_FOCUSED}`,
     check: `${SET_FORM_SHOWN} && document.querySelector('.set-q').value === '' && document.querySelector('.set-index .on')?.dataset.sec === 'games'` },
   { name: "set-register-refused", query: "view=settings&refused=1", size: WINDOW, ready: SET_READY,
@@ -864,16 +872,15 @@ export const TITLEBAR_PROBE = `(() => {
   const barEl = document.querySelector('.topbar');
   const bar = barEl.getBoundingClientRect();
   const controls = document.querySelector('.topbar .window-controls').getBoundingClientRect();
-  const crumbEl = document.querySelector('.topbar .crumb');
-  const crumb = crumbEl.getBoundingClientRect();
+  const shortcuts = document.querySelector('.topbar .rail').getBoundingClientRect();
   const brand = document.querySelector('.topbar .brand .word');
   const rail = [...document.querySelectorAll('.rail .navlink')];
   const dialog = document.querySelector('.overlay .dialog');
   const d = dialog?.getBoundingClientRect();
   const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-  // Empty bar: between the path and the buttons, half way down the bar. With a dialog open the
+  // Empty bar: between the shortcuts and the buttons, half way down the bar. With a dialog open the
   // page is under its dim and the kit's window layer drags the whole bar but the buttons
-  const gap = [(crumb.right + controls.left) / 2, bar.top + bar.height / 2];
+  const gap = [(shortcuts.right + controls.left) / 2, bar.top + bar.height / 2];
   // A button's centre lands on a window button at the same place in its set: the bar's own, or
   // with a dialog open the layer's copy laid exactly over it (and it is that one, then)
   const layer = document.querySelector('.window-layer:not(.hidden)');
@@ -882,8 +889,8 @@ export const TITLEBAR_PROBE = `(() => {
   // With the layer shown: its drag area is the bar's rect, and each copy lies on its original
   const same = (a, b) => ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - b[k]) <= 0.5);
   const copies = layer ? [...layer.querySelectorAll('.window-controls button')] : [];
-  // The path's text: the middle of its last word (it ends at the screen's name)
-  const crumbText = crumbEl.lastElementChild;
+  // The navigation tabs must fit before the shortcuts and stay clickable.
+  const tabs = [...document.querySelectorAll('.topbar .fita-tabs button')];
   return {
     labels: buttons.map((b) => b.getAttribute('aria-label')),
     titles: buttons.map((b) => b.title),
@@ -896,25 +903,25 @@ export const TITLEBAR_PROBE = `(() => {
     layerExact: layer ? same(layer.querySelector('.window-layer-drag').getBoundingClientRect(), bar) && copies.length === 3 && copies.every((c, i) => same(c.getBoundingClientRect(), buttons[i].getBoundingClientRect())) : null,
     // The covered buttons are out of the tab order while their copies show, and only then
     ownInert: !!barEl.querySelector(':scope > .window-controls').inert,
-    gapDrags: controls.left - crumb.right >= 4 && drags(at(...gap)),
+    gapDrags: controls.left - shortcuts.right >= 4 && drags(at(...gap)),
     brandDrags: drags(at(...mid(brand))),
-    crumbDrags: !crumbText || drags(at(...mid(crumbText))),
+    tabsFit: tabs.length === 3 && tabs.every((t) => t.getBoundingClientRect().right <= shortcuts.left && (layer || !drags(at(...mid(t))))),
     // The rail is the page's: no icon drags the window, and the gear (never disabled) answers its
     // own click (under a dialog's dim, nothing of the page does)
-    railDrag: rail.map((n) => drags(at(...mid(n)))).some(Boolean),
+    railDrag: !layer && rail.map((n) => drags(at(...mid(n)))).some(Boolean),
     railHit: at(...mid(rail[rail.length - 1]))?.closest('.navlink') === rail[rail.length - 1],
     railCount: rail.length,
     inView: controls.right <= innerWidth && controls.top >= 0 && controls.bottom <= bar.bottom,
-    clearOfCrumb: controls.left >= crumb.right,
+    clearOfTools: controls.left >= shortcuts.right,
     // Every icon of the rail shows whole, the gear at its foot included
-    railFits: (() => { const r = document.querySelector('.rail'); return r.scrollHeight <= r.clientHeight + 1 && rail.every((n) => { const b = n.getBoundingClientRect(); const o = r.getBoundingClientRect(); return b.top >= o.top && b.bottom <= o.bottom; }); })(),
+    railFits: (() => { const r = document.querySelector('.rail'); return rail.every((n) => { const b = n.getBoundingClientRect(); const o = r.getBoundingClientRect(); return b.top >= o.top && b.bottom <= o.bottom && b.left >= o.left && b.right <= o.right; }); })(),
     iconPx: buttons.map((b) => b.querySelector('svg')?.getBoundingClientRect().width),
     rootPx: parseFloat(getComputedStyle(document.documentElement).fontSize),
     dialog: dialog ? { top: d.top, barBottom: bar.bottom, clearOfButtons: !overlaps(d, controls), bandDrags: drags(at(Math.max(4, d.left / 2), bar.top + bar.height / 2)) && drags(at(innerWidth * 0.4, 4)) } : null,
   };
 })()`;
-const TITLEBAR_OK = "(p.buttonsHit.every(Boolean) && p.buttonsHit.length === 3 && !p.buttonsDrag.some(Boolean) && p.controlsGapDrags && p.gapDrags && p.brandDrags && p.crumbDrags && !p.railDrag && p.railCount === 7"
-  + " && (p.dialog ? !p.railHit && p.layerShown && p.layerExact && p.ownInert : p.railHit && !p.layerShown && !p.ownInert) && p.inView && p.clearOfCrumb && p.railFits)";
+const TITLEBAR_OK = "(p.buttonsHit.every(Boolean) && p.buttonsHit.length === 3 && !p.buttonsDrag.some(Boolean) && p.controlsGapDrags && p.gapDrags && p.brandDrags && p.tabsFit && !p.railDrag && p.railCount === 7"
+  + " && (p.dialog ? !p.railHit && p.layerShown && p.layerExact && p.ownInert : p.railHit && !p.layerShown && !p.ownInert) && p.inView && p.clearOfTools && p.railFits)";
 const titlebar = (extra = "true") => `(() => { const p = ${TITLEBAR_PROBE}; window.__titlebar = p; return ${TITLEBAR_OK} && (${extra}); })()`;
 const winBtn = (i) => `document.querySelectorAll('.topbar .window-controls button')[${i}]`;
 const labels = (...l) => `p.labels.join() === '${l.join()}' && p.titles.join() === '${l.join()}'`;
@@ -934,7 +941,7 @@ SHOTS.push(
   // (Quackify b47177e: the brand on light themes was 1.6:1); the page's brand is the shared amber
   // (Astra 6.3, 19/12/26) and the Dev tag shows beside the name
   { name: "titlebar-dev", query: "flavor=dev", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`, then: `${winBtn(1)}.focus()`,
-    settle: `document.activeElement === ${winBtn(1)}`, check: titlebar(`getComputedStyle(${winBtn(1)}).outlineColor === 'rgb(246, 244, 238)' && getComputedStyle(document.documentElement).getPropertyValue('--brand-400').trim() === '#ffbe32' && getComputedStyle(document.querySelector('.topbar .brand'), '::after').content === '"Dev"'`) },
+    settle: `document.activeElement === ${winBtn(1)}`, check: titlebar(`getComputedStyle(${winBtn(1)}).outlineColor === 'rgb(245, 245, 247)' && getComputedStyle(document.documentElement).getPropertyValue('--brand-400').trim() === '#ffbe32' && getComputedStyle(document.querySelector('.topbar .brand'), '::after').content === '"Dev"'`) },
   // Hovered: lit neutral; close: red, white icon
   { name: "titlebar-hover", query: "", size: WINDOW, ready: WAIT_LOG, hover: ".topbar .window-controls button:nth-child(1)",
     check: titlebar(`${winBtn(0)}.matches(':hover') && getComputedStyle(${winBtn(0)}).backgroundColor !== getComputedStyle(${winBtn(1)}).backgroundColor`) },
@@ -1016,7 +1023,7 @@ const SHELL_PROBE = `(() => {
     tall: innerHeight >= 660,
     logPx: log ? log.clientHeight : null,
     logTall: !log || log.clientHeight >= 7 * rem,
-    rail: document.querySelectorAll('.rail .navlink').length === 7 && !document.querySelector('.tabs, .topbar .navlink'),
+    rail: document.querySelectorAll('.topbar .rail .navlink').length === 7 && document.querySelectorAll('.fita-tabs button').length === 3,
     view: main.dataset.view,
   };
 })()`;
@@ -1107,15 +1114,15 @@ for (const shot of SHOTS.filter((s) => s.c1)) {
 SHOTS.push(
   // Output, the screen Bruno approves first: Official and Dev at the window's size, the minimum,
   // a big and a huge screen, Portuguese, and a counter on two icons
-  { name: "b-output", query: "update=1.0.41", size: WINDOW, ready: WAIT_LOG,
+  { name: "b-output", query: "view=output&update=1.0.41", size: WINDOW, ready: WAIT_LOG,
     check: `${shell(`${crumbIs("Anime Astral Copy", "Output")} && document.querySelector('.head-screen').textContent === 'Output' && document.querySelector('.rail .on').dataset.view === 'output'`, 1)} && ${titlebar()}` },
-  { name: "b-output-dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`,
-    check: `${shell("true", 1)} && getComputedStyle(document.querySelector('#openCode .btn.yellow')).backgroundImage.includes('255, 190, 50')` },
-  { name: "b-output-820", query: "update=1.0.41", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 1)} && ${titlebar()}` },
-  { name: "b-output-pt-820", query: "lang=pt&update=1.0.41&rule=1", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 2)} && ${titlebar()}` },
-  { name: "b-output-1920", query: "update=1.0.41", size: BIG, ready: WAIT_LOG, check: shell("true", 1) },
-  { name: "b-output-2560", query: "update=1.0.41", size: HUGE, ready: WAIT_LOG, check: shell("true", 1) },
-  { name: "b-output-pt", query: "lang=pt", size: WINDOW, ready: WAIT_LOG,
+  { name: "b-output-dev", query: "view=output&flavor=dev&update=1.0.41", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`,
+    check: `${shell("true", 1)} && getComputedStyle(document.querySelector('#openCode .btn.yellow')).color === 'rgb(255, 196, 80)'` },
+  { name: "b-output-820", query: "view=output&update=1.0.41", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 1)} && ${titlebar()}` },
+  { name: "b-output-pt-820", query: "view=output&lang=pt&update=1.0.41&rule=1", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 2)} && ${titlebar()}` },
+  { name: "b-output-1920", query: "view=output&update=1.0.41", size: BIG, ready: WAIT_LOG, check: shell("true", 1) },
+  { name: "b-output-2560", query: "view=output&update=1.0.41", size: HUGE, ready: WAIT_LOG, check: shell("true", 1) },
+  { name: "b-output-pt", query: "view=output&lang=pt", size: WINDOW, ready: WAIT_LOG,
     check: shell(`${crumbIs("Anime Astral Copy", "Output")} && document.querySelector('.rail [data-view="merges"]').title === 'Junções' && document.querySelector('.side-title').textContent === 'Jogos'`, 0) },
   // The notices in Portuguese, the longest texts: two at the window's size (two lines each, the
   // whole sentence), and the old hub's notice with the rule's at the window's size
@@ -1155,7 +1162,7 @@ SHOTS.push(
     check: "(() => { const side = document.querySelector('.side'); const i = document.querySelector('.side .set-index'); const last = [...i.querySelectorAll('button')].pop().getBoundingClientRect(); const r = i.getBoundingClientRect(); return i.scrollHeight > i.clientHeight && side.scrollTop === 0 && last.bottom <= r.bottom + 1 && !document.querySelector('.side-title') && r.top >= side.getBoundingClientRect().top; })()" },
 );
 
-// Settings in the new layout (task C3, 04/12/26). SET_PROBE reads the page as laid out: the nine
+// Settings in the new layout (task C3, 04/12/26). SET_PROBE reads the page as laid out: the ten
 // sections as loose kit cards (the radius, surface, hairline and shadow of a bare .kit-card), no
 // panel or #content frame around them, the title the size of a game's page title (a .head made
 // for the read and removed), the search on the title's row ending at the cards' edge, the panel
@@ -1198,7 +1205,7 @@ const SET_PROBE = `(() => {
 })()`;
 /** The shell read whole (`notices` of them shown), and Settings' page as SET_PROBE reads it, with `segs` kit controls shown */
 const setOk = (segs, extra = "true", notices = 0) => shell(`(() => { const t = ${SET_PROBE}; s.set = t;
-  return t.cards === 9 && t.rows > 0 && !t.spill.length && !t.wide && t.kit && !t.panel && !t.framed && t.oldSeg === 0 && t.segs.length === ${segs} && t.segs.every((x) => x.ok) && t.titleSize === t.outputTitle && t.titleRow
+  return t.cards === 10 && t.rows > 0 && !t.spill.length && !t.wide && t.kit && !t.panel && !t.framed && t.oldSeg === 0 && t.segs.length === ${segs} && t.segs.every((x) => x.ok) && t.titleSize === t.outputTitle && t.titleRow
     && t.edge !== null && t.edge < 1.5 && !t.sideTitle && t.indexTop && (${extra}); })()`, notices);
 const cloudKind = (label) => `[...document.querySelectorAll('#set-cloud .kit-seg-btn')].find((b) => b.textContent === '${label}').click()`;
 SHOTS.push(
@@ -1235,7 +1242,7 @@ SHOTS.push(
   { name: "c3-errors", query: "view=settings&setErrors=1", size: WINDOW, ready: SET_READY, then: setClick("auto"), settle: setStill("true"),
     check: setOk(2, "document.querySelector('#set-queue .note.bad') && document.querySelector('#set-auto .note.bad') && !document.querySelector('#set-queue .field')") },
   // Still reading: Open Cloud and the AI folders not answered yet
-  { name: "c3-loading", query: "view=settings&setSlow=1", size: WINDOW, ready: "document.querySelectorAll('.set-group').length === 9", then: setClick("connect"), settle: setStill("true"),
+  { name: "c3-loading", query: "view=settings&setSlow=1", size: WINDOW, ready: "document.querySelectorAll('.set-group').length === 10", then: setClick("connect"), settle: setStill("true"),
     check: setOk(3, "document.querySelector('#set-cloud .set-path').textContent === 'Reading...' && document.querySelectorAll('#set-connect .set-rows .field').length === 0") },
   // The search at the minimum: one section left, then none (the empty card)
   { name: "c3-search-pt-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY, then: setType("fila"), settle: "document.querySelector('.set-group.hidden')", check: setOk(1) },
