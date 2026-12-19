@@ -14,6 +14,10 @@ has release notes with the details and the source commits.
 
 - The ribbon dashboard opens with the active game, Studio status, merge counts and recent activity. Filter for pending conflicts or open the full log. Projects, Settings sections and the seven tool shortcuts now use the full width of the window.
 
+### Fixed
+
+- The arrow next to Active Project now lines up with the label and folder icon.
+
 ## [1.0.63] - 2026-12-19
 
 ### Added

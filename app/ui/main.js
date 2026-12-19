@@ -391,7 +391,7 @@ function header(place) {
   // at the row's end, and the facts under it
   return h("div", { class: "head" },
     h("button", { class: "fita-label project-picker", onclick: () => show("projects") },
-      h("span", { class: "ico i-folder" }), t("activeProject"), h("span", { class: "chev" }, "⌄")),
+      h("span", { class: "ico i-folder" }), t("activeProject"), h("span", { class: "ico i-chevron-down", "aria-hidden": "true" })),
     h("div", { class: "head-row" },
       h("div", { class: "head-title" }, h("h1", { class: "display kit-title", title: nameOf(place) }, nameOf(place)), h("span", { class: "head-screen kit-title kit-dim" }, viewName(ui.view))),
       h("span", { class: "head-status" }, status)),

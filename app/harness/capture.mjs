@@ -28,7 +28,14 @@ const WAIT_LOG = "document.querySelectorAll('#log .ln, #recent .recent-line').le
 /** name, page and query, size, what to wait for, and what to do once it is there */
 export const SHOTS = [
   { name: "overview", query: "", size: WINDOW, ready: "document.querySelector('#recent .recent-line')",
-    check: "document.querySelector('.main').dataset.view === 'overview' && !document.querySelector('#side').getClientRects().length" },
+    check: `(() => {
+      const picker = document.querySelector('.project-picker');
+      const arrow = picker.querySelector('.i-chevron-down');
+      const center = ({ y, height }) => y + height / 2;
+      return document.querySelector('.main').dataset.view === 'overview' && !document.querySelector('#side').getClientRects().length
+        && !!arrow && getComputedStyle(arrow).maskImage !== 'none'
+        && center(arrow.getBoundingClientRect()) === center(picker.querySelector('.i-folder').getBoundingClientRect());
+    })()` },
   { name: "overview-conflicts", query: "lang=pt&flavor=dev", size: SMALL, ready: WAIT_LOG,
     then: "document.querySelector('.activity-options button:last-child').click()", settle: "document.querySelector('.mrow.waiting')",
     check: "document.querySelectorAll('.mrow').length === 1 && document.querySelectorAll('.mrow.waiting').length === 1" },
