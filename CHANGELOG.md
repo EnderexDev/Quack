@@ -6,6 +6,15 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.62] - 2026-12-19
+
+### Changed
+
+- Studio no longer slows to about 40 fps while Quack drives it from the background. When a play starts, and before `perf_sample`, `capture_screenshot`, `record`, `capture_devices`, the profilers and mouse clicks, Quack makes one read-only call to Roblox's official Studio MCP (its StudioMCP.exe, about 0.1 s), which keeps an unfocused Studio at full frame rate (Roblox says up to 30 minutes in a play and 30 seconds outside one; Quack calls again after 25 minutes and 20 seconds). Measured in a solo play with Studio unfocused: 46 fps before, 162 after. A minimized Studio still draws nothing, and `perf_sample` says when the call failed (no StudioMCP.exe, or the place not among its Studios).
+
+- The app's accent is now amber: the main button of each screen (near-black text on amber), the open screen in the icon bar, the picked game, the Settings index and the Analysis tabs (a faint amber wash and a bar beside the item), and the focus ring. Hover and pressed states are lighter and deeper amber. The gold logo and wordmark stay as they were.
+- Quack Dev uses the same amber as Quack instead of green, keeps the gold wordmark, and shows a "Dev" tag beside the name in the window and the tray panel, next to the green code badge on its logo.
+
 ## [1.0.61] - 2026-12-17
 
 ### Added
@@ -593,7 +602,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.61...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.62...HEAD
+[1.0.62]: https://github.com/EnderexDev/Quack/compare/v1.0.61...v1.0.62
 [1.0.61]: https://github.com/EnderexDev/Quack/compare/v1.0.60...v1.0.61
 [1.0.60]: https://github.com/EnderexDev/Quack/compare/v1.0.59...v1.0.60
 [1.0.59]: https://github.com/EnderexDev/Quack/compare/v1.0.58...v1.0.59

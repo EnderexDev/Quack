@@ -29,14 +29,39 @@ test("each app swaps its own tray icons", () => {
   }
 });
 
-test("the Dev UI overrides every brand token", () => {
+// Astra 6.3 (19/12/26): one amber palette for both apps, the filled button's text near black.
+// Dev keeps the gold wordmark and tells apart by its code badge and a "Dev" tag beside the name.
+test("Dev and Official share the amber palette, and Dev shows its tag", () => {
   const css = appCss();
-  const tokens = (block: string) => [...block.matchAll(/(--brand-[a-z0-9]+):/g)].map((m) => m[1]).sort();
   const root = css.slice(css.indexOf(":root {"), css.indexOf("\n}", css.indexOf(":root {")));
-  const dev = css.slice(css.indexOf("html.dev {"), css.indexOf("}", css.indexOf("html.dev {")));
-  assert.deepEqual(tokens(dev), tokens(root));
-  assert.ok(!/#ff8a0f|#3d3000/.test(css.slice(css.indexOf("\n}", css.indexOf(":root {")))), "a hardcoded yellow outside :root");
+  const token = (name: string) => root.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1].trim();
+  assert.equal(token("--brand-400"), "#ffbe32");
+  assert.equal(token("--brand-ink"), "#17181c");
+  for (const name of ["--brand-hover", "--brand-press", "--brand-soft"]) assert.ok(token(name), name);
+  // No flavor repaints a brand or wordmark token
+  for (const m of css.matchAll(/html\.dev[^{]*\{([^}]*)\}/g)) assert.doesNotMatch(m[1], /--(brand|word)-/, m[0]);
+  assert.ok(!/#ff8a0f|#3d3000|#5ee36a/.test(css.slice(css.indexOf("\n}", css.indexOf(":root {")))), "a hardcoded brand colour outside :root");
+  // The tag: only under html.dev, on the lockup of both windows (the top bar's and the tray's)
+  // (a lockup is a .brand holding the mark: .pill.brand, a screen's main state, must not get it)
+  assert.match(css, /html\.dev \.brand:has\(> \.mark\)::after \{[^}]*content: "Dev";/);
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/html\.dev \.brand:has\(> \.mark\)::after/g, ""), /\.brand[^{}]*::after/);
+  assert.match(read("ui/index.html").toString("utf8"), /<span class="brand"/);
+  assert.match(read("ui/tray.html").toString("utf8"), /class="trayhead brand"/);
   assert.match(read("ui/common.js").toString("utf8"), /classList\.toggle\("dev", appInfo\.flavor === "dev"\)/);
+});
+
+// The open screen and a picked row: a faint amber wash and an amber bar beside it
+test("navigation lights the open item in amber", () => {
+  const css = appCss();
+  const rule = (sel: string) => css.match(new RegExp(`(?:^|\\n|\\} ?)${sel.replace(/[.()]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? "";
+  for (const sel of [".rail .kit-rail-item.on", ".side .game.sel", ".set-index button.on", ".atab.on"]) {
+    assert.match(rule(sel), /background: var\(--brand-soft\)/, sel);
+    assert.match(rule(`${sel}::before`), /background: var\(--brand-400\)/, `${sel}::before`);
+  }
+  assert.match(rule(".rail .kit-rail-item.on"), /color: var\(--brand-400\)/);
+  // The focus ring is amber, the checkbox's too
+  assert.match(rule(":focus-visible"), /outline: 2px solid var\(--brand-400\)/);
+  assert.match(rule("input.checkbox:focus-visible"), /var\(--brand-400\)/);
 });
 
 // The ribbon has no tile. Keep a square viewport, a transparent corner and a hollow Q.

@@ -79,7 +79,8 @@
 .option b { font-size: 0.875rem; font-weight: 700; }
 .option span { font-size: 0.75rem; line-height: 1.45; }
 .option.keep { background: linear-gradient(180deg, var(--brand-400), var(--brand-500)); color: var(--brand-ink); }
-.option.keep:hover { filter: brightness(1.06); }
+.option.keep:hover { background: linear-gradient(180deg, var(--brand-hover), var(--brand-400)); }
+.option.keep:active { background: var(--brand-press); }
 .option.keep span { color: color-mix(in srgb, var(--brand-ink) 78%, transparent); }
 .option.take { background: var(--surface-1); border: 1px solid var(--line-strong); color: var(--text); }
 .option.take b { color: var(--bad-soft); }

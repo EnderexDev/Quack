@@ -45,7 +45,7 @@ mod flavor {
     /** The terminal command this flavor installs, and the flavor it passes to cli.mjs */
     pub const COMMAND: &str = "quack";
     pub const CLI_FLAVOR: &str = "official";
-    /** Tray icons in yellow; Dev's are green, so the two tell apart by colour (icons.mjs) */
+    /** Tray icons: the gold Q; Dev's carry the green code badge, so the two tell apart (icons.mjs) */
     pub const ICON_OK: &[u8] = include_bytes!("../tray/ok.png");
     pub const ICON_WARN: &[u8] = include_bytes!("../tray/warn.png");
     pub const ICON_BAD: &[u8] = include_bytes!("../tray/bad.png");

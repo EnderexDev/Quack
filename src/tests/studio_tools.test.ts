@@ -1160,6 +1160,116 @@ test("verify: each mapped script's disk length and hash go to edit mode, and wha
   }
 });
 
+test("studio awake: one official MCP call when a play starts, again before a frame tool past its window, never on other tools", { timeout: 20000 }, async () => {
+  const { StudioAwake, PLAY_REFRESH_MS, EDIT_REFRESH_MS, findStudioMcp } = await import("../studioAwake.js");
+  // The policy, on a fake clock
+  let clock = 1_000_000;
+  const calls: number[] = [];
+  let answer: { studios: number; reason?: string } = { studios: 1 };
+  const awake = new StudioAwake(() => 555, async (placeId) => (calls.push(placeId), answer), () => clock);
+  await awake.ensure(undefined);
+  assert.deepEqual(calls, [555], "the first frame tool calls");
+  clock += EDIT_REFRESH_MS - 1;
+  await awake.ensure(undefined);
+  assert.equal(calls.length, 1, "edit mode: inside the 30 s window, no new call");
+  clock += 1;
+  await awake.ensure(undefined);
+  assert.equal(calls.length, 2, "edit mode: past 20 s, a new call");
+  const play = clock;
+  await awake.ensure(play, true);
+  assert.equal(calls.length, 3, "a play start always calls");
+  clock += PLAY_REFRESH_MS - 1;
+  await awake.ensure(play);
+  assert.equal(calls.length, 3, "in the play: one call holds 25 min");
+  clock += 1;
+  await awake.ensure(play);
+  assert.equal(calls.length, 4, "past 25 min in the play, a new call");
+  const next = clock + 5;
+  clock = next + EDIT_REFRESH_MS;
+  await awake.ensure(next);
+  assert.equal(calls.length, 5, "a play whose start was not seen: the earlier play's call holds only 30 s");
+  answer = { studios: 0, reason: "no Studio of place 555" };
+  clock += PLAY_REFRESH_MS;
+  assert.deepEqual(await awake.ensure(next), { ok: false, at: clock, ms: 0, reason: "no Studio of place 555" });
+  clock += EDIT_REFRESH_MS - 1;
+  await awake.ensure(next);
+  assert.equal(calls.length, 6, "a failed call is not tried again for 20 s");
+  assert.match((await new StudioAwake(() => undefined, async () => (calls.push(0), answer)).ensure(undefined))!.reason!, /no id yet/, "no place id yet: no call, and perf can say why");
+  const later = new StudioAwake(() => placeLater, async (id) => (calls.push(id), { studios: 1 }), () => clock);
+  let placeLater: number | undefined;
+  await later.ensure(undefined);
+  placeLater = 9;
+  assert.equal((await later.ensure(undefined))!.ok, true, "the place id arrives: the next tool calls at once");
+  assert.equal(calls.length, 7, "only the place that has an id called");
+  // Calls at once share one
+  let release!: () => void;
+  const slow = new StudioAwake(() => 7, (id) => (calls.push(id), new Promise((r) => (release = () => r({ studios: 1 })))));
+  const both = Promise.all([slow.ensure(undefined), slow.ensure(undefined)]);
+  release();
+  await both;
+  assert.equal(calls.filter((c) => c === 7).length, 1);
+  // A play that starts while an edit-mode call runs gets its own call after it
+  const chained = slow.ensure(undefined, true);
+  const forPlay = slow.ensure(42, true);
+  release();
+  await chained;
+  await wait(0);
+  release();
+  await forPlay;
+  assert.equal(calls.filter((c) => c === 7).length, 3);
+
+  // StudioMCP.exe: the one mcp.bat names, else the newest version that has one
+  const local = fs.mkdtempSync(path.join(os.tmpdir(), "quack-awake-"));
+  try {
+    assert.equal(findStudioMcp(local), undefined);
+    for (const [version, at] of [["version-old", 1000], ["version-new", 2000]] as const) {
+      fs.mkdirSync(path.join(local, "Roblox", "Versions", version), { recursive: true });
+      const exe = path.join(local, "Roblox", "Versions", version, "StudioMCP.exe");
+      fs.writeFileSync(exe, "");
+      fs.utimesSync(exe, at, at);
+    }
+    assert.equal(findStudioMcp(local), path.join(local, "Roblox", "Versions", "version-new", "StudioMCP.exe"));
+    const named = path.join(local, "Roblox", "Versions", "version-old", "StudioMCP.exe");
+    fs.writeFileSync(path.join(local, "Roblox", "mcp.bat"), `@echo off\r\nif exist "${named}" ( "${named}" %* ) else (rem)\r\n`);
+    assert.equal(findStudioMcp(local), named);
+  } finally {
+    fs.rmSync(local, { recursive: true, force: true });
+  }
+
+  // The daemon: a play start calls, perf and screenshots call, an eval does not; perf says when it failed
+  const d = await daemon();
+  try {
+    const asked: Array<number | undefined> = [];
+    let ok = true;
+    const tools = new StudioAwake(() => 113, async () => (asked.push(Date.now()), ok ? { studios: 1 } : { studios: 0, reason: "no Studio of place 113" }));
+    d.tools.setAwake(tools);
+    const edit = await editStudio(d.url, () => ({}));
+    const sample = async (_tool: string, args: any) => (_tool === "perf" ? { seconds: args.seconds, signal: "RenderStepped", fps: 160, frameMs: { p50: 6, p90: 7, p99: 8, max: 9 }, hitches: 0, memoryMb: 900, memoryChangeMb: 0, stats: {} } : { ok: true });
+    const server = await playPeer(d.url, "server", sample);
+    const client = await playPeer(d.url, "client", sample);
+    await waitFor(() => d.ipc.playPeers().client === "ready" && d.ipc.playPeers().server === "ready");
+    await waitFor(() => asked.length === 1);
+    await d.tools.call("eval", { code: "return 1", peer: "server" }).catch(() => {});
+    assert.equal(asked.length, 1, "an eval reads no frames");
+    const fine: any = await d.tools.call("perf", { peer: "client", seconds: 1 });
+    assert.equal(asked.length, 1, "the play start's call holds");
+    assert.equal(fine.note, undefined);
+    ok = false;
+    server.close();
+    client.close();
+    await waitFor(() => d.ipc.playPeers().server !== "ready");
+    const server2 = await playPeer(d.url, "server", sample);
+    const client2 = await playPeer(d.url, "client", sample);
+    await waitFor(() => d.ipc.playPeers().client === "ready" && d.ipc.playPeers().server === "ready");
+    await waitFor(() => asked.length === 2);
+    const throttled: any = await d.tools.call("perf", { peer: "client", seconds: 1 });
+    assert.match(throttled.note, /could not be kept at full frame rate \(no Studio of place 113\)/);
+    for (const ws of [client2, server2, edit]) ws.close();
+  } finally {
+    await d.close();
+  }
+});
+
 test("perf: both peers sample at once and the answer keeps each; one peer when named; seconds bounded", { timeout: 20000 }, async () => {
   const d = await daemon();
   try {

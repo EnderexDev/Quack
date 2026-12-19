@@ -28,7 +28,9 @@ const WAIT_LOG = "document.querySelectorAll('#log .ln').length > 5";
 /** name, page and query, size, what to wait for, and what to do once it is there */
 export const SHOTS = [
   { name: "official", query: "update=1.0.41", size: WINDOW, ready: WAIT_LOG },
-  { name: "dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: WAIT_LOG },
+  // Dev: the tag beside the lockup, and not on the update notice's .pill.brand (another .brand)
+  { name: "dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: WAIT_LOG,
+    check: "getComputedStyle(document.querySelector('.topbar .brand'), '::after').content === '\"Dev\"' && document.querySelectorAll('.pill.brand').length > 0 && [...document.querySelectorAll('.pill.brand')].every((p) => getComputedStyle(p, '::after').content === 'none')" },
   { name: "official-1920", query: "update=1.0.41", size: BIG, ready: WAIT_LOG },
   { name: "official-2560", query: "update=1.0.41", size: HUGE, ready: WAIT_LOG },
   { name: "official-820", query: "update=1.0.41", size: SMALL, ready: WAIT_LOG },
@@ -494,7 +496,7 @@ function G1_SHOTS() {
     { name: "g1-conflict-1920", ...conflict(), size: BIG, ...C() },
     { name: "g1-conflict-2560", ...conflict(), size: HUGE, ...C() },
     { name: "g1-conflict-dev", ...conflict(), query: "view=merges&flavor=dev", size: WINDOW,
-      ...C("getComputedStyle(document.querySelector('#content .btn.yellow')).backgroundImage.includes('94, 227, 106')") },
+      ...C("getComputedStyle(document.querySelector('#content .btn.yellow')).backgroundImage.includes('255, 190, 50')") },
     { name: "g1-conflict-pt-820", ...conflict(), query: "view=merges&lang=pt", size: SMALL, ...C() },
     // The editor's menu (Open in ▾) over the conflict: the one overlay this screen opens
     { name: "g1-conflict-menu", query: "view=merges", size: WINDOW, ready: merges,
@@ -929,9 +931,10 @@ SHOTS.push(
   { name: "titlebar-pt-switch", query: "", size: WINDOW, ready: WAIT_LOG, then: "window.__TAURI__.core.invoke('set_settings', { language: 'pt' })",
     settle: `${winBtn(2)}.title === 'Fechar'`, check: titlebar(labels("Minimizar", "Maximizar", "Fechar")) },
   // Dev, a window button focused: the landed kit's focus ring is the text colour, in both flavors
-  // (Quackify b47177e: the brand on light themes was 1.6:1); the brand stays green on the page
+  // (Quackify b47177e: the brand on light themes was 1.6:1); the page's brand is the shared amber
+  // (Astra 6.3, 19/12/26) and the Dev tag shows beside the name
   { name: "titlebar-dev", query: "flavor=dev", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`, then: `${winBtn(1)}.focus()`,
-    settle: `document.activeElement === ${winBtn(1)}`, check: titlebar(`getComputedStyle(${winBtn(1)}).outlineColor === 'rgb(246, 244, 238)' && getComputedStyle(document.documentElement).getPropertyValue('--brand-400').trim() === '#5ee36a'`) },
+    settle: `document.activeElement === ${winBtn(1)}`, check: titlebar(`getComputedStyle(${winBtn(1)}).outlineColor === 'rgb(246, 244, 238)' && getComputedStyle(document.documentElement).getPropertyValue('--brand-400').trim() === '#ffbe32' && getComputedStyle(document.querySelector('.topbar .brand'), '::after').content === '"Dev"'`) },
   // Hovered: lit neutral; close: red, white icon
   { name: "titlebar-hover", query: "", size: WINDOW, ready: WAIT_LOG, hover: ".topbar .window-controls button:nth-child(1)",
     check: titlebar(`${winBtn(0)}.matches(':hover') && getComputedStyle(${winBtn(0)}).backgroundColor !== getComputedStyle(${winBtn(1)}).backgroundColor`) },
@@ -1107,7 +1110,7 @@ SHOTS.push(
   { name: "b-output", query: "update=1.0.41", size: WINDOW, ready: WAIT_LOG,
     check: `${shell(`${crumbIs("Anime Astral Copy", "Output")} && document.querySelector('.head-screen').textContent === 'Output' && document.querySelector('.rail .on').dataset.view === 'output'`, 1)} && ${titlebar()}` },
   { name: "b-output-dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`,
-    check: `${shell("true", 1)} && getComputedStyle(document.querySelector('#openCode .btn.yellow')).backgroundImage.includes('94, 227, 106')` },
+    check: `${shell("true", 1)} && getComputedStyle(document.querySelector('#openCode .btn.yellow')).backgroundImage.includes('255, 190, 50')` },
   { name: "b-output-820", query: "update=1.0.41", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 1)} && ${titlebar()}` },
   { name: "b-output-pt-820", query: "lang=pt&update=1.0.41&rule=1", size: SMALL, ready: WAIT_LOG, check: `${shell("true", 2)} && ${titlebar()}` },
   { name: "b-output-1920", query: "update=1.0.41", size: BIG, ready: WAIT_LOG, check: shell("true", 1) },

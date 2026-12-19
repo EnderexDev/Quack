@@ -33,6 +33,7 @@ import {
 import { BUNDLED, BUNDLED_BUILD } from "./bundled.js";
 import { HubLink, readHubLink } from "./hubLink.js";
 import { StudioTools } from "./studioTools.js";
+import { StudioAwake } from "./studioAwake.js";
 import { clearHubLock } from "./hub/owners.js";
 import { StudioWrites } from "./fs/studioWrites.js";
 import { commitBalance, studioChanges } from "./changes.js";
@@ -311,6 +312,8 @@ export class SyncDaemon {
     // The eval prelude is the game's own code, so it lives where git keeps it: quack-prelude/
     // next to .quack/ (which is ignored), outside the synced folder
     this.studioTools = StudioTools.attach(this.ipc, path.join(quackDir, "screenshots"), path.join(quackDir, "recordings"), path.join(path.dirname(quackDir), "quack-prelude"));
+    // An unfocused Studio at full frame rate while the tools read frames: an official MCP call
+    this.studioTools.setAwake(new StudioAwake(() => this.lastSync?.placeId));
     // verify_sync and find_instances read the synced tree and the files it maps
     const relative = (file: string) => path.relative(path.resolve(this.fileWriter.getBaseDir()), path.resolve(file)).split(path.sep).join("/");
     this.studioTools.setPlace({

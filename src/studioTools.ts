@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { StudioOutputMessage, ToolRequestMessage, ToolResultMessage } from "./ipc/messages.js";
 import type { IPCServer, PeerRole, PlayRole } from "./ipc/server.js";
+import type { StudioAwake } from "./studioAwake.js";
 import { encodeGif } from "./util/gif.js";
 import { encodePng, halve, mosaic, sheet } from "./util/png.js";
 import { pathOf, RbxlError, readRoblox, resolvePicks, scriptsUnder, summarize, toModelFile, topItems, type FileInstance, type Pick, type RobloxFile } from "./util/rbxl.js";
@@ -124,7 +125,10 @@ const RECORDINGS_KEPT = 10;
 const SHEET_FRAMES = 12;
 const SHEET_TILE_MAX_WIDTH = 400;
 
-const LABEL: Record<PeerRole, string> = { edit: "Studio (edit mode)", server: "the play server", client: "the play client" };
+/** Tools whose answer depends on Studio drawing frames: each first keeps Studio awake (studioAwake.ts) */
+const FRAME_TOOLS = new Set(["perf", "screenshot", "record", "devices", "micro", "profiler", "mouse"]);
+
+const LABEL: Record<PeerRole, string> ={ edit: "Studio (edit mode)", server: "the play server", client: "the play client" };
 
 export class StudioTools {
   private pending = new Map<string, Pending>();
@@ -207,8 +211,12 @@ export class StudioTools {
       const expected = this.expectedStarter;
       this.playStarter = expected && this.now() <= expected.until ? expected.by : undefined;
       this.expectedStarter = undefined;
+      // Any play, a hand-started one too: one official call holds Studio awake for 30 min of it
+      this.playSince = this.now();
+      void this.keepAwake(true);
     }
     if (!serverReady && this.serverWasReady) {
+      this.playSince = undefined;
       this.push({ source: "quack", type: "MessageInfo", message: "--- play stopped ---", timestamp: this.now() });
       this.playStarter = undefined;
     }
@@ -340,6 +348,30 @@ export class StudioTools {
     this.place = place;
   }
 
+  private awake: StudioAwake | undefined;
+  /** When the running play's server came up (undefined: no play) */
+  private playSince: number | undefined;
+  /** The official MCP call that keeps an unfocused Studio at full frame rate (studioAwake.ts) */
+  public setAwake(awake: StudioAwake): void {
+    this.awake = awake;
+  }
+
+  /** Before a tool that reads frames, and when a play starts; never fails the tool */
+  private async keepAwake(force = false): Promise<void> {
+    try {
+      await this.awake?.ensure(this.playSince, force);
+    } catch {
+      // the tool runs throttled, as before
+    }
+  }
+
+  /** Why frame numbers may be throttled now, for perf's note */
+  private awakeWarning(): string | undefined {
+    const last = this.awake?.lastResult;
+    if (!last || last.ok) return undefined;
+    return `Studio could not be kept at full frame rate (${last.reason}): an unfocused Studio draws fewer frames, so frame times may not be the player's`;
+  }
+
   /** Where each caller last saw the play's errors (its log seq) */
   private errorCursors = new Map<string, number>();
   /** The errors each caller was already shown (a game retrying a DataStore logs the same one every second) */
@@ -413,6 +445,7 @@ export class StudioTools {
   }
 
   private async run(tool: string, args: Record<string, any>): Promise<unknown> {
+    if (FRAME_TOOLS.has(tool)) await this.keepAwake();
     switch (tool) {
       case "eval":
         return this.evalRuntime(args);
@@ -1351,6 +1384,8 @@ export class StudioTools {
     const answer: Record<string, unknown> = { seconds, ms: this.now() - started };
     peers.forEach((peer, i) => (answer[peer] = results[i]));
     if (peers.length === 2 && this.multiplayer === undefined) answer.note = "a solo play's server and client run in one Studio process: the server's frame times include the client's drawing";
+    const awake = this.awakeWarning();
+    if (awake) answer.note = answer.note ? `${answer.note}; ${awake}` : awake;
     return answer;
   }
 
