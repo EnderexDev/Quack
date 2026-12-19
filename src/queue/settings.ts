@@ -39,7 +39,7 @@ export interface QueueSettings {
 export const DEFAULT_SETTINGS: QueueSettings = {
   historyDays: 180,
   lockIdleMin: 15,
-  lockIdleWaitingMin: 3,
+  lockIdleWaitingMin: 1,
   capMin: 5,
   holdSec: 60,
   readySec: 30,
@@ -47,7 +47,7 @@ export const DEFAULT_SETTINGS: QueueSettings = {
   infraTries: 3,
   stuckRetrySec: 30,
   stuckGiveUpMin: 10,
-  lingerSec: 60,
+  lingerSec: 20,
   sharedRetry: "all",
   agingMin: 10,
 };

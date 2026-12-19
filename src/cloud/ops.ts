@@ -13,6 +13,7 @@ import { MEMORY_STORE_OPS } from "./memorystore.js";
 import { MESSAGING_OPS } from "./messaging.js";
 import { OBSERVABILITY_OPS } from "./observability.js";
 import { ORDERED_OPS } from "./ordered.js";
+import { PLACE_OPS } from "./places.js";
 import { RESTRICTION_OPS } from "./restrictions.js";
 import { SERVER_OPS } from "./servers.js";
 
@@ -92,6 +93,7 @@ const OPS: Record<string, CloudOp> = {
   ...ORDERED_OPS,
   ...RESTRICTION_OPS,
   ...OBSERVABILITY_OPS,
+  ...PLACE_OPS,
 };
 
 /** Adds operations (each phase registers its own); a name is never replaced */

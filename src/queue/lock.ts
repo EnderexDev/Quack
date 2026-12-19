@@ -34,6 +34,8 @@ export interface Holder {
   lastUsed: number;
   /** Minutes the client said it would hold Studio (from its place in line), null when it never waited */
   requestedMin: number | null;
+  /** Explicit requests can upgrade a lock first taken by an MCP call. */
+  explicit?: boolean;
   level?: Level;
   task?: string;
   runner?: boolean;
@@ -169,16 +171,18 @@ export class StudioLock {
   }
 
   /** Takes the lock for `client`, or refreshes it when the client holds it already */
-  claim(client: Client, tool: string): ClaimResult {
+  claim(client: Client, tool: string, explicit = false): ClaimResult {
     const now = this.deps.now();
     const holder = this.state.holder;
     if (holder) {
       if (holder.client.id === client.id) {
         holder.lastUsed = now;
         holder.tool = tool;
+        const upgraded = explicit && !holder.explicit;
+        if (upgraded) holder.explicit = true;
         const newPid = Boolean(client.pid && !holder.client.pid);
         if (newPid) holder.client.pid = client.pid;
-        this.changed(!newPid);
+        this.changed(!newPid && !upgraded);
         return { ok: true, fresh: false, holder };
       }
       return { ok: false, holder };
@@ -203,6 +207,7 @@ export class StudioLock {
       acquiredAt: now,
       lastUsed: now,
       requestedMin: mine ? mine.holdMin : null,
+      ...(explicit ? { explicit: true } : {}),
       ...(mine ? { level: mine.level, task: mine.task } : {}),
       ...(mine?.publish ? { publish: mine.publish } : {}),
       ...(runner ? { runner: true } : {}),

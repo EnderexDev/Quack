@@ -163,7 +163,7 @@
     ],
     today: { jobs: 12, passed: 10, plays: 7, sharedPlays: 3, jobsPerPlay: 1.7, queueP50Ms: 38_000, queueP90Ms: 2.4 * min, grants: 15, grantsCapped: 1, failures: { check: 1 }, notRun: 0 },
   };
-  const queueSettings = { historyDays: 180, lockIdleMin: 15, lockIdleWaitingMin: 3, capMin: 5, holdSec: 60, readySec: 30, infraWaitSec: [15, 30], infraTries: 3, stuckRetrySec: 30, stuckGiveUpMin: 10, lingerSec: 60, sharedRetry: "all", agingMin: 10 };
+  const queueSettings = { historyDays: 180, lockIdleMin: 15, lockIdleWaitingMin: 1, capMin: 5, holdSec: 60, readySec: 30, infraWaitSec: [15, 30], infraTries: 3, stuckRetrySec: 30, stuckGiveUpMin: 10, lingerSec: 20, sharedRetry: "all", agingMin: 10 };
 
   const ai = {
     detected: {

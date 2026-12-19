@@ -6,6 +6,28 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.63] - 2026-12-19
+
+### Added
+
+- Roblox's new Open Cloud APIs of December 2026 (all marked Experimental by Roblox), every one read-only unless said:
+  - `memory_store_hash_map` (MCP) and `quack memory-store hash` (CLI): a MemoryStore hash map's keys and values (list pages on past the empty pages Roblox sends and counts each key once), one item, or up to 200 in one read. Create, update and delete are writes that ask in the app like the sorted map's; an update carries the version of the value the popup showed, so a change made in between is refused instead of overwritten.
+  - `get_place_info` adds two lines from Roblox: the place's moderation status (what is blocked, if anything) and who is in its Team Create session now. Neither one slows down or fails Studio's answer.
+  - `production_crash_dumps` (MCP) and `quack crash-dumps` (CLI): the game servers' crash dumps (when, place, version, engine, uptime), and one dump whole. A dump has no player session, so it points at the crashed sessions of the same version in `production_sessions`. Not yet checked against Roblox itself: the Creator Hub does not offer its permission (`universe.crash-dump:read`) for API keys yet.
+  - `analytics_live_events` (MCP) and `quack analytics live` (CLI): the newest events TelemetryService sent, seconds after they happen, instead of the 1 to 2 hours the hourly numbers wait.
+  - `analytics_insights` (MCP) and `quack analytics insights|summary` (CLI): Roblox's insights on the experience, one in detail, its benchmark scorecard and the written summary of metric queries.
+  - `production_alerts` (MCP) and `quack alerts` (CLI): the experience's analytics alert rules and the incidents of the last days; `production_errors` lists the alerts firing now first.
+  - `localization info` shows the automatic translation quota left this month and in the bank, and a push shows it in its plan and popup before spending it.
+  - `cloud_permissions` names the permission each of these needs.
+
+### Changed
+
+- The queue labels a completed job that ran no checks as `NO CHECKS` in the terminal, even if a conditional check appears in its source.
+- Studio gives an idle lock back after one minute when someone is waiting. The queue allows up to five seconds to group jobs from multiple sessions, keeping the usual 2.5 seconds for a single session.
+- Starting a play checks the specs reached by changed scripts and tests. A deletion or unavailable Git diff runs the full suite. Quack Test also keeps its ready process when a sourcemap rewrite leaves the instance tree unchanged.
+
+- The Studio queue now waits 20 seconds for another job after a play goes idle, down from 60. A failed job still gets 60 seconds for a corrected submission. Custom timings are unchanged.
+
 ## [1.0.62] - 2026-12-19
 
 ### Changed
@@ -602,7 +624,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.62...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.63...HEAD
+[1.0.63]: https://github.com/EnderexDev/Quack/compare/v1.0.62...v1.0.63
 [1.0.62]: https://github.com/EnderexDev/Quack/compare/v1.0.61...v1.0.62
 [1.0.61]: https://github.com/EnderexDev/Quack/compare/v1.0.60...v1.0.61
 [1.0.60]: https://github.com/EnderexDev/Quack/compare/v1.0.59...v1.0.60

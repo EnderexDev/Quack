@@ -19,6 +19,15 @@ export const TOOL_SCOPES: { tool: string; needs: string[] }[] = [
   { tool: "game_server (Game Server API)", needs: ["universe.place.luau-execution-session:read", "universe.place.luau-execution-session:write"] },
   // Measured live 08/12/26: universe:read alone reads the play sessions and their logs
   { tool: "production_sessions / production_session_logs", needs: ["universe:read"] },
+  // The routes of 14/12/26 (Experimental), scopes from the openapi read 19/12/26
+  { tool: "production_crash_dumps", needs: ["universe.crash-dump:read"] },
+  { tool: "memory_store_hash_map reads", needs: ["memory-store.hash-map:read"] },
+  { tool: "memory_store_hash_map writes", needs: ["memory-store.hash-map:write"] },
+  { tool: "get_place_info: moderation status", needs: ["universe.place:read"] },
+  { tool: "get_place_info: who is in Team Create", needs: ["legacy-team-collaboration:manage"] },
+  { tool: "localization: the translation quota", needs: ["universe.localization:read"] },
+  { tool: "analytics_live_events / analytics_insights", needs: ["universe.analytics:read"] },
+  { tool: "production_alerts (and the firing alerts in production_errors)", needs: ["universe.analytics.alert:read"] },
 ];
 
 export const keyInfoOps: Record<string, CloudOp> = {

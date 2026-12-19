@@ -168,15 +168,54 @@ function translationsFile(args: Record<string, any>) {
 
 // ---------------------------------------------------------------------------------------
 
+/**
+ * The universe's automatic translation quota (Experimental, openapi read 19/12/26; on Roblox's
+ * gameinternationalization host itself: the apis.roblox.com gateway answered 404 for it, measured 19/12/26): the monthly
+ * allowance and the bank, each with remaining and capacity. Its own scope, not the table's. Never
+ * throws: a refusal is the reason, so loc info and a push still say everything else
+ */
+export const QUOTA_PERMISSION = "universe.localization:read";
+export interface TranslationQuota {
+  monthly?: { remaining?: number; capacity?: number; nextRefresh?: string; previousRefresh?: string };
+  bank?: { remaining?: number; capacity?: number };
+}
+export async function translationQuota(env: RobloxEnv, universeId: string): Promise<{ quota: TranslationQuota } | { quotaError: string }> {
+  try {
+    const q = await cloudRequest(env, { method: "GET", url: `https://gameinternationalization.roblox.com/v1/automatic-translation/games/${universeId}/quota`, permission: QUOTA_PERMISSION, what: `the translation quota of universe ${universeId}`, idempotent: true });
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+    const m = q?.monthlyQuota;
+    const b = q?.bankQuota;
+    return {
+      quota: {
+        ...(m && typeof m === "object" ? { monthly: { remaining: num(m.remaining), capacity: num(m.capacity), ...(typeof m.nextRefreshDate === "string" ? { nextRefresh: m.nextRefreshDate } : {}), ...(typeof m.previousRefreshDate === "string" ? { previousRefresh: m.previousRefreshDate } : {}) } } : {}),
+        ...(b && typeof b === "object" ? { bank: { remaining: num(b.remaining), capacity: num(b.capacity) } } : {}),
+      },
+    };
+  } catch (error) {
+    return { quotaError: (error as Error).message.slice(0, 400) };
+  }
+}
+
+/** The quota in one line, for loc info, a push's plan and its dialog */
+export function quotaText(r: { quota: TranslationQuota } | { quotaError: string }): string {
+  if ("quotaError" in r) return `translation quota: not read (${r.quotaError})`;
+  const n = (v?: number) => (v === undefined ? "?" : v.toLocaleString("en-US"));
+  const parts: string[] = [];
+  if (r.quota.monthly) parts.push(`${n(r.quota.monthly.remaining)} of ${n(r.quota.monthly.capacity)} left this month${r.quota.monthly.nextRefresh ? ` (refills ${r.quota.monthly.nextRefresh.slice(0, 10)})` : ""}`);
+  if (r.quota.bank) parts.push(`bank ${n(r.quota.bank.remaining)} of ${n(r.quota.bank.capacity)}`);
+  return `translation quota: ${parts.length ? parts.join(", ") : "Roblox sent none"}`;
+}
+
 export const LOCALIZATION_OPS: Record<string, CloudOp> = {
   "loc.info": {
     write: false,
     run: async (ctx, args) => {
       const universeId = idArg(args.universeId, "the universe id");
-      const info = await locTable(ctx.env, universeId);
+      const [info, quota] = await Promise.all([locTable(ctx.env, universeId), translationQuota(ctx.env, universeId)]);
       const table = await locEntries(ctx.env, universeId, info.autoLocalizationTableId);
       return {
         universeId,
+        ...quota,
         tableId: info.autoLocalizationTableId,
         entries: table.total,
         max: LOC_TABLE_MAX,
@@ -217,7 +256,9 @@ export const LOCALIZATION_OPS: Record<string, CloudOp> = {
       }
       const { wanted, tooLong } = pushWanted(args);
       const missing = wanted.filter((s) => s.length <= LOC_MAX_SOURCE && !table.sources.has(s));
+      const quota = missing.length ? await translationQuota(ctx.env, universeId) : undefined;
       return {
+        ...quota,
         universeId, action: "push", total: table.total, max: LOC_TABLE_MAX, strings: wanted.length,
         already: wanted.length - missing.length - tooLong.length, missing: missing.length,
         tooLong: tooLong.map((s) => `${s.slice(0, 80)} (${s.length})`), sample: missing.slice(0, 5),
@@ -227,16 +268,18 @@ export const LOCALIZATION_OPS: Record<string, CloudOp> = {
   },
   "loc.push": {
     write: true,
-    describe: (args) => {
-      idArg(args.universeId, "the universe id");
+    describe: async (args, ctx) => {
+      const universeId = idArg(args.universeId, "the universe id");
       const expected = expectedArg(args);
       approved.set(args, readJsonFile(args.file, "file"));
       const { wanted } = pushWanted(args);
+      const quota = quotaText(await translationQuota(ctx.env, universeId));
       return {
         title: "Quack: add strings to a localization table",
         text: [
           `Add ${expected} English strings from ${args.file} (${wanted.length} in the file) to the localization table of ${universeLabel(args)}, with no translation.`,
           "Roblox's automatic translation then fills each language that has it on, spending the universe's translation quota once per string and language.",
+          `Its ${quota}.`,
           "Entries can be deleted later, but a deleted string cannot be added back as it was.",
         ].join("\n"),
       };

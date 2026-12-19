@@ -11,7 +11,7 @@ import path from "node:path";
 export type AutoFeature = "review" | "panel" | "errors" | "precommit" | "tests" | "playTests";
 /**
  * tests: Quack Test's specs an AI's edit reaches, run after the edit (the answer goes back with the
- * review's); playTests: every spec, run when a play starts (quack play, solo_playtest), a warning
+ * review's); playTests: affected specs when a play starts (quack play, solo_playtest), a warning
  * only (his call, 23/11/26)
  */
 export const AUTO_FEATURES: readonly AutoFeature[] = ["review", "panel", "errors", "precommit", "tests", "playTests"];

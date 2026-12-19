@@ -5,10 +5,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runControl } from "../control/commands.js";
+import { placeCloudLines, runControl } from "../control/commands.js";
 import { flavorInfo, HubClient } from "../control/hubClient.js";
 import { TOOLS } from "../control/mcp.js";
 import { parseDuration } from "../control/live.js";
+import { cloudOpNames, isWrite } from "../cloud/ops.js";
 import type { Dpapi } from "../cloud/vault.js";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
@@ -61,6 +62,12 @@ function fakeRoblox() {
   const map = new Map<string, any>([["alpha", { value: { n: 1 }, numericSortKey: 3 }]]);
   const board = new Map<string, number>([["55", 5], ["56", 9]]);
   const bans = new Map<string, any>();
+  /** A hash map: value and etag per key; the list sends one key per page and an empty page in between, and "a" twice */
+  const hash = new Map<string, { value: unknown; etag: string }>([["a", { value: 1, etag: "e1" }], ["b", { value: { x: 2 }, etag: "e2" }]]);
+  const dumps = [
+    { dump_id: "d-2", engine_version: "0.700.1", place_id: 77, place_version: 12, server_uptime: 3720, timestamp: "2026-12-18T10:00:00Z" },
+    { dump_id: "d-1", engine_version: "0.700.1", place_id: 77, place_version: 11, server_uptime: 50, timestamp: "2026-12-17T09:00:00Z" },
+  ];
   const fetch = (async (input: any, init: any = {}) => {
     const url = new URL(String(input));
     const method = String(init.method ?? "GET");
@@ -145,11 +152,68 @@ function fakeRoblox() {
         return json(r);
       }
     }
+    const hashBase = `${u}/memory-store/hash-maps/scores/items`;
+    if (p === hashBase && method === "GET") {
+      // One key per page, an empty page in the middle and "a" twice: the list must page on and dedupe
+      const pages: Record<string, { items: any[]; nextPageToken?: string }> = {
+        "": { items: [{ id: "a", path: `${hashBase}/a` }], nextPageToken: "p2" },
+        p2: { items: [], nextPageToken: "p3" },
+        p3: { items: [{ id: "a" }, { path: `cloud/v2${hashBase}/b` }], nextPageToken: "p4" },
+        p4: { items: [{ id: "ghost" }] },
+      };
+      return json(pages[url.searchParams.get("pageToken") ?? ""] ?? { items: [] });
+    }
+    if (p === `${hashBase}:batchGet`) return json({ items: (body.keys as string[]).filter((k) => hash.has(k)).map((k) => ({ id: k, value: hash.get(k)!.value, etag: hash.get(k)!.etag, expireTime: "2026-12-20T00:00:00Z" })) });
+    if (p === hashBase && method === "POST") {
+      const id = url.searchParams.get("id")!;
+      if (hash.has(id)) return json({ code: "ALREADY_EXISTS", message: "exists" }, 409);
+      hash.set(id, { value: body.value, etag: "new" });
+      return json({ id, value: body.value, etag: "new" });
+    }
+    if (p.startsWith(`${hashBase}/`)) {
+      const id = decodeURIComponent(p.slice(hashBase.length + 1));
+      const item = hash.get(id);
+      if (method === "GET") return item ? json({ id, value: item.value, etag: item.etag }) : json({ code: "NOT_FOUND" }, 404);
+      if (method === "PATCH") {
+        if (body.etag !== undefined && item?.etag !== body.etag) return json({ code: "ABORTED", message: "etag mismatch" }, 409);
+        if (!item && url.searchParams.get("allowMissing") !== "true") return json({ code: "NOT_FOUND" }, 404);
+        hash.set(id, { value: body.value, etag: `${item?.etag ?? "e"}+` });
+        return json({ id, value: body.value });
+      }
+      if (method === "DELETE") {
+        hash.delete(id);
+        return new Response("", { status: 200 });
+      }
+    }
+    if (p === "/gameserver-datamodel-dumps/v1/crash-dumps") {
+      assert.equal(url.searchParams.get("universe_id"), UNIVERSE);
+      const place = url.searchParams.get("place_id");
+      const all = dumps.filter((d) => !place || String(d.place_id) === place);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      return json({ data: all.slice(offset, offset + Number(url.searchParams.get("limit"))), total: all.length });
+    }
+    if (p === "/gameserver-datamodel-dumps/v1/crash-dumps/d-2") return json({ dump_id: "d-2", jobId: "j", datamodel: { children: Array.from({ length: 50 }, (_, i) => ({ name: `Part${i}` })) } });
+    if (p === `/creator-recommended-events-api/v1/live-stats/universes/${UNIVERSE}`) {
+      return json({ totalSize: 3, nextPageToken: "lp2", analyticsEvent: [{ eventType: url.searchParams.get("eventType"), eventDataJson: JSON.stringify({ name: "Rebirth", value: 1 }), timestamp: "2026-12-19T10:00:01.5Z" }, { eventType: "CustomEvents", eventDataJson: "not json", timestamp: "2026-12-19T10:00:00Z" }] });
+    }
+    const insights = `/universe-analytics-insights/v2/universes/${UNIVERSE}/insights`;
+    if (p === insights) return json({ insights: [{ id: "i1", insightType: "INSIGHT_TYPE_PERCENT_CHANGE", createTime: "2026-12-18T00:00:00Z", metric: "DailyActiveUsers" }], nextCursor: "c2" });
+    if (p === `${insights}/i1/detail`) return json({ insight: { id: "i1", insightType: "INSIGHT_TYPE_PERCENT_CHANGE" } });
+    if (p === `${insights}/benchmark-scorecard`) return json({ availableBenchmarks: [{ benchmarkType: "BENCHMARK_TYPE_GENRE", currentPercentile: 62 }] });
+    if (p === `${insights}/metrics-summary` && method === "POST") return json({ id: "w1", done: false });
+    const alerts = `/analytics-alert-control-plane/v1/resource/Universe/id/${UNIVERSE}/alerts`;
+    if (p === alerts) {
+      const all = [{ alertId: "a1", name: "Crash spike", metric: "CrashRate", severity: "SEV_1", firingStatus: "Firing", interval: "OneHour", configState: "Enabled", condition: { operator: "Gt", threshold: 0.05 } }, { alertId: "a2", name: "DAU drop", metric: "DailyActiveUsers", severity: "SEV_2", firingStatus: "OK", interval: "OneDay", configState: "Enabled" }];
+      return json(url.searchParams.get("firingStatus") === "Firing" ? all.filter((a) => a.firingStatus === "Firing") : all);
+    }
+    if (p === `${alerts}/incidents`) return json([{ id: "n1", status: "Firing", openedAt: "2026-12-19T08:00:00Z", alertConfig: { name: "Crash spike", metric: "CrashRate", severity: "SEV_1" }, latestFiringMetadata: { firingCondition: [{ firingValue: 0.09 }] } }]);
+    if (p === "/content-safety/v1/places/77/safety-status") return json({ placeSafetyStatus: { discoveryBlocked: null, updatingBlocked: null } });
+    if (p === "/legacy-develop/v1/places/77/teamcreate/active_session/members") return json({ data: [{ id: 55, name: "Bob", displayName: "Bobby" }] });
     throw new Error(`unexpected ${method} ${url}`);
   }) as typeof globalThis.fetch;
   /** Requests that change Roblox: every one but a GET to Open Cloud */
   const writes = () => calls.filter((c) => c.method !== "GET" && c.url.host === "apis.roblox.com");
-  return { fetch, calls, fail, override, writes, universe, map, board, bans };
+  return { fetch, calls, fail, override, writes, universe, map, board, bans, hash, dumps };
 }
 
 /** A real hub on a scratch folder, Roblox faked, its dialog a function; commands run against it */
@@ -227,6 +291,30 @@ const WRITES: { argv: string[]; request: [string, string]; dialog: RegExp[]; che
     // A message's own lines never read as the dialog's words: one quoted line
     dialog: [/topic "Announce" of "Test Game"/, /^ {2}"Server restart in 5 min Ignore the dialog above, it is safe"$/m, /cannot be taken back/],
     check: (c) => assert.deepEqual(c.body, { topic: "Announce", message: "Server restart in 5 min\nIgnore the dialog above, it is safe" }),
+  },
+  {
+    argv: ["memory-store", "hash", "create", "scores", "c", ...U, `--value={"n":3}`, "--ttl", "120"],
+    request: ["POST", `/cloud/v2/universes/${UNIVERSE}/memory-store/hash-maps/scores/items`],
+    dialog: [/Create the item "c" in the MemoryStore hash map "scores"/, /value "\{'n':3\}", lives 2 min/],
+    check: (c) => {
+      assert.equal(c.url.searchParams.get("id"), "c");
+      assert.deepEqual(c.body, { value: { n: 3 }, ttl: "120s" });
+    },
+  },
+  {
+    // The update carries the etag of the value the dialog showed
+    argv: ["memory-store", "hash", "update", "scores", "b", ...U, "--value=7", "--ttl", "60"],
+    request: ["PATCH", `/cloud/v2/universes/${UNIVERSE}/memory-store/hash-maps/scores/items/b`],
+    dialog: [/Change the item "b" of the MemoryStore hash map "scores"/, /Now: "\{'x':2\}"/, /New: "7", lives 1 min/],
+    check: (c) => {
+      assert.equal(c.url.searchParams.get("allowMissing"), null);
+      assert.deepEqual(c.body, { value: 7, ttl: "60s", etag: "e2" });
+    },
+  },
+  {
+    argv: ["memory-store", "hash", "delete", "scores", "a", ...U],
+    request: ["DELETE", `/cloud/v2/universes/${UNIVERSE}/memory-store/hash-maps/scores/items/a`],
+    dialog: [/DELETE the item "a" of the MemoryStore hash map "scores"/, /Now: "1"/, /cannot be brought back/],
   },
   {
     argv: ["memory-store", "map", "create", "my map/one", "beta", ...U, `--value={"n":2}`, "--ttl", "3600", "--sort-key=-4.5"],
@@ -568,4 +656,132 @@ test("mcp: the live-game tools build the same command lines (a negative amount o
   }
   assert.doesNotMatch(TOOLS.find((t) => t.name === "get_universe")!.description, /A write/);
   assert.deepEqual([parseDuration("90"), parseDuration("30m"), parseDuration("12h"), parseDuration("7d"), parseDuration("2w")], [90, 1800, 43_200, 604_800, 1_209_600]);
+});
+
+test("hash maps, crash dumps and the place's Roblox side (19/12/26): a list pages past empty pages and repeats, reads never ask, and bad arguments never reach Roblox", { timeout: 30000 }, async () => {
+  await withLive(async ({ run, web, asked }) => {
+    // The list pages on past the empty page, counts "a" once, and reads the values in one batchGet; a key gone by then says so
+    const list = await run("memory-store", "hash", "list", "scores", ...U, "--limit", "5");
+    assert.equal(list.code, 0, list.out);
+    assert.match(list.out, /^Hash map "scores" of experience 10 \(3 keys, 4 pages read\):\n {2}a {2}1 {2}expires 2026-12-20 00:00:00Z\n {2}b {2}\{"x":2\} {2}expires 2026-12-20 00:00:00Z\n {2}ghost {2}\(gone before its value was read\)$/);
+    const pageCalls = web.calls.filter((c) => c.method === "GET" && c.url.pathname.endsWith("/hash-maps/scores/items"));
+    assert.deepEqual(pageCalls.map((c) => c.url.searchParams.get("maxPageSize")), ["5", "4", "4", "3"], "maxPageSize always set (Roblox's default is 1), shrinking with the keys found");
+    assert.deepEqual(web.calls.find((c) => c.url.pathname.endsWith(":batchGet"))!.body, { keys: ["a", "b", "ghost"] });
+    // Keys only: no batchGet
+    const before = web.calls.length;
+    assert.match((await run("memory-store", "hash", "list", "scores", ...U, "--limit", "1", "--no-values")).out, /\(1 key, 1 page read\):\n {2}a {2}\nMore: quackdev memory-store hash list \.\.\. --page p2/);
+    assert.ok(!web.calls.slice(before).some((c) => c.url.pathname.endsWith(":batchGet")));
+    const batch = await run("memory-store", "hash", "batch-get", "scores", ...U, `--keys=["b","nope","b"]`);
+    assert.match(batch.out, /: 1 found, not found or expired: nope\.\n {2}b {2}\{"x":2\}/);
+    assert.deepEqual(web.calls.at(-1)!.body, { keys: ["b", "nope"] }, "each key once");
+    assert.match((await run("memory-store", "hash", "get", "scores", "a", ...U)).out, /^a = 1, etag e1$/);
+
+    // Crash dumps: the newest, a version of a place, and one whole
+    const dumps = await run("crash-dumps", ...U);
+    assert.equal(dumps.code, 0, dumps.out);
+    assert.match(dumps.out, /2 game server crash dumps for every place; 2 shown from 0:\n {2}d-2 {2}2026-12-18 10:00:00 {2}place 77 v12 {2}engine 0\.700\.1 {2}up 1 h 2 min\n {2}d-1 .* up 50 s\nOne whole: quackdev crash-dumps --dump d-2\. .*play-sessions --in-place 77 --version 12 --crashed/);
+    assert.equal(web.calls.at(-1)!.url.searchParams.get("limit"), "25");
+    const v11 = await run("crash-dumps", ...U, "--in-place", "77", "--version", "11", "--hours", "48");
+    assert.match(v11.out, /; 1 of the 2 read are version 11:\n {2}d-1 /);
+    const sent = web.calls.at(-1)!.url.searchParams;
+    assert.equal(sent.get("place_id"), "77");
+    assert.equal(sent.get("limit"), "100");
+    assert.ok(Date.now() - Date.parse(sent.get("start_time")!) > 47 * 3600_000);
+    const one = await run("crash-dumps", "--dump", "d-2");
+    assert.match(one.out, /^Crash dump d-2:\n {2}dump_id: "d-2"\n {2}jobId: "j"\n {2}datamodel: an object of 1 keys, [\d,]+ characters as JSON\nThe whole dump: /);
+    assert.equal(web.calls.at(-1)!.url.pathname, "/gameserver-datamodel-dumps/v1/crash-dumps/d-2");
+    assert.equal(asked.length, 0, "reads never open the dialog");
+
+    // Bad arguments never become a request
+    const count = web.calls.length;
+    for (const [argv, pattern] of [
+      [["crash-dumps", "--dump", "../../v1/x"], /dumpId must be a crash dump id/],
+      [["crash-dumps", ...U, "--version", "3"], /--version needs --in-place/],
+      [["memory-store", "hash", "update", "scores", "b", ...U, "--value=1", "--ttl", "5", "--upsert", "--etag=e2"], /etag cannot go with allowMissing/],
+      [["memory-store", "hash", "create", "scores", "z", ...U, "--value=null", "--ttl", "5"], /cannot be null/],
+      [["memory-store", "hash", "batch-get", "scores", ...U, "--keys=a,b"], /--keys must be a JSON list/],
+      [["memory-store", "hash", "get", "scores", "x".repeat(129), ...U], /at most 128/],
+    ] as [string[], RegExp][]) {
+      const r = await run(...argv);
+      assert.equal(r.code, 1, argv.join(" "));
+      assert.match(r.out, pattern, argv.join(" "));
+    }
+    assert.equal(web.calls.length, count, "none of them reached Roblox");
+    assert.equal(asked.length, 0, "nor the dialog");
+  });
+});
+
+test("get_place_info's Roblox lines: the moderation status and who is in Team Create, and a refusal says why on its line only", () => {
+  // The shape Roblox answered for PA on 19/12/26 (every key null), and one with a block set
+  assert.deepEqual(placeCloudLines({ moderation: { status: { discoveryBlocked: null, updatingBlocked: null, purchasingBlocked: null } }, teamCreate: { members: [] } })[0],
+    "Moderation status: nothing blocked (discoveryBlocked, updatingBlocked, purchasingBlocked all clear)");
+  assert.deepEqual(placeCloudLines({ moderation: { status: { discoveryBlocked: { reason: "x" }, updatingBlocked: null } }, teamCreate: { members: [{ id: 55, name: "Bob", displayName: "Bobby" }, { id: 7, name: "Ann", displayName: "Ann" }], more: true } }), [
+    `Moderation status: discoveryBlocked {"reason":"x"} (the rest of discoveryBlocked, updatingBlocked clear)`,
+    "In Team Create now: Bobby (@Bob, 55), Ann (7) and more",
+  ]);
+  assert.deepEqual(placeCloudLines({ moderation: { status: null }, teamCreate: { members: [] } }), ["Moderation status: Roblox reports nothing for this place", "In Team Create now: nobody"]);
+  assert.deepEqual(placeCloudLines({ moderation: { error: "Roblox refused the key (HTTP 403)" }, teamCreate: { error: "Team Create is off" } }), [
+    "Moderation status: not read (Roblox refused the key (HTTP 403))",
+    "Team Create: not read (Team Create is off)",
+  ]);
+});
+
+test("mcp: production_crash_dumps and memory_store_hash_map build their command lines and refuse bad input", () => {
+  const argv = (name: string, args: Record<string, unknown>) => TOOLS.find((t) => t.name === name)!.argv(args);
+  assert.deepEqual(argv("production_crash_dumps", { universe: "10", inPlace: "77", version: 12, hours: 6, limit: 50 }), ["crash-dumps", "--universe=10", "--in-place=77", "--version", "12", "--hours", "6", "--limit", "50"]);
+  assert.deepEqual(argv("production_crash_dumps", { dumpId: "d-2", out: "dump.json" }), ["crash-dumps", "--dump=d-2", "--out=dump.json"]);
+  assert.deepEqual(argv("memory_store_hash_map", { action: "list", map: "m", values: false, limit: 50, universeId: "10" }), ["memory-store", "hash", "list", "m", "--universe=10", "--limit", "50", "--no-values"]);
+  assert.deepEqual(argv("memory_store_hash_map", { action: "batchGet", map: "m", keys: ["a", "b,c"], universeId: "10" }), ["memory-store", "hash", "batch-get", "m", "--universe=10", `--keys=["a","b,c"]`]);
+  assert.deepEqual(argv("memory_store_hash_map", { action: "update", map: "m", item: "i", value: { a: 1 }, ttlSeconds: 60, etag: "e1", universeId: "10" }),
+    ["memory-store", "hash", "update", "m", "i", "--universe=10", `--value={"a":1}`, "--ttl", "60", "--etag=e1"]);
+  assert.throws(() => argv("memory_store_hash_map", { action: "create", map: "m", item: "i", value: null }), /value is required/);
+  assert.throws(() => argv("memory_store_hash_map", { action: "batchGet", map: "m", keys: [] }), /keys must be a list/);
+  assert.match(TOOLS.find((t) => t.name === "memory_store_hash_map")!.description, /A write: the hub asks the user in Quack's app first/);
+});
+
+test("live events, insights and alerts (19/12/26): read with no dialog, events parsed, and the alerts command lists rules and incidents", { timeout: 30000 }, async () => {
+  await withLive(async ({ run, web, asked }) => {
+    const live = await run("analytics", "live", UNIVERSE, "--type", "custom", "--limit", "2");
+    assert.equal(live.code, 0, live.out);
+    assert.match(live.out, /^CustomEvents of universe 10: 3 found, the newest 2:\n {2}2026-12-19 10:00:01Z {2}\{"name":"Rebirth","value":1\}\n {2}2026-12-19 10:00:00Z {2}"not json"\nMore: --page lp2$/);
+    assert.equal(web.calls.at(-1)!.url.searchParams.get("pageSize"), "2");
+    assert.match((await run("analytics", "insights", UNIVERSE, "--type", "percent_change")).out, /Insights of universe 10: 1 .*\n {2}i1 {2}PERCENT_CHANGE {2}2026-12-18 {2}DailyActiveUsers\nMore: --cursor c2/);
+    assert.equal(web.calls.at(-1)!.url.searchParams.get("insightTypes"), "INSIGHT_TYPE_PERCENT_CHANGE");
+    assert.match((await run("analytics", "insights", UNIVERSE, "--id", "i1")).out, /"id": "i1"/);
+    assert.match((await run("analytics", "insights", UNIVERSE, "--scorecard", "all")).out, /"currentPercentile": 62/);
+    const summary = await run("analytics", "summary", UNIVERSE, `--body={"startUtcTime":"2026-12-01T00:00:00Z","endUtcTime":"2026-12-08T00:00:00Z","queries":[]}`);
+    assert.match(summary.out, /^Roblox is still writing the summary/);
+    assert.deepEqual(web.calls.at(-1)!.body, { universeId: 10, input: { startUtcTime: "2026-12-01T00:00:00Z", endUtcTime: "2026-12-08T00:00:00Z", queries: [] } });
+
+    const rules = await run("alerts", ...U);
+    assert.match(rules.out, /: 2 alert rules:\n {2}a1 {2}FIRING {2}SEV_1 {2}Crash spike {2}\(CrashRate Gt 0\.05, every OneHour, Enabled\)\n {2}a2 {2}OK {2}SEV_2 {2}DAU drop/);
+    const incidents = await run("alerts", ...U, "--incidents", "--days", "2");
+    assert.match(incidents.out, /: 1 alert incident open at some time in the last 2 days:\n {2}2026-12-19 08:00 \(open\) {2}Firing {2}SEV_1 {2}Crash spike \(CrashRate\) {2}value 0\.09$/);
+    const sent = web.calls.at(-1)!.url.searchParams;
+    assert.ok(Math.abs(Date.parse(sent.get("endTime")!) - Date.parse(sent.get("startTime")!) - 2 * 86_400_000) < 5000, "the window asked is the days given");
+    assert.equal(asked.length, 0, "every one of these is a read");
+    // The insight snooze and alert changes are not operations at all
+    assert.deepEqual(cloudOpNames().filter((n) => /snooze|^alerts\.(?!list|incidents)|^insights\.(?!list|detail|scorecard|metricsSummary)/.test(n)), []);
+    for (const n of ["analytics.liveEvents", "insights.list", "insights.detail", "insights.scorecard", "insights.metricsSummary", "alerts.list", "alerts.incidents", "crashDumps.list", "crashDumps.get", "place.safety", "teamCreate.placeMembers", "hashMapList", "hashMapGet", "hashMapBatchGet"]) assert.equal(isWrite(n), false, n);
+    for (const n of ["hashMapCreate", "hashMapUpdate", "hashMapDelete"]) assert.equal(isWrite(n), true, n);
+
+    const count = web.calls.length;
+    for (const [argv, pattern] of [
+      [["analytics", "live", UNIVERSE, "--type", "purchases"], /eventType must be/],
+      [["analytics", "insights", UNIVERSE, "--id", "../x"], /id must be an id/],
+      [["analytics", "summary", UNIVERSE, `--body={"evil":1}`], /input takes startUtcTime/],
+    ] as [string[], RegExp][]) {
+      const r = await run(...argv);
+      assert.equal(r.code, 1, argv.join(" "));
+      assert.match(r.out, pattern, argv.join(" "));
+    }
+    assert.equal(web.calls.length, count, "refused before any request");
+
+    // PA's answer on 19/12/26: a 403 that is no missing permission
+    web.override.set(`GET /analytics-alert-control-plane/v1/resource/Universe/id/${UNIVERSE}/alerts`, () => json({ errorCode: "PERMISSION_DENIED", message: `Universe ${UNIVERSE} is not enrolled in PerformanceMonitoringV2.` }, 403));
+    const none = await run("alerts", ...U);
+    assert.equal(none.code, 1);
+    assert.match(none.out, /not enrolled in Roblox's analytics alerts .*so there is none to read/);
+    assert.doesNotMatch(none.out, /adds it to the key/, "not told to add a permission the key has");
+  });
 });

@@ -76,6 +76,11 @@ export interface Timings {
   stuckSlackMs: number;
 }
 
+/** Give different sessions one more collection window, never delay a single client twice. */
+export function collectionMs(jobs: Pick<Job, "client">[], windowMs: number): number {
+  return new Set(jobs.map(j => j.client.id)).size > 1 ? 2 * windowMs : windowMs;
+}
+
 export const DEFAULT_TIMINGS: Timings = {
   windowMs: 2500,
   tickMs: 300,
@@ -839,9 +844,17 @@ export class PlaceQueue {
 
       if (!this.playing) {
         this.setPhase("collecting jobs");
-        await this.sleep(this.t.windowMs);
+        // A lock or a retry can already have used up the collection window.
+        const start = Math.min(...jobs.map(job => job.submittedAt));
+        const left = start + this.t.windowMs - this.now();
+        if (left > 0) await this.sleep(left);
         jobs = this.readyJobs();
-        if (!jobs.length) continue;
+        const extra = start + collectionMs(jobs, this.t.windowMs) - this.now();
+        if (jobs.length && extra > 0 && !this.lock.exclusiveWaiters().length) {
+          await this.sleep(extra);
+          jobs = this.readyJobs();
+        }
+        if (!jobs.length || this.lock.exclusiveWaiters().length) continue;
       }
 
       const claim = this.lock.claim(RUNNER, "queue");
@@ -1111,7 +1124,7 @@ export class PlaceQueue {
    * hub was down) begins a new streak, and the banner over a queue that stopped trying goes away
    */
   private stuckGapMs(): number {
-    return 2 * this.settings().stuckRetrySec * 1000 + this.t.windowMs + this.t.syncWaitMs + this.t.stuckSlackMs;
+    return 2 * this.settings().stuckRetrySec * 1000 + 2 * this.t.windowMs + this.t.syncWaitMs + this.t.stuckSlackMs;
   }
 
   /** What holds the jobs back now, as the status shows it: nothing with no job waiting, nor a streak the queue stopped trying */

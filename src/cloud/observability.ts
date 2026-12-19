@@ -317,12 +317,12 @@ function logArgs(args: Record<string, any>) {
  * every other refusal, is the error. A request that timed out is not tried again: it already waited
  * its whole time. Only these read-only routes retry. `retried` says whether the answer came from that retry
  */
-async function read(env: RobloxEnv, url: string, what: string, body?: unknown): Promise<{ json: any; limits?: Record<string, string>; retried: number }> {
+async function read(env: RobloxEnv, url: string, what: string, body?: unknown, permission = OBSERVABILITY_SCOPE): Promise<{ json: any; limits?: Record<string, string>; retried: number }> {
   const request = () => cloudRequest(env, {
     method: body === undefined ? "GET" : "POST",
     url,
     what,
-    permission: OBSERVABILITY_SCOPE,
+    permission,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   let answer;
@@ -368,7 +368,79 @@ async function readLog(env: RobloxEnv, base: string, what: string, field: "clien
   return { lines, ...(token ? { nextPageToken: token } : {}), ...(filter ? { filter } : {}), ...(limits ? { limits } : {}), ...retriedField(retried) };
 }
 
+// ---------------------------------------------------------------------------------------
+// Game server crash dumps (Experimental, 14/12/26): the openapi's GameserverDatamodelDumps routes
+
+const DUMPS_HOST = "https://apis.roblox.com/gameserver-datamodel-dumps/v1/crash-dumps";
+/** Not universe:read: these two routes ask a scope of their own (openapi, read 19/12/26) */
+export const CRASH_DUMP_SCOPE = "universe.crash-dump:read";
+/** The list's limit is clamped to this by Roblox */
+export const DUMP_LIST_MAX = 100;
+
+/** One crash dump of the list (CrashDumpListItem): a game server's, with no job id nor session id */
+export interface CrashDump {
+  dump_id: string;
+  engine_version?: string;
+  place_id?: number;
+  place_version?: number;
+  /** Seconds the server had run when it crashed */
+  server_uptime?: number;
+  timestamp?: string;
+}
+
+/** A dump id for a URL: never a path (letters, digits, - _ . : only) */
+export function dumpIdArg(raw: unknown): string {
+  if (typeof raw !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(raw) || raw.includes("..")) throw new RobloxError("dumpId must be a crash dump id from the list (letters, digits, - _ . :)");
+  return raw;
+}
+
+function dumpListQuery(args: Record<string, any>, now: number): URL {
+  const url = new URL(DUMPS_HOST);
+  url.searchParams.set("universe_id", urlId(args.universeId, "the universe id"));
+  if (args.placeId !== undefined && args.placeId !== null && args.placeId !== "") url.searchParams.set("place_id", urlId(args.placeId, "the place id"));
+  const start = time(args.startTime, "startTime");
+  const end = time(args.endTime, "endTime");
+  if (start !== undefined && end !== undefined && start >= end) throw new RobloxError("startTime must be before endTime");
+  if (start !== undefined && start > now) throw new RobloxError("startTime cannot be in the future");
+  if (start !== undefined) url.searchParams.set("start_time", iso(start));
+  if (end !== undefined) url.searchParams.set("end_time", iso(end));
+  const limit = args.limit === undefined ? 25 : args.limit;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > DUMP_LIST_MAX) throw new RobloxError(`limit must be a whole number from 1 to ${DUMP_LIST_MAX}`);
+  url.searchParams.set("limit", String(limit));
+  const offset = args.offset === undefined ? 0 : args.offset;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0 || offset > 1_000_000) throw new RobloxError("offset must be a whole number, 0 or more");
+  if (offset) url.searchParams.set("offset", String(offset));
+  return url;
+}
+
 export const OBSERVABILITY_OPS: Record<string, CloudOp> = {
+  /** A universe's game server crash dumps (a place's, in a window), newest first as Roblox sends them, and how many there are */
+  "crashDumps.list": {
+    write: false,
+    run: async (ctx, args) => {
+      const url = dumpListQuery(args, ctx.env.now());
+      const universeId = url.searchParams.get("universe_id")!;
+      const { json, limits, retried } = await read(ctx.env, url.toString(), `the server crash dumps of universe ${universeId}`, undefined, CRASH_DUMP_SCOPE);
+      const dumps: CrashDump[] = (Array.isArray(json?.data) ? json.data : []).filter((d: any) => d && typeof d === "object" && typeof d.dump_id === "string");
+      return {
+        universeId,
+        ...(url.searchParams.get("place_id") ? { placeId: url.searchParams.get("place_id") } : {}),
+        offset: Number(url.searchParams.get("offset") ?? 0),
+        total: typeof json?.total === "number" ? json.total : dumps.length,
+        dumps,
+        ...(limits ? { limits } : {}), ...retriedField(retried),
+      };
+    },
+  },
+  /** One crash dump whole, as Roblox keeps it (a JSON of the server's DataModel at the crash) */
+  "crashDumps.get": {
+    write: false,
+    run: async (ctx, args) => {
+      const dumpId = dumpIdArg(args.dumpId);
+      const { json, limits, retried } = await read(ctx.env, `${DUMPS_HOST}/${encodeURIComponent(dumpId)}`, `the crash dump ${dumpId}`, undefined, CRASH_DUMP_SCOPE);
+      return { dumpId, dump: json ?? null, ...(limits ? { limits } : {}), ...retriedField(retried) };
+    },
+  },
   /** Play sessions matching the filters, most recently started first: at most 500, and how many matched (exact up to 10,000) */
   "sessions.query": {
     write: false,

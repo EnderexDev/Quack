@@ -250,10 +250,48 @@ export const publishGit = {
  */
 export async function changedScripts(folder: string, syncedRoot: string): Promise<Set<string> | null> {
   try {
-    const head = (await git(syncedRoot, ["rev-parse", "HEAD"])).trim();
-    const base = (await git(folder, ["merge-base", "HEAD", head])).trim();
+    const base = await playBase(folder, syncedRoot);
     const names = (await git(folder, ["diff", "--name-only", "-z", "--no-renames", base, "--", "sync"])).split("\0").filter(Boolean);
     return new Set(names.filter((n) => SCRIPT.test(n)).map(scriptKey));
+  } catch {
+    return null;
+  }
+}
+
+async function playBase(folder: string, syncedRoot: string): Promise<string> {
+  if (samePath(folder, syncedRoot)) return "HEAD";
+  const head = (await git(syncedRoot, ["rev-parse", "HEAD"])).trim();
+  return (await git(folder, ["merge-base", "HEAD", head])).trim();
+}
+
+/** A missing job header can use the tracked worktree diff, including staged scripts.
+ * With no changes, a deletion or an untracked script keep the all-files check. */
+export async function inferJobFiles(folder: string, syncedRoot: string): Promise<string[] | null> {
+  try {
+    const base = await playBase(folder, syncedRoot);
+    const [tracked, added] = await Promise.all([
+      git(folder, ["diff", "--name-only", "-z", "--no-renames", base, "--", "sync"]),
+      git(folder, ["ls-files", "-z", "--others", "--exclude-standard", "--", "sync"]),
+    ]);
+    if (added.split("\0").some(f => SCRIPT.test(f))) return null;
+    const files = tracked.split("\0").filter(f => SCRIPT.test(f));
+    return files.length && !untrackable(files).length && files.every(f => fs.existsSync(path.join(folder, f))) ? files : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The files a play can change relative to its base. Include local specs and helpers.
+ * A missing target has no current require graph, so run the whole suite in that case. */
+export async function playTestFiles(folder: string, syncedRoot: string): Promise<string[] | null> {
+  try {
+    const base = await playBase(folder, syncedRoot);
+    const [tracked, added] = await Promise.all([
+      git(folder, ["diff", "--name-only", "-z", "--no-renames", base, "--", "sync", "tests"]),
+      git(folder, ["ls-files", "-z", "--others", "--exclude-standard", "--", "sync", "tests"]),
+    ]);
+    const files = (tracked + added).split("\0").filter(n => /\.luau?$/i.test(n)).map(n => path.resolve(folder, n));
+    return files.every(f => fs.existsSync(f)) ? files : null;
   } catch {
     return null;
   }

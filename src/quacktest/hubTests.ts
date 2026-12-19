@@ -5,6 +5,7 @@ import { fileKey } from "../analyze/tree.js";
 import type { AnalysisService } from "../auto/service.js";
 import type { AutoFeature } from "../auto/settings.js";
 import type { RegisteredPlace } from "../hub/registry.js";
+import { playTestFiles } from "../queue/disk.js";
 import { executeTestsCore } from "./executeCore.js";
 import { StandbyPool } from "./pool.js";
 import { findSpecs, pruneTrees } from "./project.js";
@@ -15,7 +16,7 @@ import type { TestReport } from "./report.js";
  * their own (his call, 23/11/26), each one on or off per place in automation.json:
  *  - tests: after an AI's edit, the specs the edited files reach (found by the analysis thread,
  *    which keeps the project's parses); the answer goes back to the AI with the review's
- *  - playTests: every spec when a play starts (quack play, solo_playtest): a warning, never a
+ *  - playTests: affected specs when a play starts (quack play, solo_playtest): a warning, never a
  *    reason not to play
  * The runs use the pool's ready processes, so the place's tree is loaded before they come.
  */
@@ -96,12 +97,15 @@ export class HubTests {
     return { ...(byRoot.size && !ran ? { disabled: true } : {}), reports };
   }
 
-  /** When a play starts: every spec of the place's folder (or of the worktree that plays) */
+  /** Manual runs stay complete. A play checks the worktree diff, or local edits in the synced folder. */
   async beforePlay(placeId: string, folder?: string): Promise<{ disabled?: boolean; report?: TestReport }> {
     if (!this.options.enabled("playTests", placeId)) return { disabled: true };
-    const root = folder ?? this.options.places()[placeId]?.folder;
+    const synced = this.options.places()[placeId]?.folder;
+    const root = folder ?? synced;
     if (!root || !hasSpecs(root)) return {};
-    return { report: await this.execute(root) };
+    const files = synced ? await playTestFiles(root, synced) : null;
+    if (files?.length === 0) return {};
+    return { report: await this.execute(root, files ?? undefined) };
   }
 
   stop(): void {

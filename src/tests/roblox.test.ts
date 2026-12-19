@@ -1187,6 +1187,9 @@ function fakeRoblox() {
         return json({ data: [state.badges[page]], nextPageCursor: state.loopCursor || page === 0 ? "c2" : null });
       }
     }
+    if (String(url.host) === "gameinternationalization.roblox.com" && url.pathname === `/v1/automatic-translation/games/${UNIVERSE}/quota`) {
+      return json({ monthlyQuota: { previousRefreshDate: "2026-12-01T00:00:00Z", nextRefreshDate: "2027-01-01T00:00:00Z", remaining: 41000, capacity: 50000 }, bankQuota: { remaining: 1200, capacity: 5000 } });
+    }
     assert.equal(url.host, "apis.roblox.com");
     if (url.pathname.includes("/666/")) return new Response(`{"message":"bad key ${KEY}"}`, { status: 403 });
     assert.equal(key, KEY, `${method} ${url.pathname} carries the key`);
@@ -1450,15 +1453,17 @@ test("loc: push adds only what the table lacks in batches of 50 and waits out a 
       return answer;
     }, async (run, client) => {
       assert.match((await run("loc", "info", UNIVERSE)).out, /^table t1 \| 130 entries of 10,000 \| 30 with no translation yet \| source en\n  auto-localization true/);
+      assert.match((await run("loc", "info", UNIVERSE)).out, /\n {2}translation quota: 41,000 of 50,000 left this month \(refills 2027-01-01\), bank 1,200 of 5,000$/);
 
       const dry = await run("loc", "push", UNIVERSE, "strings.json", "--dry-run");
       assert.equal(dry.code, 0, dry.out);
-      assert.match(dry.out, /^table read: 130 entries\n131 strings \| 10 already in the table \| 120 to add \| 1 over 300 characters \(skipped\)\n  too long: x{80} \(301\)$/);
+      assert.match(dry.out, /^table read: 130 entries\n131 strings \| 10 already in the table \| 120 to add \| 1 over 300 characters \(skipped\)\n  too long: x{80} \(301\)\ntranslation quota: 41,000 of 50,000 left this month \(refills 2027-01-01\), bank 1,200 of 5,000: each string added spends one per language with automatic translation on$/);
       assert.equal(asked.length, 0, "a dry run asks nothing");
 
       answer = false;
       assert.equal((await run("loc", "push", UNIVERSE, "strings.json")).code, 1);
       assert.match(asked[0], /^Quack: add strings to a localization table\nAdd 120 English strings from .*strings\.json \(131 in the file\) to the localization table of universe 10771103861, with no translation\.\nRoblox's automatic translation then fills each language that has it on, spending/);
+      assert.match(asked[0], /\nIts translation quota: 41,000 of 50,000 left this month \(refills 2027-01-01\), bank 1,200 of 5,000\.\n/, "the dialog shows the quota the push spends");
       assert.equal(roblox.patches.length, 0);
 
       answer = true;
