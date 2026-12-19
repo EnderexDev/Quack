@@ -129,6 +129,21 @@ test("review hook: the files a call wrote (Claude Code, Codex's patch, Cursor), 
   assert.equal(await reviewAnswer(stdin, { client: "cursor", port: 1, ask: async () => { throw new Error("ECONNREFUSED"); } }), "{}");
   assert.equal(await reviewAnswer("not json", { client: "claude", port: 1 }), "");
   assert.equal(reviewOutput("codex", ""), "");
+
+  // Antigravity: the payloads agy 1.6.1 sent on 19/12/26; only a call that wrote counts, and the
+  // answer replaces the tool's result (agy reads nothing else after a tool)
+  const agy = (name: string, args: object, extra: object = {}) => ({ hookEventName: "PostToolUse", cwd, workspacePaths: [cwd], toolCall: { id: "t", name, args }, ...extra });
+  assert.deepEqual(editedFiles(agy("edit_file", { Path: file, Target: "print(1)", Replacement: "print(2)" })), [file]);
+  assert.deepEqual(editedFiles(agy("write_file", { Path: file, Content: "x" })), [file]);
+  assert.deepEqual(editedFiles(agy("read_file", { Path: file })), [], "a read writes nothing");
+  assert.deepEqual(editedFiles(agy("edit_file", { Path: file, Target: "a", Replacement: "b" }, { error: "exit status 1" })), [], "a failed call wrote nothing");
+  assert.deepEqual(editedFiles(agy("run_command", { CommandLine: "echo a.luau" })), []);
+  const agyStdin = JSON.stringify(agy("edit_file", { Path: file, Target: "print(1)", Replacement: "print(2)" }));
+  const agyOut = JSON.parse(await reviewAnswer(agyStdin, { client: "antigravity", port: 1, ask: async () => ({ findings: [finding], elsewhere: [] }) }));
+  assert.deepEqual(Object.keys(agyOut), ["overwriteResult"], "agy parses its answer strictly: no other key");
+  assert.match(agyOut.overwriteResult, /^The edit was applied\.\n\nQuack's analysis found 1 problem/);
+  assert.equal(await reviewAnswer(agyStdin, { client: "antigravity", port: 1, ask: async () => ({ findings: [], elsewhere: [] }) }), "{}", "nothing found: the tool's own result stays");
+  assert.equal(await reviewAnswer("not json", { client: "antigravity", port: 1 }), "{}");
 });
 
 test("hub: /api/analyze answers a review from the resident analysis, honours the setting, and the panel follows a place's edits", { timeout: 90000 }, async () => {

@@ -6,6 +6,10 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Added
+
+- Connect to AI sets up Antigravity (`agy`, T3 Code's Gemini): Quack's MCP tools in its `mcp_config.json`, the rule as its own file in `rules/`, the guard that keeps the AI away from the Open Cloud key and the app's approvals, and the review after each Luau edit. It finds `~/.gemini/config` and every T3 Code Antigravity profile, each on its own line. `quack connect-ai antigravity` does the same from the terminal.
+
 ## [1.0.63] - 2026-12-19
 
 ### Added

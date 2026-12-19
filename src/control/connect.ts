@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +17,11 @@ import type { FlavorInfo } from "./hubClient.js";
  * where it is), and Quack's guard in Claude Code's hooks. Cursor keeps its rules in its own
  * settings, not a file: it gets the MCP server's instructions (the rule's short form).
  *
+ * Antigravity (agy, T3 Code's "Gemini") keeps everything in a config folder (~/.gemini/config,
+ * and one per T3 Code profile): its MCP servers in mcp_config.json, written directly (agy has
+ * no `mcp get`, and GEMINI_HOME does not move its `mcp add`, measured 19/12/26), Quack's rule
+ * as rules/<server>.md, and the guard and the review under one named key of hooks.json.
+ *
  * Claude Code and Codex keep their MCP servers in a config folder, and apps that run them
  * (T3 Code, a proxy like CLIProxyAPI) often give each account its own folder through
  * CLAUDE_CONFIG_DIR or CODEX_HOME. A server added to the default folder never reaches those,
@@ -23,24 +29,24 @@ import type { FlavorInfo } from "./hubClient.js";
  * ~/.claude-* and ~/.codex-* folders a client has used, and each T3 Code provider's home.
  */
 
-export type ClientKind = "claude" | "cursor" | "codex";
-export const CLIENTS: readonly ClientKind[] = ["claude", "cursor", "codex"];
-const LABELS: Record<ClientKind, string> = { claude: "Claude Code", cursor: "Cursor", codex: "Codex" };
+export type ClientKind = "claude" | "cursor" | "codex" | "antigravity";
+export const CLIENTS: readonly ClientKind[] = ["claude", "cursor", "codex", "antigravity"];
+const LABELS: Record<ClientKind, string> = { claude: "Claude Code", cursor: "Cursor", codex: "Codex", antigravity: "Antigravity" };
 
 export interface ClientStatus {
   client: ClientKind;
-  /** "claude", "codex", "cursor", or "claude:<folder>" / "codex:<folder>" for another config folder */
+  /** "claude", "codex", "cursor", "antigravity", or "<kind>:<folder>" for another config folder */
   id: string;
   label: string;
-  /** The config folder (CLAUDE_CONFIG_DIR / CODEX_HOME); absent for the default one */
+  /** The config folder (CLAUDE_CONFIG_DIR / CODEX_HOME / a T3 Code Antigravity profile); absent for the default one */
   dir?: string;
   installed: boolean;
   connected: boolean;
-  /** Claude Code: Quack's guard is in this folder's settings.json */
+  /** Claude Code and Antigravity: Quack's guard is in this folder's hooks */
   guarded?: boolean;
   /** Quack's review after each edit is in the client's hooks (Claude Code's settings.json, Codex's and Cursor's hooks.json) */
   reviewed?: boolean;
-  /** Claude Code and Codex: Quack's rule in the folder's instructions, as this Quack has it or older */
+  /** Claude Code, Codex and Antigravity: Quack's rule in the folder's instructions, as this Quack has it or older */
   rule?: "current" | "outdated" | "missing";
   problem?: string;
 }
@@ -66,7 +72,7 @@ export interface ClientsEnv {
 export interface ServerCommand {
   command: string;
   args: string[];
-  /** Quack's guard (guard.ts), installed as a PreToolUse hook in each Claude Code folder */
+  /** Quack's guard (guard.ts), installed as a PreToolUse hook in each Claude Code and Antigravity folder */
   guard?: { command: string; args: string[] };
   /** Quack's review after each edit (review.ts), a PostToolUse hook in each client; it asks the hub on `port` */
   review?: { command: string; args: string[]; port: number };
@@ -110,6 +116,32 @@ function t3Homes(env: ClientsEnv): { driver: string; dir: string; name: string }
     }
   }
   return found;
+}
+
+/**
+ * T3 Code's Antigravity profiles: each provider instance runs agy in
+ * <T3 userdata>/providers/antigravity/<sha256 of the instance's key>/config (read in T3 Code's
+ * server, 19/12/26). Every profile folder found is a target, named by its instance when known.
+ */
+function t3AntigravityProfiles(env: ClientsEnv): { dir: string; name?: string }[] {
+  if (!env.t3Settings) return [];
+  const root = path.join(path.dirname(env.t3Settings), "providers", "antigravity");
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return [];
+  }
+  const settings = readJson(env.t3Settings);
+  const byHash = new Map<string, string>();
+  for (const [key, instance] of Object.entries<any>(settings?.providerInstances ?? {})) {
+    if (instance?.driver === "antigravity") byHash.set(createHash("sha256").update(key).digest("hex"), String(instance.displayName ?? key));
+  }
+  return names
+    .filter((n) => fs.existsSync(path.join(root, n, "config")))
+    .map((n) => ({ dir: path.join(root, n, "config"), name: byHash.get(n.toLowerCase()) }))
+    // the profiles of instances T3 Code still has come first, a leftover one after
+    .sort((a, b) => Number(!a.name) - Number(!b.name));
 }
 
 /** Folders in home whose name starts with `prefix` and that hold one of `marks` */
@@ -172,6 +204,12 @@ export function findTargets(env: ClientsEnv): Target[] {
     ...t3.filter((h) => h.driver.startsWith("codex")).map((h) => h.dir),
     ...homeFolders(env, ".codex-", ["config.toml", "auth.json"]),
   ], (dir) => sameDir(dir, codexDefault));
+
+  targets.push({ client: "antigravity", id: "antigravity", label: LABELS.antigravity });
+  for (const profile of t3AntigravityProfiles(env)) {
+    const where = profile.name ? `T3 Code: ${profile.name}` : `T3 Code ${path.basename(path.dirname(profile.dir)).slice(0, 8)}`;
+    targets.push({ client: "antigravity", id: `antigravity:${profile.dir}`, label: `${LABELS.antigravity} (${where})`, dir: profile.dir });
+  }
   return targets;
 }
 
@@ -210,6 +248,18 @@ async function status(target: Target, info: FlavorInfo, env: ClientsEnv): Promis
       if (!fs.existsSync(path.join(env.home, ".cursor"))) return { ...base, installed: false, connected: false };
       const config = readCursor(env);
       return { ...base, installed: true, connected: !!config?.mcpServers && Object.hasOwn(config.mcpServers, name), reviewed: hasReview(target, env, name) };
+    }
+    if (target.client === "antigravity") {
+      const dir = configDir(target, env);
+      // The default folder counts once agy has used ~/.gemini; a T3 Code profile exists already
+      if (!fs.existsSync(target.dir ? dir : path.dirname(dir))) return { ...base, installed: false, connected: false };
+      const servers = readObject(path.join(dir, MCP_CONFIG)).mcpServers;
+      const hooks = agyHooks(dir, name);
+      const found = findRule(dir, target.client, info);
+      return {
+        ...base, installed: true, connected: !!servers && typeof servers === "object" && Object.hasOwn(servers, name),
+        guarded: hooks.guarded, reviewed: hooks.reviewed, rule: !found ? "missing" : found.version === rule(info).version ? "current" : "outdated",
+      };
     }
     const { bin, vars } = cli(target, env);
     // `mcp get` exits 0 only when the server is there
@@ -268,6 +318,16 @@ async function connectOne(target: Target, info: FlavorInfo, server: ServerComman
     if (server.review) installReview(target, env, name, server.review);
     return;
   }
+  if (target.client === "antigravity") {
+    const dir = configDir(target, env);
+    const file = path.join(dir, MCP_CONFIG);
+    const config = readObject(file);
+    const servers = config.mcpServers && typeof config.mcpServers === "object" && !Array.isArray(config.mcpServers) ? config.mcpServers : {};
+    writeJson(file, { ...config, mcpServers: { ...servers, [name]: { command: server.command, args: server.args } } });
+    installAgyHooks(dir, name, server);
+    installRule(dir, target.client, info);
+    return;
+  }
   const { bin, vars } = cli(target, env);
   const scope = target.client === "claude" ? ["--scope", "user"] : [];
   // Replaces an older entry (another install's path): add refuses a name already there
@@ -281,8 +341,37 @@ async function connectOne(target: Target, info: FlavorInfo, server: ServerComman
 
 /** The client's config folder (CLAUDE_CONFIG_DIR / CODEX_HOME, or the default one) */
 function configDir(target: Target, env: ClientsEnv): string {
-  return target.dir ?? path.join(env.home, target.client === "claude" ? ".claude" : ".codex");
+  if (target.dir) return target.dir;
+  if (target.client === "antigravity") return path.join(env.home, ".gemini", "config");
+  return path.join(env.home, target.client === "claude" ? ".claude" : ".codex");
 }
+
+const MCP_CONFIG = "mcp_config.json";
+
+/** A JSON object file, {} when missing or empty (agy leaves 0-byte files); one that is not an object is never written over */
+function readObject(file: string): Record<string, any> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+  } catch (error) {
+    if (missing(error)) return {};
+    throw error;
+  }
+  if (!text.trim()) return {};
+  const parsed = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} is not a JSON object`);
+  return parsed;
+}
+
+function writeJson(file: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Antigravity's rule file: its own file in rules/, so agy's 24,000-byte cap per file counts Quack's text alone */
+const agyRuleFile = (dir: string, info: FlavorInfo) => path.join(dir, "rules", `${serverName(info)}.md`);
+/** agy loads a rules/ file in every conversation only with this frontmatter */
+export const AGY_RULE_HEAD = "---\ntrigger: always_on\ndescription: How to use Quack, the Roblox Studio and disk sync\n---\n";
 
 /** The instructions file each client loads in every session, in its config folder */
 const INSTRUCTIONS: Record<"claude" | "codex", string> = { claude: "CLAUDE.md", codex: "AGENTS.md" };
@@ -322,6 +411,22 @@ function blockIn(file: string, info: FlavorInfo): RuleBlock | undefined {
  */
 function findRule(dir: string, client: ClientKind, info: FlavorInfo): RuleBlock | undefined {
   if (client === "cursor") return undefined;
+  if (client === "antigravity") {
+    const own = blockIn(agyRuleFile(dir, info), info);
+    if (own) return own;
+    // A user who moved the block to another rules file keeps it there
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(path.join(dir, "rules"));
+    } catch {
+      // no rules folder yet
+    }
+    for (const n of names) {
+      const found = n.toLowerCase().endsWith(".md") ? blockIn(path.join(dir, "rules", n), info) : undefined;
+      if (found) return found;
+    }
+    return undefined;
+  }
   const main = blockIn(path.join(dir, INSTRUCTIONS[client]), info);
   if (main) return main;
   const walk = (folder: string, depth: number): RuleBlock | undefined => {
@@ -350,7 +455,8 @@ function findRule(dir: string, client: ClientKind, info: FlavorInfo): RuleBlock 
 
 /**
  * Quack's rule in the client's instructions: an older copy is replaced where it is, with nothing
- * else in that file changed; without one it goes at the end of CLAUDE.md / AGENTS.md
+ * else in that file changed; without one it goes at the end of CLAUDE.md / AGENTS.md, or in its own
+ * rules/<server>.md for Antigravity
  */
 export function installRule(dir: string, client: ClientKind, info: FlavorInfo): void {
   if (client === "cursor") return;
@@ -360,6 +466,12 @@ export function installRule(dir: string, client: ClientKind, info: FlavorInfo): 
     const newline = found.text.includes("\r\n") ? "\r\n" : "\n";
     const next = found.text.slice(0, found.start) + block.replace(/\r?\n/g, newline) + found.text.slice(found.stop);
     if (next !== found.text) fs.writeFileSync(found.file, next);
+    return;
+  }
+  if (client === "antigravity") {
+    const file = agyRuleFile(dir, info);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${AGY_RULE_HEAD}${block}\n`);
     return;
   }
   const file = path.join(dir, INSTRUCTIONS[client]);
@@ -445,6 +557,36 @@ export function hookLine(parts: string[], tail: string, client: ClientKind, plat
   const [exe, ...rest] = parts.map((part) => part.replace(/\\/g, "/"));
   if (PLAIN_PATH.test(exe)) return [exe, ...rest.map(quote), tail].join(" ");
   return `"${[quote(exe), ...rest.map(quote), tail].join(" ")}"`;
+}
+
+/**
+ * Antigravity's hooks.json maps a hook's name to its events, and each event to matcher groups.
+ * Quack's guard and review sit under one key per flavor (its MCP server's name), every other key
+ * kept. agy calls a hook with `toolCall {name, args}` and runs it through `cmd /c` on Windows,
+ * where every part quoted works (measured 19/12/26), so the line is Claude Code's.
+ */
+function agyHooks(dir: string, name: string): { guarded: boolean; reviewed: boolean } {
+  let entry: any;
+  try {
+    entry = readObject(path.join(dir, "hooks.json"))[name];
+  } catch {
+    return { guarded: false, reviewed: false };
+  }
+  const has = (event: string, mark: string) => Array.isArray(entry?.[event]) && entry[event].some((g: any) => Array.isArray(g?.hooks) && g.hooks.some((h: any) => typeof h?.command === "string" && h.command.trimEnd().endsWith(` ${mark}`)));
+  return { guarded: has("PreToolUse", guardMark(name)), reviewed: has("PostToolUse", reviewMark(name)) };
+}
+
+function installAgyHooks(dir: string, name: string, server: ServerCommand): void {
+  if (!server.guard && !server.review) return;
+  const file = path.join(dir, "hooks.json");
+  const hooks = readObject(file);
+  const ours: Record<string, unknown> = {};
+  if (server.guard) ours.PreToolUse = [{ matcher: "*", hooks: [{ type: "command", command: hookLine([server.guard.command, ...server.guard.args], guardMark(name), "antigravity"), timeout: 10 }] }];
+  if (server.review) {
+    const line = hookLine([server.review.command, ...server.review.args], `--port ${server.review.port} --client antigravity ${reviewMark(name)}`, "antigravity");
+    ours.PostToolUse = [{ matcher: "*", hooks: [{ type: "command", command: line, timeout: 30 }] }];
+  }
+  writeJson(file, { ...hooks, [name]: ours });
 }
 
 /** Marks the review hook of each flavor, apart from the guard's, so each is replaced on its own */
