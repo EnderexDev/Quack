@@ -569,7 +569,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "perf_sample",
-    description: "Measures the running play for a few seconds in the server and the client at once (or one peer): fps, frame times p50 / p90 / p99 / max (the client's RenderStepped, the server's Heartbeat), hitches over 50 ms, memory and its change, the top memory tags, instances, network kbps, the server's physics fps. Take one before and one after a change, in the same play. A solo play runs both peers in one Studio process: the server's frame times carry the client's drawing, and memory is the whole Studio process (the same number in both). A minimized window draws no frames.",
+    description: "Measures the running play for a few seconds in the server and the client at once (or one peer): fps, frame times p50 / p90 / p99 / max (the client's RenderStepped, the server's Heartbeat), hitches over 50 ms, memory and its change, the top memory tags, instances, network kbps, the server's physics fps. Take one before and one after a change, in the same play. A solo play runs both peers in one Studio process: the server's frame times carry the client's drawing, and memory is the whole Studio process (the same number in both). An unfocused Studio is kept at full frame rate for it (a call to Roblox's official Studio MCP); the note says when that failed. A minimized window draws no frames.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1053,7 +1053,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "capture_micro_profiler",
-    description: "The MicroProfiler for durationMs (100 to 5000, default 1000), read through LibMP, Roblox's library: frame times (avg, p50, p90, p99, max, the slowest frames with their ids), the scopes that took the time in ms a frame (self: without the scopes inside it; inclusive: with them; the worst frame; calls), groups (Physics, Render, Script...) and threads. Engine work that capture_script_profiler cannot see. focus keeps one subsystem, filter a scope or group name. Edit mode with no play, the play server during one, or the peer named; a solo play and edit mode are one Studio process, so every peer reads the same profiler (a multiplayer client is its own). out saves the capture. A minimized or unfocused Studio throttles its frames.",
+    description: "The MicroProfiler for durationMs (100 to 5000, default 1000), read through LibMP, Roblox's library: frame times (avg, p50, p90, p99, max, the slowest frames with their ids), the scopes that took the time in ms a frame (self: without the scopes inside it; inclusive: with them; the worst frame; calls), groups (Physics, Render, Script...) and threads. Engine work that capture_script_profiler cannot see. focus keeps one subsystem, filter a scope or group name. Edit mode with no play, the play server during one, or the peer named; a solo play and edit mode are one Studio process, so every peer reads the same profiler (a multiplayer client is its own). out saves the capture. An unfocused Studio is kept at full frame rate for it (a call to Roblox's official Studio MCP); a minimized one draws no frames.",
     inputSchema: {
       type: "object",
       properties: {
