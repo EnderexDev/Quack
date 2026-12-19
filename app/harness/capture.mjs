@@ -28,7 +28,9 @@ const WAIT_LOG = "document.querySelectorAll('#log .ln').length > 5";
 /** name, page and query, size, what to wait for, and what to do once it is there */
 export const SHOTS = [
   { name: "official", query: "update=1.0.41", size: WINDOW, ready: WAIT_LOG },
-  { name: "dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: WAIT_LOG },
+  // Dev: the tag beside the lockup, and not on the update notice's .pill.brand (another .brand)
+  { name: "dev", query: "flavor=dev&update=1.0.41", size: WINDOW, ready: WAIT_LOG,
+    check: "getComputedStyle(document.querySelector('.topbar .brand'), '::after').content === '\"Dev\"' && document.querySelectorAll('.pill.brand').length > 0 && [...document.querySelectorAll('.pill.brand')].every((p) => getComputedStyle(p, '::after').content === 'none')" },
   { name: "official-1920", query: "update=1.0.41", size: BIG, ready: WAIT_LOG },
   { name: "official-2560", query: "update=1.0.41", size: HUGE, ready: WAIT_LOG },
   { name: "official-820", query: "update=1.0.41", size: SMALL, ready: WAIT_LOG },
@@ -932,7 +934,7 @@ SHOTS.push(
   // (Quackify b47177e: the brand on light themes was 1.6:1); the page's brand is the shared amber
   // (Astra 6.3, 19/12/26) and the Dev tag shows beside the name
   { name: "titlebar-dev", query: "flavor=dev", size: WINDOW, ready: `${WAIT_LOG} && document.documentElement.classList.contains('dev')`, then: `${winBtn(1)}.focus()`,
-    settle: `document.activeElement === ${winBtn(1)}`, check: titlebar(`getComputedStyle(${winBtn(1)}).outlineColor === 'rgb(246, 244, 238)' && getComputedStyle(document.documentElement).getPropertyValue('--brand-400').trim() === '#ffbe32' && getComputedStyle(document.querySelector('.topbar .brand'), '::after').content === '"Dev"' && [...document.querySelectorAll('.pill.brand')].every((p) => getComputedStyle(p, '::after').content === 'none')`) },
+    settle: `document.activeElement === ${winBtn(1)}`, check: titlebar(`getComputedStyle(${winBtn(1)}).outlineColor === 'rgb(246, 244, 238)' && getComputedStyle(document.documentElement).getPropertyValue('--brand-400').trim() === '#ffbe32' && getComputedStyle(document.querySelector('.topbar .brand'), '::after').content === '"Dev"'`) },
   // Hovered: lit neutral; close: red, white icon
   { name: "titlebar-hover", query: "", size: WINDOW, ready: WAIT_LOG, hover: ".topbar .window-controls button:nth-child(1)",
     check: titlebar(`${winBtn(0)}.matches(':hover') && getComputedStyle(${winBtn(0)}).backgroundColor !== getComputedStyle(${winBtn(1)}).backgroundColor`) },
