@@ -6,6 +6,10 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Changed
+
+- The Studio queue now waits 20 seconds for another job after a play goes idle, down from 60. A failed job still gets 60 seconds for a corrected submission. Custom timings are unchanged.
+
 ## [1.0.62] - 2026-12-19
 
 ### Changed

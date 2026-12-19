@@ -47,7 +47,7 @@ export const DEFAULT_SETTINGS: QueueSettings = {
   infraTries: 3,
   stuckRetrySec: 30,
   stuckGiveUpMin: 10,
-  lingerSec: 60,
+  lingerSec: 20,
   sharedRetry: "all",
   agingMin: 10,
 };

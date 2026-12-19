@@ -224,6 +224,8 @@ test("settings: defaults, a checked patch saved, and a game's own file on top", 
   try {
     const file = path.join(tmp, "hub-queue.json");
     assert.deepEqual(loadSettings(file), DEFAULT_SETTINGS);
+    assert.equal(loadSettings(file).lingerSec, 20);
+    assert.equal(loadSettings(file).holdSec, 60);
     assert.throws(() => saveSettings(file, { capMin: -1 }), /capMin/);
     assert.throws(() => saveSettings(file, { sharedRetry: "some" }), /sharedRetry/);
     assert.equal(DEFAULT_SETTINGS.stuckRetrySec, 30);
