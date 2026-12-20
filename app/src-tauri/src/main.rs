@@ -1285,11 +1285,12 @@ fn write_user_path(_value: &str) -> Result<(), String> {
     Err("Windows only".into())
 }
 
-/** `connect-ai` ids: claude, codex, antigravity or cursor, or claude:/codex:/antigravity: with a folder; 64 at most */
+/** `connect-ai` ids: claude, codex, antigravity, cursor (Grok Build) or muse, or claude:/codex:/antigravity: with a folder; 64 at most */
 fn valid_ai_targets(ids: &[String]) -> bool {
     ids.len() <= 64
         && ids.iter().all(|id| {
             id == "cursor"
+                || id == "muse"
                 || ["claude", "codex", "antigravity"].iter().any(|kind| {
                     id == kind || id.strip_prefix(kind).and_then(|rest| rest.strip_prefix(':')).is_some_and(|dir| !dir.is_empty() && dir.len() < 1024 && !dir.contains(['\0', '\n', '\r']))
                 })
@@ -2208,10 +2209,11 @@ mod tests {
     fn ai_targets_take_every_kind_connect_ai_knows() {
         let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // The ids the dialog sends: Antigravity's were refused before 1.0.65 ("only takes connect-ai ids")
-        assert!(super::valid_ai_targets(&ids(&["claude", "codex", "cursor", "antigravity"])));
+        assert!(super::valid_ai_targets(&ids(&["claude", "codex", "cursor", "antigravity", "muse"])));
         assert!(super::valid_ai_targets(&ids(&["antigravity:C:\\Users\\x\\.t3\\userdata\\providers\\antigravity\\ac0a\\config", "claude:C:\\a", "codex:C:\\b"])));
         assert!(!super::valid_ai_targets(&ids(&["antigravity:"])), "a kind with an empty folder");
-        assert!(!super::valid_ai_targets(&ids(&["cursor:C:\\x"])), "Cursor has one folder");
+        assert!(!super::valid_ai_targets(&ids(&["cursor:C:\\x"])), "Grok Build has one folder");
+        assert!(!super::valid_ai_targets(&ids(&["muse:C:\\x"])), "Muse has one folder");
         assert!(!super::valid_ai_targets(&ids(&["vscode"])));
         assert!(!super::valid_ai_targets(&ids(&["antigravity:C:\\a\nb"])));
     }

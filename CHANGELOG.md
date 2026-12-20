@@ -6,6 +6,14 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Added
+
+- Connect to AI sets up Muse Code: Quack's tools through its own `mcp add`, and Quack's guard as a plugin it installs and approves. The rule goes into Muse's own AGENTS.md when it has one. Otherwise Muse keeps reading Claude Code's CLAUDE.md or Codex's AGENTS.md (a new file of its own would turn that off), and the MCP server's instructions give it the rule's short form.
+
+### Changed
+
+- Cursor is now listed as Grok Build (formerly Cursor), its new name. It is the same setup in `~/.cursor`, and its id stays `cursor`.
+
 ## [1.0.65] - 2026-12-20
 
 ### Fixed

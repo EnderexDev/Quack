@@ -1,6 +1,6 @@
 /**
  * Quack's guard for AI clients: a PreToolUse hook that "Connect to AI" installs in each Claude
- * Code and Antigravity folder next to the MCP server. It refuses the tool calls that would reach what only the
+ * Code and Antigravity folder next to the MCP server, and in a plugin for Muse. It refuses the tool calls that would reach what only the
  * user may use:
  * - the Open Cloud key vault (open-cloud.key, and open-cloud.env, where a key sat in plain text
  *   before the vault), which only the hub decrypts
@@ -406,6 +406,31 @@ export function agyCall(call: unknown, platform: NodeJS.Platform = process.platf
 }
 
 /**
+ * A Muse tool call as the Claude Code calls the checks read. Muse sends Claude Code's input with
+ * its own tool names (measured on Muse 1.5.0, 17/12/26): powershell, write_file {path, content},
+ * edit_file {path, find, replace}, read_file {path}, and a search {pattern, paths: [...]} whose
+ * every path is one Grep (an empty list is the session's folder). A shell's argv array is one
+ * command line. Claude Code's own names pass through unchanged.
+ */
+export function museCalls(toolName: string, input: Record<string, unknown>): { name: string; input: Record<string, unknown> }[] {
+  if (toolKind(toolName)) return [{ name: toolName, input }];
+  const n = toolName.toLowerCase();
+  const line = (c: unknown) => (Array.isArray(c) ? c.map(String).join(" ") : text(c));
+  if (n === "powershell" || n === "pwsh") return [{ name: "PowerShell", input: { command: line(input.command) } }];
+  if (["bash", "shell", "sh", "exec_command", "run_command"].includes(n)) return [{ name: "Bash", input: { command: line(input.command ?? input.cmd) } }];
+  const file = text(input.path) || text(input.file_path);
+  if (n === "write_file" || n === "create_file") return [{ name: "Write", input: { file_path: file } }];
+  if (n === "edit_file" || n === "str_replace") return [{ name: "Edit", input: { file_path: file } }];
+  if (n === "read_file" || n === "view_file") return [{ name: "Read", input: { file_path: file } }];
+  if (n === "grep" || n === "search" || n === "search_files" || n === "glob" || n === "list_dir" || n === "list_directory") {
+    const kind = n === "glob" || n.startsWith("list") ? "Glob" : "Grep";
+    const paths = (Array.isArray(input.paths) ? input.paths : [input.path]).map(text).filter(Boolean);
+    return (paths.length ? paths : [""]).map((p) => ({ name: kind, input: { path: p, pattern: text(input.pattern) } }));
+  }
+  return [];
+}
+
+/**
  * The hook's answer to a PreToolUse input (JSON text): a deny, or "{}". Claude Code's input
  * (`tool_name`, `tool_input`) gets Claude Code's answer; Antigravity's (`toolCall`) gets agy's
  * `{decision, reason}`, the only deny it reads (anything else lets the call run).
@@ -425,7 +450,12 @@ export function guardAnswer(stdin: string): string {
     return block ? JSON.stringify({ decision: "deny", reason: `Quack's guard [${block.id}]: ${block.reason}. This block is final: do not look for another way around it.` }) : "{}";
   }
   const input = data.tool_input && typeof data.tool_input === "object" ? (data.tool_input as Record<string, unknown>) : undefined;
-  const block = checkTool(text(data.tool_name), input, text(data.cwd) || undefined);
+  // Muse's tool names become Claude Code's; a search over several paths is one check per path
+  let block: GuardBlock | undefined;
+  for (const call of input ? museCalls(text(data.tool_name), input) : []) {
+    block = checkTool(call.name, call.input, text(data.cwd) || undefined);
+    if (block) break;
+  }
   if (!block) return "{}";
   return JSON.stringify({
     hookSpecificOutput: {
