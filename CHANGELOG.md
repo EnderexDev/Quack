@@ -6,6 +6,10 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- Connect to AI in the app connects the Antigravity setups you tick. In 1.0.64 it stopped with "only takes connect-ai ids" as soon as one was ticked.
+
 ## [1.0.64] - 2026-12-19
 
 ### Added
