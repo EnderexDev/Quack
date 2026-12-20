@@ -6,6 +6,12 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.65] - 2026-12-20
+
+### Fixed
+
+- Connect to AI in the app connects the Antigravity setups you tick. In 1.0.64 it stopped with "only takes connect-ai ids" as soon as one was ticked.
+
 ## [1.0.64] - 2026-12-19
 
 ### Added
@@ -638,7 +644,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.64...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.65...HEAD
+[1.0.65]: https://github.com/EnderexDev/Quack/compare/v1.0.64...v1.0.65
 [1.0.64]: https://github.com/EnderexDev/Quack/compare/v1.0.63...v1.0.64
 [1.0.63]: https://github.com/EnderexDev/Quack/compare/v1.0.62...v1.0.63
 [1.0.62]: https://github.com/EnderexDev/Quack/compare/v1.0.61...v1.0.62
