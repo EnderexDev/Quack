@@ -58,18 +58,18 @@ const SW_SHOWNOACTIVATE = 4;
 
 /**
  * What `ai-clients` answers in the profile (src/testProfile.ts reads <profile>/ai-clients.json):
- * one of each state the Connect to AI dialog shows. Without the file, three clients, none installed
+ * one of each state the Connect to AI dialog shows. Without the file, one client per kind, none installed
  */
 const AI_CLIENTS = [
   { client: "claude", id: "claude", label: "Claude Code", installed: true, connected: true, guarded: true, reviewed: true, rule: "current" },
   { client: "claude", id: "claude:C:\\Users\\tester\\.claude-work", label: "Claude Code (.claude-work)", dir: "C:\\Users\\tester\\.claude-work", installed: true, connected: false },
-  { client: "cursor", id: "cursor", label: "Cursor", installed: false, connected: false },
+  { client: "cursor", id: "cursor", label: "Grok Build (formerly Cursor)", installed: false, connected: false },
   { client: "codex", id: "codex", label: "Codex", installed: true, connected: true, reviewed: true, rule: "outdated" },
 ];
 /** Ten AI folders (nine installed, one not): the dialog's long list, which scrolls inside it */
 const AI_MANY = [
   ...Array.from({ length: 9 }, (_, i) => ({ client: "claude", id: `claude:C:\\Users\\tester\\.claude-${i + 1}`, label: `Claude Code (.claude-${i + 1})`, dir: `C:\\Users\\tester\\.claude-${i + 1}`, installed: true, connected: i % 3 === 0 })),
-  { client: "cursor", id: "cursor", label: "Cursor", installed: false, connected: false },
+  { client: "cursor", id: "cursor", label: "Grok Build (formerly Cursor)", installed: false, connected: false },
 ];
 const aiFile = (profile) => path.join(profile, "ai-clients.json");
 // Settings' own Connect to AI (its card in .set-list): the AI-rule notice over the page carries a

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { CLIENTS, connectClients, defaultClientsEnv, listClients, serverName, type ClientsEnv, type ClientStatus, type ServerCommand } from "./connect.js";
+import { CLIENTS, SINGLE_FOLDER, connectClients, defaultClientsEnv, listClients, serverName, type ClientsEnv, type ClientStatus, type ServerCommand } from "./connect.js";
 import { HubClient, HubError, HubOffline, type FlavorInfo } from "./hubClient.js";
 import { PLAY_TAB_HINT } from "../play/overlay.js";
 import { rule, rulePrompt } from "./rule.js";
@@ -1071,7 +1071,7 @@ Change${info.flavor === "official" ? " (each asks first; --yes to skip, required
   restart-hub [--daemons]   Restart the hub (Studios stay connected); --daemons restarts the daemons too
 
 AI
-  mcp                       An MCP server on stdio for Claude Code, Cursor, Codex: status, wait, log,
+  mcp                       An MCP server on stdio for Claude Code, Grok Build, Codex: status, wait, log,
                             conflicts, doctor, play and the Studio commands as tools, with how
                             to use ${info.appName} as its instructions
   cloud                     The Open Cloud key and creator upload_asset uses (the key's last 4 only)
@@ -1081,12 +1081,13 @@ AI
   rule [--prompt]           How an AI uses ${info.appName}, for its instructions file (CLAUDE.md, AGENTS.md);
                             --prompt adds how the AI puts it there or swaps an older copy
                             (for an AI connect-ai does not know; the app's "Copy rule for another AI")
-  ai-clients                Claude Code, Cursor, Codex and Antigravity on this computer: the MCP, the
-                            rule, the guard
-  connect-ai [claude|cursor|codex|antigravity|<id>]...   Set up each one named (default: every one
-                            installed): the MCP, the rule in CLAUDE.md / AGENTS.md / Antigravity's
-                            rules/ (an older copy replaced where it is) and, in Claude Code and
-                            Antigravity, Quack's guard hook.
+  ai-clients                Claude Code, Grok Build (formerly Cursor, id cursor), Codex, Antigravity
+                            and Muse Code on this computer: the MCP, the rule, the guard
+  connect-ai [claude|cursor|codex|antigravity|muse|<id>]...   Set up each one named (default: every
+                            one installed): the MCP, the rule in CLAUDE.md / AGENTS.md / Antigravity's
+                            rules/ (an older copy replaced where it is; Muse only into an AGENTS.md
+                            of its own, else it reads Claude Code's or Codex's) and, in Claude Code,
+                            Antigravity and Muse (a plugin it approves), Quack's guard hook.
                             Every config folder counts: CLAUDE_CONFIG_DIR / CODEX_HOME, ~/.claude-*,
                             ~/.codex-*, ~/.gemini/config, and each T3 Code provider's home. --exact: each name is
                             one folder's id ("claude" the default folder alone), as the app's
@@ -1463,7 +1464,7 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
 
 async function aiClients(ctx: ControlContext, options: Options, connect: boolean, names: string[]): Promise<number> {
   const env = ctx.clients ?? defaultClientsEnv();
-  const unknown = names.filter((n) => !CLIENTS.some((kind) => n === kind || (kind !== "cursor" && n.startsWith(`${kind}:`))));
+  const unknown = names.filter((n) => !CLIENTS.some((kind) => n === kind || (!SINGLE_FOLDER.includes(kind) && n.startsWith(`${kind}:`))));
   if (unknown.length) throw new UsageError(`connect-ai takes ${CLIENTS.join(", ")}, not ${unknown.join(", ")}`);
   let found: ClientStatus[];
   if (options.exact && connect && !names.length) throw new UsageError("connect-ai --exact takes the id of each folder to set up");

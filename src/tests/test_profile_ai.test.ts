@@ -95,12 +95,12 @@ test("ai-clients answers from the test profile, read on every call, and never co
     const profile = path.join(dir, "profile");
     fs.mkdirSync(profile);
     const env = { home, claudeBin: cli.claudeBin, codexBin: cli.codexBin, env: { QUACK_TEST_PROFILE: profile } };
-    // No file: the three clients, none installed
+    // No file: one client per kind, none installed
     assert.deepEqual(await listClients(info, env), TEST_PROFILE_CLIENTS);
     // The harness's file, read again on the next call
     const states = [
       [{ client: "claude", id: "claude", label: "Claude Code", installed: true, connected: true, guarded: true, reviewed: true, rule: "current" },
-        { client: "cursor", id: "cursor", label: "Cursor", installed: false, connected: false },
+        { client: "cursor", id: "cursor", label: "Grok Build (formerly Cursor)", installed: false, connected: false },
         { client: "codex", id: "codex", label: "Codex", installed: true, connected: false, rule: "missing" }],
       [{ client: "claude", id: "claude", label: "Claude Code", installed: true, connected: true, rule: "outdated", problem: "a problem" }],
     ];

@@ -877,6 +877,20 @@ test("Quack's guard refuses the vault, the approval token, DPAPI, the vault's co
   assert.equal(agy("some_new_tool", {}), "{}", "a call naming nothing runs");
   assert.deepEqual(agyCall({ name: "run_command", args: { CommandLine: "ls" } }, "linux"), { name: "Bash", input: { command: "ls" } });
   assert.deepEqual(agyCall({ name: "run_command", args: { CommandLine: "ls" } }, "win32"), { name: "PowerShell", input: { command: "ls" } });
+  // As Muse sends a call (Claude Code's input, its own tool names) and reads Claude Code's deny
+  const museTool = (name: string, input: object) => guardAnswer(JSON.stringify({ hook_event_name: "PreToolUse", cwd: "D:/work", tool_name: name, tool_input: input }));
+  for (const [name, input] of [
+    ["read_file", { path: "x/open-cloud.key" }],
+    ["write_file", { path: "x/approval-token.dpapi", content: "a" }],
+    ["edit_file", { path: "x/open-cloud.key", find: "a", replace: "b" }],
+    ["powershell", { command: "Get-Content x/open-cloud.key" }],
+    ["shell", { command: ["cat", "x/open-cloud.env"] }],
+    // the second path of one search is Roaming: one Grep per path, so it is caught
+    ["grep", { pattern: "KEY", paths: ["D:/work", `${os.homedir()}/AppData/Roaming`] }],
+  ] as const) assert.equal(JSON.parse(museTool(name, input)).hookSpecificOutput?.permissionDecision, "deny", `${name} ${JSON.stringify(input)}`);
+  assert.equal(museTool("read_file", { path: "D:/work/readme.txt" }), "{}");
+  assert.equal(museTool("grep", { pattern: "x", paths: [] }), "{}", "an empty list is the session's folder");
+  assert.equal(museTool("some_new_tool", { path: "x/open-cloud.key" }), "{}", "a tool it does not know runs, as before");
   // A long command of near misses answers, and in time linear in its length: the time for 4x the
   // words stays far from the 16x a pattern that backtracks would take. A ratio, not a budget in
   // ms, so a slow machine (the release's runner took 625 ms for all of these) cannot fail it
@@ -1198,6 +1212,123 @@ test("connect-ai sets up Antigravity: ~/.gemini/config and each T3 Code profile,
   }
 });
 
+test("connect-ai sets up Muse: the MCP through its CLI, the guard as a plugin it approves, the rule only into an AGENTS.md it already has", { timeout: 60000, skip: process.platform !== "win32" }, async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "quack-muse-"));
+  try {
+    const root = path.join(home, ".config", "muse");
+    // A fake muse: mcp add|remove on settings.json, plugins kept in a state file, every call logged
+    const bin = path.join(home, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "fake.mjs"), `
+      import fs from "node:fs"; import path from "node:path";
+      const root = ${JSON.stringify(root)};
+      const args = process.argv.slice(2);
+      fs.appendFileSync(path.join(root, "calls.log"), args.join(" ") + "\\n");
+      const file = path.join(root, "settings.json");
+      const settings = JSON.parse(fs.readFileSync(file, "utf8"));
+      const state = path.join(root, "plugins.state");
+      const plugins = fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, "utf8")) : [];
+      const [group, verb, name] = args;
+      if (group === "mcp" && verb === "add") {
+        if (settings.mcpServers?.[name]) { console.error("already exists"); process.exit(1); }
+        const cmd = args.slice(args.indexOf("--") + 1);
+        settings.mcpServers = { ...settings.mcpServers, [name]: { type: "stdio", command: cmd[0], args: cmd.slice(1) } };
+      }
+      if (group === "mcp" && verb === "remove") delete settings.mcpServers[name];
+      if (group === "plugins" && verb === "validate" && !fs.existsSync(path.join(name, ".muse-plugin", "plugin.json"))) process.exit(1);
+      if (group === "plugins" && verb === "list") process.stdout.write(JSON.stringify({ plugins: plugins.map((id) => ({ plugin: { id }, active: true })) }));
+      if (group === "plugins" && verb === "install") plugins.push(JSON.parse(fs.readFileSync(path.join(name, ".muse-plugin", "plugin.json"), "utf8")).name);
+      if (group === "plugins" && verb === "approve") settings.runtime_capabilities = { ...settings.runtime_capabilities, ["plugin:" + name + ":hook:guard"]: { enabled: true } };
+      fs.writeFileSync(file, JSON.stringify(settings));
+      fs.writeFileSync(state, JSON.stringify(plugins));
+    `);
+    fs.writeFileSync(path.join(bin, "muse.cmd"), `@node "%~dp0fake.mjs" %*\r\n`);
+    // The user's own server and settings stay
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, "settings.json"), JSON.stringify({ model: "m", mcpServers: { other: { type: "stdio", command: "x", args: [] } } }));
+    // Claude Code's CLAUDE.md, which Muse reads while it has no AGENTS.md of its own
+    fs.mkdirSync(path.join(home, ".claude"));
+    const devRule = rule(flavorInfo("dev")).text;
+    const old = devRule.replace(/<!-- quackdev-rule [0-9a-f]{8} -->/, "<!-- quackdev-rule 00000000 -->");
+    fs.writeFileSync(path.join(home, ".claude", "CLAUDE.md"), `mine\n${old}\n`);
+    const clients = { home, claudeBin: "quack-no-such-claude", codexBin: "quack-no-such-codex", museBin: path.join(bin, "muse.cmd"), env: {} };
+    const guardFile = path.join(home, "Quack Dev", "guard.mjs");
+    const server = {
+      command: process.execPath,
+      args: ["C:\\Quack Dev\\cli.mjs", "--flavor", "dev", "mcp"],
+      guard: { command: process.execPath, args: [guardFile] },
+      review: { command: process.execPath, args: ["C:\\Quack Dev\\review.mjs"], port: 3826 },
+    };
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      const code = await runControl(["--json", ...argv], {
+        info: flavorInfo("dev"), client: new HubClient(await freePort()), out: (l) => out.push(l), err: (l) => out.push(l),
+        confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, server, clients,
+      });
+      return { code, muse: (JSON.parse(out.join("\n")).clients as any[]).find((c) => c.client === "muse") };
+    };
+
+    const listed = await run("ai-clients");
+    assert.deepEqual([listed.muse.id, listed.muse.label, listed.muse.installed, listed.muse.connected, listed.muse.guarded, listed.muse.rule], ["muse", "Muse Code", true, false, false, "outdated"]);
+    assert.equal(listed.muse.reviewed, undefined, "no review for Muse: its PostToolUse answer is not measured");
+
+    await run("connect-ai", "--exact", "muse");
+    const again = await run("connect-ai", "--exact", "muse");
+    assert.equal(again.code, 0);
+    assert.deepEqual([again.muse.connected, again.muse.guarded], [true, true]);
+    const settings = JSON.parse(fs.readFileSync(path.join(root, "settings.json"), "utf8"));
+    assert.equal(settings.model, "m");
+    assert.deepEqual(settings.mcpServers, { other: { type: "stdio", command: "x", args: [] }, "quack-dev": { type: "stdio", command: server.command, args: server.args } });
+    const calls = fs.readFileSync(path.join(root, "calls.log"), "utf8").trim().split("\n");
+    assert.equal(calls.filter((c) => c.startsWith("plugins install")).length, 1, "the second connect updates the plugin");
+    assert.equal(calls.filter((c) => c === "plugins update quack-dev-guard").length, 1);
+    assert.equal(calls.filter((c) => c === "plugins approve quack-dev-guard").length, 2, "approved again after each rebuild");
+    assert.equal(calls.filter((c) => c === "mcp remove quack-dev --user").length, 1, "an older entry is replaced");
+
+    // The plugin: one PreToolUse hook whose entry imports Quack's guard
+    const plugin = path.join(root, "quack", "quack-dev-guard");
+    const manifest = JSON.parse(fs.readFileSync(path.join(plugin, ".muse-plugin", "plugin.json"), "utf8"));
+    assert.equal(manifest.name, "quack-dev-guard");
+    assert.deepEqual(manifest.capabilities.hooks.map((h: any) => [h.id, h.event, h.command]), [["guard", "PreToolUse", [process.execPath, "hooks/guard.mjs"]]]);
+    fs.mkdirSync(path.dirname(guardFile), { recursive: true });
+    fs.writeFileSync(guardFile, `process.stdout.write("guard ran " + require_check());\nfunction require_check() { return "ok"; }\n`);
+    const ran = spawnSync(process.execPath, [path.join(plugin, "hooks", "guard.mjs")], { encoding: "utf8" });
+    assert.equal(ran.stdout, "guard ran ok", ran.stderr);
+
+    // No AGENTS.md of Muse's own: none is created (it would stop Muse reading CLAUDE.md), and
+    // Claude Code's file is the Claude target's: Muse reports the rule it reads there
+    assert.equal(fs.existsSync(path.join(root, "AGENTS.md")), false);
+    assert.equal(again.muse.rule, "outdated");
+    assert.equal(fs.readFileSync(path.join(home, ".claude", "CLAUDE.md"), "utf8"), `mine\n${old}\n`, "never written for Muse");
+    // A fallback without the rule: no state, as for Cursor (the MCP's instructions carry its short form)
+    fs.writeFileSync(path.join(home, ".claude", "CLAUDE.md"), "mine\n");
+    assert.equal((await run("connect-ai", "muse")).muse.rule, undefined);
+    assert.equal(fs.readFileSync(path.join(home, ".claude", "CLAUDE.md"), "utf8"), "mine\n");
+    // With one, the rule goes there, an older copy replaced where it is
+    fs.writeFileSync(path.join(root, "AGENTS.md"), `mine\n${old}\nafter\n`);
+    assert.equal((await run("ai-clients")).muse.rule, "outdated", "Muse's own file is the one it reads now");
+    const own = await run("connect-ai", "muse");
+    assert.equal(own.muse.rule, "current");
+    assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), `mine\n${devRule}\nafter\n`);
+    // Neither its own file nor a fallback: a new AGENTS.md of its own costs nothing
+    fs.rmSync(path.join(root, "AGENTS.md"));
+    fs.rmSync(path.join(home, ".claude", "CLAUDE.md"));
+    assert.equal((await run("connect-ai", "muse")).muse.rule, "current");
+    assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), `${devRule}\n`);
+
+    // Muse has one folder: an id with a folder after it is refused before anything runs
+    const said: string[] = [];
+    const usage = await runControl(["connect-ai", `muse:${root}`], {
+      info: flavorInfo("dev"), client: new HubClient(await freePort()), out: (l) => said.push(l), err: (l) => said.push(l),
+      confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, server, clients,
+    });
+    assert.equal(usage, 1);
+    assert.match(said.join("\n"), /connect-ai takes/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex-* and T3 Code's providers, named by app and proxy", { timeout: 60000, skip: process.platform !== "win32" }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "quack-homes-"));
   const savedDir = process.env.CLAUDE_CONFIG_DIR;
@@ -1262,7 +1393,7 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
 
     const listed = await run("ai-clients");
     assert.deepEqual(listed.clients.map((c) => c.label), [
-      "Claude Code", "Claude Code (T3 Code: Proxy, CLIProxyAPI)", "Claude Code (T3 Code: Second)", "Cursor", "Codex", "Codex (.codex-work)", "Antigravity",
+      "Claude Code", "Claude Code (T3 Code: Proxy, CLIProxyAPI)", "Claude Code (T3 Code: Second)", "Grok Build (formerly Cursor)", "Codex", "Codex (.codex-work)", "Antigravity", "Muse Code",
     ], "~/.claude, a folder with no .claude.json and an empty T3 home are not targets");
 
     // --exact (the app's dialog): "claude" is the default folder alone, never every Claude folder
@@ -1294,7 +1425,7 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
 
     const all = await run("connect-ai", "claude", "codex");
     assert.equal(all.code, 0);
-    assert.deepEqual(all.clients.filter((c) => !c.connected).map((c) => c.id), ["cursor", "antigravity"]);
+    assert.deepEqual(all.clients.filter((c) => !c.connected).map((c) => c.id), ["cursor", "antigravity", "muse"]);
     assert.ok(stored(`${process.env.QUACK_FAKE_DEFAULT}-claude`).quack, "the default target ran without this process's CLAUDE_CONFIG_DIR");
     assert.ok(stored(proxy).quack);
     assert.ok(stored(work).quack);

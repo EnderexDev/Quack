@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { run } from "../merge/cli.js";
 import { AI_CLIENTS_FILE, PROFILE_VAR, testProfile, type TestProfile } from "../testProfile.js";
 import { GUARD_MATCHER } from "./guard.js";
@@ -22,6 +23,15 @@ import type { FlavorInfo } from "./hubClient.js";
  * no `mcp get`, and GEMINI_HOME does not move its `mcp add`, measured 19/12/26), Quack's rule
  * as rules/<server>.md, and the guard and the review under one named key of hooks.json.
  *
+ * Muse (T3 Code's "Muse Code") keeps its MCP servers in $XDG_CONFIG_HOME/muse or ~/.config/muse
+ * (settings.json, written through its own `mcp add`), runs hooks only from a plugin (Quack builds
+ * one for the guard, installs and approves it), and reads Claude Code's CLAUDE.md or Codex's
+ * AGENTS.md as its rules unless it has an AGENTS.md of its own: creating one would drop those
+ * (measured 20/12/26, Muse 1.5.1), so the rule goes there only when the file already exists.
+ *
+ * Grok Build is Cursor's new name (T3 Code runs it as its "cursor" driver, on the same ~/.cursor
+ * folder, read 20/12/26): its id stays "cursor" and only the label changed.
+ *
  * Claude Code and Codex keep their MCP servers in a config folder, and apps that run them
  * (T3 Code, a proxy like CLIProxyAPI) often give each account its own folder through
  * CLAUDE_CONFIG_DIR or CODEX_HOME. A server added to the default folder never reaches those,
@@ -29,9 +39,11 @@ import type { FlavorInfo } from "./hubClient.js";
  * ~/.claude-* and ~/.codex-* folders a client has used, and each T3 Code provider's home.
  */
 
-export type ClientKind = "claude" | "cursor" | "codex" | "antigravity";
-export const CLIENTS: readonly ClientKind[] = ["claude", "cursor", "codex", "antigravity"];
-const LABELS: Record<ClientKind, string> = { claude: "Claude Code", cursor: "Cursor", codex: "Codex", antigravity: "Antigravity" };
+export type ClientKind = "claude" | "cursor" | "codex" | "antigravity" | "muse";
+export const CLIENTS: readonly ClientKind[] = ["claude", "cursor", "codex", "antigravity", "muse"];
+/** Kinds with one config folder: their id never carries a folder */
+export const SINGLE_FOLDER: readonly ClientKind[] = ["cursor", "muse"];
+const LABELS: Record<ClientKind, string> = { claude: "Claude Code", cursor: "Grok Build (formerly Cursor)", codex: "Codex", antigravity: "Antigravity", muse: "Muse Code" };
 
 export interface ClientStatus {
   client: ClientKind;
@@ -42,7 +54,7 @@ export interface ClientStatus {
   dir?: string;
   installed: boolean;
   connected: boolean;
-  /** Claude Code and Antigravity: Quack's guard is in this folder's hooks */
+  /** Claude Code, Antigravity and Muse: Quack's guard is in this folder's hooks (Muse: its plugin approved) */
   guarded?: boolean;
   /** Quack's review after each edit is in the client's hooks (Claude Code's settings.json, Codex's and Cursor's hooks.json) */
   reviewed?: boolean;
@@ -62,6 +74,8 @@ export interface ClientsEnv {
   home: string;
   claudeBin: string;
   codexBin: string;
+  /** Muse's binary; by default the newest muse-bin-*.exe of its install folder on Windows, else muse */
+  museBin?: string;
   /** Where CLAUDE_CONFIG_DIR / CODEX_HOME are read from */
   env?: NodeJS.ProcessEnv;
   /** T3 Code's settings, for the config folder of each of its providers */
@@ -210,6 +224,7 @@ export function findTargets(env: ClientsEnv): Target[] {
     const where = profile.name ? `T3 Code: ${profile.name}` : `T3 Code ${path.basename(path.dirname(profile.dir)).slice(0, 8)}`;
     targets.push({ client: "antigravity", id: `antigravity:${profile.dir}`, label: `${LABELS.antigravity} (${where})`, dir: profile.dir });
   }
+  targets.push({ client: "muse", id: "muse", label: LABELS.muse });
   return targets;
 }
 
@@ -261,6 +276,18 @@ async function status(target: Target, info: FlavorInfo, env: ClientsEnv): Promis
         guarded: hooks.guarded, reviewed: hooks.reviewed, rule: !found ? "missing" : found.version === rule(info).version ? "current" : "outdated",
       };
     }
+    if (target.client === "muse") {
+      const dir = museRoot(env);
+      if (!fs.existsSync(dir)) return { ...base, installed: false, connected: false };
+      const settings = readObject(path.join(dir, "settings.json"));
+      const servers = settings.mcpServers;
+      const ruleState = museRuleState(env, info);
+      return {
+        ...base, installed: true, connected: !!servers && typeof servers === "object" && Object.hasOwn(servers, name),
+        guarded: settings.runtime_capabilities?.[`plugin:${musePlugin(name)}:hook:guard`]?.enabled === true,
+        ...(ruleState ? { rule: ruleState } : {}),
+      };
+    }
     const { bin, vars } = cli(target, env);
     // `mcp get` exits 0 only when the server is there
     const r = await run(bin, ["mcp", "get", name], undefined, TIMEOUT_MS, os.tmpdir(), vars);
@@ -280,7 +307,7 @@ export async function listClients(info: FlavorInfo, env: ClientsEnv): Promise<Cl
   return Promise.all(findTargets(env).map((target) => status(target, info, env)));
 }
 
-/** In a test profile, no AI client is installed: the three default targets, each not installed */
+/** In a test profile, no AI client is installed: each kind's default target, not installed */
 export const TEST_PROFILE_CLIENTS: readonly ClientStatus[] = CLIENTS.map((client) => ({ client, id: client, label: LABELS[client], installed: false, connected: false }));
 
 /**
@@ -328,6 +355,7 @@ async function connectOne(target: Target, info: FlavorInfo, server: ServerComman
     installRule(dir, target.client, info);
     return;
   }
+  if (target.client === "muse") return connectMuse(info, server, env);
   const { bin, vars } = cli(target, env);
   const scope = target.client === "claude" ? ["--scope", "user"] : [];
   // Replaces an older entry (another install's path): add refuses a name already there
@@ -343,6 +371,7 @@ async function connectOne(target: Target, info: FlavorInfo, server: ServerComman
 function configDir(target: Target, env: ClientsEnv): string {
   if (target.dir) return target.dir;
   if (target.client === "antigravity") return path.join(env.home, ".gemini", "config");
+  if (target.client === "muse") return museRoot(env);
   return path.join(env.home, target.client === "claude" ? ".claude" : ".codex");
 }
 
@@ -410,7 +439,8 @@ function blockIn(file: string, info: FlavorInfo): RuleBlock | undefined {
  * it where they put it.
  */
 function findRule(dir: string, client: ClientKind, info: FlavorInfo): RuleBlock | undefined {
-  if (client === "cursor") return undefined;
+  // Cursor keeps rules in its settings; Muse's rule has its own path (museRuleFile, connectMuse)
+  if (client === "cursor" || client === "muse") return undefined;
   if (client === "antigravity") {
     const own = blockIn(agyRuleFile(dir, info), info);
     if (own) return own;
@@ -459,7 +489,7 @@ function findRule(dir: string, client: ClientKind, info: FlavorInfo): RuleBlock 
  * rules/<server>.md for Antigravity
  */
 export function installRule(dir: string, client: ClientKind, info: FlavorInfo): void {
-  if (client === "cursor") return;
+  if (client === "cursor" || client === "muse") return;
   const { text: block } = rule(info);
   const found = findRule(dir, client, info);
   if (found) {
@@ -633,6 +663,149 @@ function installReview(target: Target, env: ClientsEnv, name: string, review: { 
   const next = { ...(target.client === "cursor" && settings.version === undefined ? { version: 1 } : {}), ...settings, hooks: { ...hooks, [event]: [...before, entry] } };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/** Muse's config root: $XDG_CONFIG_HOME/muse, else ~/.config/muse (its own docs, also on Windows) */
+function museRoot(env: ClientsEnv): string {
+  const xdg = env.env?.XDG_CONFIG_HOME;
+  return path.join(xdg && xdg.trim() ? xdg : path.join(env.home, ".config"), "muse");
+}
+
+/**
+ * Muse's binary. On Windows its muse.cmd needs a shell to start, so the newest muse-bin-*.exe of
+ * its install folder runs instead (newest by time: a text sort puts 1.10 before 1.9).
+ */
+function museBin(env: ClientsEnv): string {
+  if (env.museBin) return env.museBin;
+  if (process.platform === "win32") {
+    const dir = path.join(env.env?.LOCALAPPDATA || path.join(env.home, "AppData", "Local"), "Programs", "muse");
+    try {
+      const bins = fs.readdirSync(dir).filter((f) => /^muse-bin-.*\.exe$/i.test(f)).map((f) => {
+        try {
+          return [path.join(dir, f), fs.statSync(path.join(dir, f)).mtimeMs] as const;
+        } catch {
+          // an auto-update removed it mid-scan
+          return undefined;
+        }
+      }).filter((b): b is readonly [string, number] => !!b).sort((a, b) => a[1] - b[1]);
+      if (bins.length) return bins[bins.length - 1][0];
+    } catch {
+      // not installed there: muse on PATH
+    }
+  }
+  return "muse";
+}
+
+/** The plugin that carries each flavor's guard into Muse */
+const musePlugin = (name: string) => `${name}-guard`;
+
+/**
+ * The file Muse takes its rules from: its own AGENTS.md when there is one, else the first of
+ * Claude Code's CLAUDE.md and Codex's AGENTS.md that exists (its fallback reads them in that
+ * order), else none: then a new AGENTS.md of its own costs it no fallback. `own` says whether
+ * Quack writes there: never into another client's file, which that client's target keeps (a
+ * copy added for Muse would load twice in a Claude folder that imports CLAUDE.md elsewhere).
+ */
+function museRuleFile(env: ClientsEnv): { file: string; own: boolean } {
+  const own = path.join(museRoot(env), "AGENTS.md");
+  if (fs.existsSync(own)) return { file: own, own: true };
+  const claude = path.join(env.env?.CLAUDE_CONFIG_DIR || path.join(env.home, ".claude"), "CLAUDE.md");
+  const codex = path.join(env.env?.CODEX_HOME || path.join(env.home, ".codex"), "AGENTS.md");
+  const fallback = [claude, codex].find((f) => fs.existsSync(f));
+  return fallback ? { file: fallback, own: false } : { file: own, own: true };
+}
+
+/**
+ * The rule's state for Muse: from its own file, or from the fallback it reads when that carries
+ * the rule; a fallback without it gives no state, as for Cursor: Muse then has the rule's short
+ * form from the MCP server's instructions
+ */
+function museRuleState(env: ClientsEnv, info: FlavorInfo): ClientStatus["rule"] {
+  const { file, own } = museRuleFile(env);
+  const found = blockIn(file, info);
+  if (!found) return own ? "missing" : undefined;
+  return found.version === rule(info).version ? "current" : "outdated";
+}
+
+/** Quack's rule in one file: an older copy replaced where it is, else added at the end */
+function putRule(file: string, info: FlavorInfo): void {
+  const { text: block } = rule(info);
+  let before = "";
+  try {
+    before = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+  const newline = before.includes("\r\n") ? "\r\n" : "\n";
+  const found = blockIn(file, info);
+  if (found) {
+    const next = before.slice(0, found.start) + block.replace(/\r?\n/g, newline) + before.slice(found.stop);
+    if (next !== before) fs.writeFileSync(file, next);
+    return;
+  }
+  const gap = !before ? "" : before.endsWith(newline + newline) ? "" : before.endsWith(newline) ? newline : newline + newline;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, before + gap + block.replace(/\r?\n/g, newline) + newline);
+}
+
+/**
+ * Muse runs a hook only from an installed plugin, and only once approved (by the hook's content,
+ * so every rebuild is approved again). The plugin's one hook runs Quack's guard: Muse sends
+ * Claude Code's PreToolUse input with its own tool names, which guard.ts reads, and passes
+ * Claude Code's deny back to the model (measured on Muse 1.5.0, 17/12/26).
+ */
+function buildMusePlugin(dir: string, plugin: string, guard: { command: string; args: string[] }): void {
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(dir, ".muse-plugin"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "hooks"), { recursive: true });
+  // Generated: the guard reads the call on stdin and answers on stdout when imported
+  fs.writeFileSync(path.join(dir, "hooks", "guard.mjs"), `// Written by Quack's Connect to AI: changes here are replaced on the next connect\nimport ${JSON.stringify(pathToFileURL(guard.args[0]).href)};\n`);
+  fs.writeFileSync(path.join(dir, ".muse-plugin", "plugin.json"), `${JSON.stringify({
+    schemaVersion: 1,
+    name: plugin,
+    displayName: plugin === "quack-guard" ? "Quack guard" : "Quack Dev guard",
+    version: "1.0.0",
+    description: "Stops the AI from reading Quack's Open Cloud key or answering Quack's approvals for the user.",
+    compat: { source: "native", manifestDir: ".muse-plugin" },
+    capabilities: { skills: [], commands: [], mcpServers: [], reminders: [], hooks: [
+      { id: "guard", event: "PreToolUse", command: [guard.command, "hooks/guard.mjs"], timeoutMs: 10000, statusMessage: "Quack's guard" },
+    ] },
+  }, null, 2)}\n`);
+}
+
+async function connectMuse(info: FlavorInfo, server: ServerCommand, env: ClientsEnv): Promise<void> {
+  const name = serverName(info);
+  const bin = museBin(env);
+  const muse = async (...args: string[]) => {
+    // The folder status reads (museRoot) is the one the CLI writes
+    const r = await run(bin, args, undefined, TIMEOUT_MS, os.tmpdir(), { XDG_CONFIG_HOME: env.env?.XDG_CONFIG_HOME?.trim() || undefined });
+    if (r.code !== 0) throw new Error(`muse ${args.slice(0, 2).join(" ")}: ${(r.stderr || r.stdout).trim() || `answered ${r.code}`}`);
+    return r.stdout;
+  };
+  // Replaces an older entry (another install's path): add refuses a name already there
+  if (Object.hasOwn(readObject(path.join(museRoot(env), "settings.json")).mcpServers ?? {}, name)) await muse("mcp", "remove", name, "--user");
+  await muse("mcp", "add", name, "--user", "--", server.command, ...server.args);
+  if (server.guard) {
+    const plugin = musePlugin(name);
+    const dir = path.join(museRoot(env), "quack", plugin);
+    buildMusePlugin(dir, plugin, server.guard);
+    await muse("plugins", "validate", dir);
+    const text = await muse("plugins", "list", "--json");
+    let listed: unknown;
+    try {
+      listed = JSON.parse(text.replace(/^\uFEFF/, "")).plugins;
+    } catch {
+      throw new Error(`muse plugins list --json gave no JSON: ${text.trim().slice(0, 200)}`);
+    }
+    const installed = Array.isArray(listed) && listed.some((p: any) => p?.plugin?.id === plugin || p?.plugin?.name === plugin);
+    if (installed) await muse("plugins", "update", plugin);
+    else await muse("plugins", "install", dir, "--scope", "user");
+    await muse("plugins", "enable", plugin);
+    await muse("plugins", "approve", plugin);
+  }
+  // Into Muse's own AGENTS.md only: while a fallback exists a new one would stop Muse reading it
+  const ruleFile = museRuleFile(env);
+  if (ruleFile.own) putRule(ruleFile.file, info);
 }
 
 /**

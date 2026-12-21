@@ -1896,7 +1896,7 @@ const aiNeeds = (c) => c.installed && (!c.connected || c.guarded === false || c.
 const aiState = (c) => c.problem ? c.problem : t(!c.installed ? "mcpMissing" : !c.connected ? "mcpNo" : aiNeeds(c) ? "mcpUpdate" : "mcpHas");
 
 /**
- * Connect to AI asks first: every Claude Code, Codex and Cursor config folder found, each with a
+ * Connect to AI asks first: every Claude Code, Codex, Grok Build, Antigravity and Muse config folder found, each with a
  * box, and only the ones ticked are written. The folders ticked last time come ticked; with no
  * choice saved yet, only each AI's default folder does, so an account folder (a T3 Code provider,
  * ~/.claude-*) gets Quack only when the user ticks it. Resolves with the connect's result, or

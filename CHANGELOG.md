@@ -6,6 +6,16 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.66] - 2026-12-21
+
+### Added
+
+- Connect to AI sets up Muse Code: Quack's tools through its own `mcp add`, and Quack's guard as a plugin it installs and approves. The rule goes into Muse's own AGENTS.md when it has one. Otherwise Muse keeps reading Claude Code's CLAUDE.md or Codex's AGENTS.md (a new file of its own would turn that off), and the MCP server's instructions give it the rule's short form.
+
+### Changed
+
+- Cursor is now listed as Grok Build (formerly Cursor), its new name. It is the same setup in `~/.cursor`, and its id stays `cursor`.
+
 ## [1.0.65] - 2026-12-20
 
 ### Fixed
@@ -644,7 +654,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.65...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.66...HEAD
+[1.0.66]: https://github.com/EnderexDev/Quack/compare/v1.0.65...v1.0.66
 [1.0.65]: https://github.com/EnderexDev/Quack/compare/v1.0.64...v1.0.65
 [1.0.64]: https://github.com/EnderexDev/Quack/compare/v1.0.63...v1.0.64
 [1.0.63]: https://github.com/EnderexDev/Quack/compare/v1.0.62...v1.0.63
