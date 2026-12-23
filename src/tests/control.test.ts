@@ -954,7 +954,9 @@ test("installGuard keeps every other hook and key, replaces its own entry, and n
     assert.deepEqual(written.hooks.Stop, [{ hooks: [] }]);
     assert.deepEqual(written.hooks.PreToolUse[0], other);
     assert.equal(written.hooks.PreToolUse.length, 3, "one entry per flavor, a second connect replaces it");
-    assert.equal(written.hooks.PreToolUse[1].hooks[0].command, '"C:/Program Files/nodejs/node.exe" "C:/Quack Dev/guard.mjs" --quack-guard quack-dev');
+    const { command, args } = written.hooks.PreToolUse[1].hooks[0];
+    assert.ok(command.endsWith('"C:/Program Files/nodejs/node.exe" "C:/Quack Dev/guard.mjs" --quack-guard quack-dev'), command);
+    assert.equal(args, undefined, "a Claude Code before 2.1.139 ignores args: the guard would not run");
     fs.writeFileSync(file, "{ broken");
     assert.throws(() => installGuard(file, "quack-dev", guard), /JSON/);
     assert.equal(fs.readFileSync(file, "utf8"), "{ broken");
@@ -1022,7 +1024,11 @@ test("hook line: Codex on Windows gets a line cmd /C runs, Claude Code and Curso
   const nvm = "C:\\nvm4w\\nodejs\\node.exe";
   for (const client of ["claude", "cursor"] as const) {
     for (const platform of ["win32", "linux"] as const) {
-      assert.equal(hookLine([nvm, review], tail, client, platform), `"C:/nvm4w/nodejs/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}`);
+      const line = hookLine([nvm, review], tail, client, platform);
+      const quoted = `"C:/nvm4w/nodejs/node.exe" "C:/Users/x/AppData/Local/Quack Dev/review.mjs" ${tail}`;
+      // Claude Code on Windows: one line for cmd.exe, one for Git Bash and PowerShell (connect.test.ts runs them)
+      if (client === "claude" && platform === "win32") assert.deepEqual(line.split(/\n.*; exec /), [`# & ${quoted}`, quoted]);
+      else assert.equal(line, quoted);
     }
   }
   assert.equal(hookLine(["/usr/bin/node", "/opt/q/review.mjs"], tail, "codex", "linux"), `"/usr/bin/node" "/opt/q/review.mjs" ${tail}`);

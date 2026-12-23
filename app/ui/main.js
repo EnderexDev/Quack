@@ -4,7 +4,7 @@ import { api, h, invoke, listen, nameOf, popIn, shortPath, start, toast } from "
 import { relabelWindowControls, windowControls, windowLayer } from "./windowcontrols.js";
 import { applyStatic, duration, getLanguage, t, tn } from "./i18n.js";
 import { every } from "./idle.js";
-import { modelChoice, modelLabel, modelPill } from "./aiview.js";
+import { connectOutcome, modelChoice, modelLabel, modelPill } from "./aiview.js";
 import { jobWait, knownFields, recentOf, runningFirst, stuckOf, todayOf } from "./queueview.js";
 import { errorSubline, errorTabs, linkedGamesOf } from "./errorview.js";
 import { ANALYSIS_TABS, analysisTabOf, newErrorsCount } from "./errorview.js";
@@ -2027,7 +2027,9 @@ function mcpCard(mine) {
       const result = await aiConnectDialog();
       if (!result) return;
       show(result.clients);
-      if (result.clients.some((c) => result.only.includes(c.id) && c.connected)) toast(t("mcpRestart"), "info");
+      const { done, problem } = connectOutcome(result);
+      if (problem) fail(problem);
+      else if (done.length) toast(t("mcpRestart"), "info");
     } finally {
       button.disabled = false;
     }
@@ -2286,8 +2288,9 @@ function renderRuleNotice() {
       const result = await aiConnectDialog();
       if (!result) return;
       // Only the folders ticked now: one connected before and left alone is not news
-      const done = (result.clients ?? []).filter((c) => c.connected && result.only.includes(c.id));
-      if (!done.length) throw new Error((result.clients ?? []).find((c) => c.problem && result.only.includes(c.id))?.problem ?? t("mcpNone"));
+      const { done, problem } = connectOutcome(result);
+      // The notice stays while one of them has a problem: its rule may not be written
+      if (problem || !done.length) throw new Error(problem ?? t("mcpNone"));
       toast(t("ruleConnected", { version, clients: done.map((c) => c.label).join(", ") }));
       await invoke("set_settings", { ruleSeen: version });
     } catch (error) {
@@ -2959,7 +2962,9 @@ function renderOnboarding(entrance = false) {
       if (!result) return;
       ui.mcpClients = result.clients;
       ui.mcpClientsAt = Date.now();
-      if (result.clients.some((c) => result.only.includes(c.id) && c.connected)) toast(t("mcpRestart"), "info");
+      const { done, problem } = connectOutcome(result);
+      if (problem) fail(problem);
+      else if (done.length) toast(t("mcpRestart"), "info");
     } }, t("obConnectAi"))
     : null;
   const next = h("button", { class: "btn yellow chunk-bright press", onclick: () => (last ? closeOnboarding() : go(tour.step + 1)) }, t(last ? "obDone" : "obNext"));
