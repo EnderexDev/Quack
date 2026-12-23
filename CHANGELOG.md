@@ -6,14 +6,16 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.67] - 2026-12-23
+
 ### Fixed
 
 - Connect to AI no longer deletes text of yours from CLAUDE.md or AGENTS.md when one of the two marker lines around Quack's rule is missing. The second connect took everything between the leftover marker and the new rule.
 - Connect to AI refuses an instructions file that is not UTF-8 and names it, instead of breaking its accents.
-- Claude Code's guard and review hooks also run on a Windows without Git Bash, where Claude Code uses PowerShell. The old hooks did not run there: depending on Claude Code's version, every tool call was blocked or went through unguarded. Click Connect to AI again to replace them: the app shows "needs an update". Until then the old hooks work as before, and the new ones work on older and newer versions of Claude Code alike.
+- Claude Code's guard and review hooks also run on a Windows without Git Bash, where Claude Code uses PowerShell. The old hooks did not run there: depending on Claude Code's version, every tool call was blocked or went through unguarded. After updating, click Connect to AI once in Settings to replace them: the app shows "needs an update" until you do. Until then the old hooks work as before, and the new ones work on older and newer versions of Claude Code alike.
 - Connect to AI leaves one copy of Quack's rule in a file that held it more than once. Before, only the first copy was updated and the AI kept reading the old one too.
 - Codex gets the rule in AGENTS.override.md when you have one with text in it: Codex skips AGENTS.md then, and the rule was shown as in place.
-- The AI no longer asks for Connect to AI right after you connected. Claude Code hides the comment that carried the rule's version, so the version is now in the rule's text too.
+- The AI no longer asks for Connect to AI right after you connected. Claude Code hides the comment that carried the rule's version, so the version is now in the rule's text too. This rule is new: click Connect to AI once after updating to get it.
 - Connect to AI finds Claude Code installed by its own installer when `~/.local/bin` is not on PATH, no longer takes Gemini CLI's folder for Antigravity, and reads JSON settings saved with a BOM. A settings file it cannot read is named in the error, and so is a missing Muse Code command.
 - The app no longer says "Done" when an AI got Quack's tools but a later step, such as the rule, failed: it shows what went wrong.
 
@@ -665,7 +667,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.66...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.67...HEAD
+[1.0.67]: https://github.com/EnderexDev/Quack/compare/v1.0.66...v1.0.67
 [1.0.66]: https://github.com/EnderexDev/Quack/compare/v1.0.65...v1.0.66
 [1.0.65]: https://github.com/EnderexDev/Quack/compare/v1.0.64...v1.0.65
 [1.0.64]: https://github.com/EnderexDev/Quack/compare/v1.0.63...v1.0.64
