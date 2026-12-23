@@ -115,7 +115,7 @@ Every file git writes goes to Studio. A merge or fast-forward is fine. Never swi
 
 ## This rule
 
-The copy of this rule in your instructions file is the block between the two ${markers(info).begin.slice(5)} comment markers (the opening one carries the version). ${app}'s app writes it there and replaces it when it changes (Settings, "Connect to AI"). The MCP server's instructions name the current version: when yours is another, tell the user once to click "Connect to AI" in ${app}'s Settings.`;
+The copy of this rule in your instructions file is the block between the two ${markers(info).begin.slice(5)} comment markers, which your client may not show you; its last line names its version. ${app}'s app writes it there and replaces it when it changes (Settings, "Connect to AI"). The MCP server's instructions name the current version: when yours is another, tell the user once to click "Connect to AI" in ${app}'s Settings.`;
 }
 
 /** The rule between its markers, as it goes in an instructions file */
@@ -123,7 +123,8 @@ export function rule(info: FlavorInfo): { version: string; text: string } {
   const text = body(info);
   const version = hash(text);
   const { begin, end } = markers(info);
-  return { version, text: `${begin} ${version} -->\n${text}\n${end}` };
+  // The version in plain text too: Claude Code strips HTML comments from CLAUDE.md
+  return { version, text: `${begin} ${version} -->\n${text}\n\nThis copy of ${info.appName}'s rule is version ${version}.\n${end}` };
 }
 
 /** What the app copies: the rule, and how the AI puts it in place or swaps the old copy */
@@ -153,5 +154,5 @@ export function instructions(info: FlavorInfo): string {
 - Another branch lives in a git worktree and is tested with \`play\` (its path; \`git add\` new files first).
 - Settling conflicts, pausing, registering and restarting the hub are the user's.
 
-The full rule (every tool, the traps, worktrees) is \`${info.command} rule\`, version ${version}. If your instructions hold a "${markers(info).begin.slice(5)}" block with another version, or none and this is a recurring project, tell the user once: "Connect to AI" in ${info.appName}'s Settings installs or updates it.`;
+The full rule (every tool, the traps, worktrees) is \`${info.command} rule\`, version ${version}. If the last line of ${info.appName}'s rule in your instructions names another version, or you have no such rule (Cursor never does) and this is a recurring project, tell the user once: "Connect to AI" in ${info.appName}'s Settings installs or updates it.`;
 }

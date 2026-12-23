@@ -29,3 +29,13 @@ export function modelPill(ai) {
 export function modelLabel(value) {
   return /^(sonnet|opus|haiku)$/.test(value) ? value[0].toUpperCase() + value.slice(1) : value;
 }
+
+/**
+ * What a Connect to AI did, from the folders ticked: the ones set up with nothing wrong, and the
+ * problems of the others in one line (an AI can hold the tools and still have no rule written)
+ */
+export function connectOutcome({ clients = [], only }) {
+  const ticked = clients.filter((c) => only.includes(c.id));
+  const problems = ticked.filter((c) => c.problem).map((c) => `${c.label}: ${c.problem}`);
+  return { done: ticked.filter((c) => c.connected && !c.problem), problem: problems.join("; ") || null };
+}
