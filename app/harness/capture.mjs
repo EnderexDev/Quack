@@ -752,6 +752,28 @@ SHOTS.push(
     check: "!document.querySelector('.elink').textContent.includes('Restart hub')" },
 );
 
+// A folder another place has (Quack Lab's, in the example data) given to a new place: the question,
+// from Settings and from Set up over its dialog, and its answers. Keeping (the button, Esc) posts nothing
+// and leaves the form as typed; moving posts the registration with move, and Quack Lab leaves the list
+const MOVE_ASK = "document.querySelector('#movePlace .options')";
+const moveForm = `${setClick("games")}; ${typePlace("55501234567890")}; ${nameField}.value = 'Tower Test'; [...document.querySelectorAll('.set-form .btn')][0].click(); setTimeout(() => [...document.querySelectorAll('.set-form .btn')].at(-1).click(), 300)`;
+const moveThen = (js) => `${moveForm}; await new Promise((r) => setTimeout(r, 900)); ${js}`;
+const registryPosts = "window.__harness.calls.filter((c) => c.command === 'hub_post' && c.args.path === '/api/registry')";
+const MOVE_FITS = `(() => { const d = document.querySelector('#movePlace .dialog'); const r = d.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight && d.scrollHeight <= d.clientHeight + 1 && document.activeElement === document.querySelector('#movePlace .option.keep') && ${registryPosts}.length === 0; })()`;
+const MOVE_KEPT = `!document.querySelector('#movePlace') && ${registryPosts}.length === 0 && ${nameField}.value === 'Tower Test' && window.__harness.hubState().state.places.some((p) => p.name === 'Quack Lab')`;
+const moveQuery = "view=settings&picked=E:%5CDev%5CQuackLab";
+SHOTS.push(
+  { name: "move-ask", query: moveQuery, size: WINDOW, ready: SET_READY, then: moveForm, settle: MOVE_ASK, check: MOVE_FITS },
+  { name: "move-ask-pt-820", query: `${moveQuery}&lang=pt`, size: SMALL, ready: SET_READY, then: moveForm, settle: MOVE_ASK, check: MOVE_FITS },
+  { name: "move-keep", query: moveQuery, size: WINDOW, ready: SET_READY, then: `(async () => { ${moveThen("document.querySelector('#movePlace .option.keep').click(); window.__answered = true")} })()`, settle: "window.__answered", check: MOVE_KEPT },
+  { name: "move-esc", query: moveQuery, size: WINDOW, ready: SET_READY, then: `(async () => { ${moveThen("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); window.__answered = true")} })()`, settle: "window.__answered", check: MOVE_KEPT },
+  { name: "move-go", query: moveQuery, size: WINDOW, ready: SET_READY, then: `(async () => { ${moveThen("document.querySelector('#movePlace .option.take').click()")} })()`, settle: `${registryPosts}.length && document.querySelector('.toast.success')`,
+    check: `(() => { const c = ${registryPosts}; const p = window.__harness.hubState().state.places; return c.length === 1 && c[0].args.body.move === true && c[0].args.body.placeId === '55501234567890' && !p.some((x) => x.name === 'Quack Lab') && p.some((x) => x.name === 'Tower Test') && document.querySelector('.toast.success').textContent.includes('Connect'); })()` },
+  { name: "move-setup", query: "choice=setup&picked=E:%5CDev%5CQuackLab", size: WINDOW, ready: "document.querySelectorAll('#choice .setup-option').length === 1",
+    then: "[...document.querySelectorAll('#choice .btn')].find((b) => b.textContent === 'Choose folder').click(); setTimeout(() => document.querySelector('#choice .btn.yellow').click(), 300)", settle: MOVE_ASK,
+    check: `${MOVE_FITS} && !!document.querySelector('#choice') && !window.__harness.calls.some((c) => c.command === 'make_folder')` },
+);
+
 // The same older hub while an app update waits (&update=1.0.41): the Restart hub bar gives way to
 // Install and restart (main.js renderUpdate), and installing restarts the hub (main.rs
 // finish_update), so the two lines name that button instead of one the window does not show

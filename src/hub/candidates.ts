@@ -9,6 +9,7 @@ import path from "node:path";
 
 const TAIL_BYTES = 4096;
 const MAX_FOLDERS_PER_ROOT = 500;
+const STAMP = /"_(?:quack|azul)"\s*:\s*\{[^}]*"placeId"\s*:\s*(\d+)/;
 
 /** The place stamped in a folder's sourcemap, read from its tail (a big game's file is 60+ MB) */
 export function stampedPlace(folder: string): string | undefined {
@@ -19,12 +20,38 @@ export function stampedPlace(folder: string): string | undefined {
     const length = Math.min(size, TAIL_BYTES);
     const buffer = Buffer.alloc(length);
     fs.readSync(fd, buffer, 0, length, size - length);
-    const match = /"_(?:quack|azul)"\s*:\s*\{[^}]*"placeId"\s*:\s*(\d+)/.exec(buffer.toString("utf8"));
+    const match = STAMP.exec(buffer.toString("utf8"));
     return match?.[1];
   } catch {
     return undefined;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/**
+ * Hands a folder to another place: only the id in its stamp changes, the last bytes of the file.
+ * A folder with no stamp (never synced, or no sourcemap) takes any place already: left alone.
+ */
+export function restampPlace(folder: string, placeId: string): void {
+  if (stampedPlace(folder) === undefined) return;
+  const fd = fs.openSync(path.join(folder, "sourcemap.json"), "r+");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, size - length);
+    // latin1: one character per byte, so an index in the text is an offset in the file
+    const tail = buffer.toString("latin1");
+    const match = STAMP.exec(tail);
+    if (!match) return;
+    const end = match.index + match[0].length;
+    const start = end - match[1].length;
+    const rest = Buffer.from(placeId + tail.slice(end), "latin1");
+    fs.writeSync(fd, rest, 0, rest.length, size - length + start);
+    fs.ftruncateSync(fd, size - length + start + rest.length);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 

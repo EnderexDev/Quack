@@ -513,6 +513,21 @@ test("open --wait on a place not registered yet waits for Set up instead of fail
   });
 });
 
+test("register takes a folder another place synced only with --move, and says so", { timeout: 60000 }, async () => {
+  await withHub(async ({ port, tmp }) => {
+    const run = control(port);
+    const folder = path.join(tmp, "Moved");
+    fs.mkdirSync(folder);
+    // The place it synced left Quack; its stamp stays in the sourcemap
+    fs.writeFileSync(path.join(folder, "sourcemap.json"), JSON.stringify({ name: "Game", className: "DataModel", children: [], _quack: { placeId: 666 } }));
+    const refused = await run("register", "667", folder);
+    assert.equal(refused.code, 1);
+    assert.match(refused.err, /place 666.*--move/s);
+    assert.equal((await run("register", "667", folder, "--move")).code, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(folder, "sourcemap.json"), "utf8"))._quack.placeId, 667);
+  });
+});
+
 test("open on a place already connected opens no second Studio unless --force", { timeout: 60000 }, async () => {
   await withHub(async ({ port, tmp }) => {
     const opened: string[] = [];

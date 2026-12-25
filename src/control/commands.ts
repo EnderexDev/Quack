@@ -91,6 +91,8 @@ interface Options {
   name?: string;
   disk: boolean;
   keep: boolean;
+  /** register: take a folder another place synced */
+  move: boolean;
   refresh: boolean;
   wait: boolean;
   /** restart-hub: replace the daemons too (each hands its tree to its successor) */
@@ -311,6 +313,7 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       name: { type: "string" },
       disk: { type: "boolean" },
       keep: { type: "boolean" },
+      move: { type: "boolean" },
       refresh: { type: "boolean" },
       wait: { type: "boolean" },
       daemons: { type: "boolean" },
@@ -504,6 +507,7 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       name: values.name,
       disk: values.disk === true,
       keep: values.keep === true,
+      move: values.move === true,
       refresh: values.refresh === true,
       wait: values.wait === true,
       daemons: values.daemons === true,
@@ -1058,7 +1062,8 @@ Studio queue (one per place: test jobs, the Studio lock and who waits for it)
 
 Change${info.flavor === "official" ? " (each asks first; --yes to skip, required without a terminal)" : ""}
   pause | resume            Stop every daemon and turn Studios away / allow them again
-  register <placeId> [folder] [--name <name>]   Link a folder (default: here) to a place
+  register <placeId> [folder] [--name <name>] [--move]   Link a folder (default: here) to a place;
+                                    --move takes a folder another place synced: its files become this place's
   unregister <place>
   rename <place> <name>     The name the app and the tools show for the place
   resolve <id> --disk|--keep [place]   Put the saved disk version back, or keep what is there
@@ -1249,10 +1254,10 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
       return EXIT.ok;
     }
     case "register": {
-      const placeId = need(args[0], "register <placeId> [folder] [--name <name>]");
+      const placeId = need(args[0], "register <placeId> [folder] [--name <name>] [--move]");
       if (!/^\d+$/.test(placeId)) throw new UsageError("register takes the place id first: register <placeId> [folder]");
       const folder = path.resolve(ctx.cwd, args[1] ?? ".");
-      await client.post("/api/registry", { placeId, folder, ...(options.name ? { name: options.name } : {}) });
+      await client.post("/api/registry", { placeId, folder, ...(options.name ? { name: options.name } : {}), ...(options.move ? { move: true } : {}) }, 15_000);
       print({ ok: true, placeId, folder }, () => `Registered ${options.name ?? placeId} -> ${folder}`);
       return EXIT.ok;
     }

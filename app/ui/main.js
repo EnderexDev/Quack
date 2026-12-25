@@ -2562,9 +2562,13 @@ async function renderSettings(target) {
       // The id of a pasted link, read here: a hub left running by an older install takes only an
       // id. Text that is neither goes as typed, for the hub's own refusal
       const typed = placeInput.value.trim();
-      await api.post("/api/registry", { placeId: placeIdOf(typed) ?? typed, folder: folder ?? "", name: nameInput.value.trim() || undefined });
+      const placeId = placeIdOf(typed) ?? typed;
+      const name = nameInput.value.trim() || undefined;
+      const move = await askMove(placeId, name, folder);
+      if (!move) return;
+      await api.post("/api/registry", { placeId, folder: folder ?? "", name, ...move });
       ui.register = null;
-      toast(t("done"));
+      toast(t(move.move ? "moveDone" : "done"));
       contentKey = "";
       renderContent();
     } catch (error) {
@@ -2985,7 +2989,7 @@ function renderOnboarding(entrance = false) {
 
 // Esc skips and the arrows walk the steps, unless a dialog over the tour has the keys
 document.addEventListener("keydown", (event) => {
-  if (!tour.open || document.getElementById("choice") || document.getElementById("approval") || document.getElementById("aiConnect")) return;
+  if (!tour.open || document.getElementById("movePlace") || document.getElementById("choice") || document.getElementById("approval") || document.getElementById("aiConnect")) return;
   const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
   if (event.key === "Escape") {
     closeOnboarding();
@@ -3005,6 +3009,70 @@ let choiceShown = null;
 /** The last two folders of a path, the part people recognise */
 const shortFolder = (folder) => String(folder).split(/[\\/]/).filter(Boolean).slice(-2).join("\\");
 const lastFolder = (folder) => String(folder).split(/[\\/]/).filter(Boolean).pop() ?? folder;
+
+/**
+ * Asks before a folder another place synced goes to this one: the first sync makes its files the
+ * new place's. Answers what the registration adds ({} when the folder is nobody's), or null when
+ * the user keeps the folder where it is.
+ */
+async function askMove(placeId, name, folder) {
+  let others = [];
+  try {
+    if (folder) ({ others } = await api.get(`/api/folder-place?${new URLSearchParams({ placeId, folder })}`));
+  } catch {
+    // A hub left running by an older install has no such path, and a bad id or folder gets its
+    // own refusal from the registration
+  }
+  if (!others?.length) return {};
+
+  const place = name || placeId;
+  const old = others.map((o) => o.name || `place ${o.placeId}`).join(", ");
+  return new Promise((resolve) => {
+    const before = document.activeElement;
+    const answer = (value) => {
+      document.removeEventListener("keydown", onKey, true);
+      dialog.remove();
+      before?.focus?.();
+      resolve(value);
+    };
+    // Esc keeps the folder, and closes only this dialog
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      answer(null);
+    };
+    const option = (cls, title, effect, value) => h("button", { class: `option chunk press ${cls}`, onclick: () => answer(value) },
+      h("b", {}, title), h("span", {}, effect));
+    const keep = option("keep", t("moveKeep"), t("moveKeepEffect"), null);
+    const go = option("take", t("moveGo"), t("moveGoEffect", { old }), { move: true });
+    const party = (tag, cls, title, detail) => h("div", { class: `party ${cls}` },
+      h("span", { class: "label" }, tag), h("b", {}, title), h("span", { class: "mono muted" }, detail));
+    const dialog = h("div", { id: "movePlace", class: "overlay" },
+      h("div", { class: "card chunk dialog wide", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "moveTitle" },
+        h("div", { class: "dlg-head" },
+          h("div", { class: "grow" },
+            h("span", { class: "label" }, t("moveLabel")),
+            h("h2", { class: "display", id: "moveTitle" }, t("moveTitle")))),
+        h("div", { class: "parties" },
+          party(t("moveFrom"), "current", old, others.map((o) => `place ${o.placeId}`).join(", ")),
+          h("span", { class: "arrow" }, "→"),
+          h("div", { class: "party folder" },
+            h("span", { class: "label" }, t("folderLabel")),
+            h("b", { class: "display" }, lastFolder(folder)),
+            h("span", { class: "mono muted", title: folder }, shortFolder(folder))),
+          h("span", { class: "arrow" }, "→"),
+          party(t("moveTo"), "new", place, `place ${placeId}`)),
+        h("p", {}, t("moveText", { place, old })),
+        // The risky answer first, the main one last on the right with the focus, as in the choice
+        h("div", { class: "options" }, go, keep),
+        h("p", { class: "note center" }, t("moveNote"))));
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(dialog);
+    popIn(dialog.firstChild);
+    keep.focus();
+  });
+}
 
 /**
  * Setting a place up: the folders already stamped with it come first, then a new folder under
@@ -3064,8 +3132,10 @@ async function renderSetup(choice) {
     const option = options[selected];
     const folder = option.folder.trim();
     try {
+      const move = await askMove(choice.placeId, place, folder);
+      if (!move) return;
       if (option.kind === "new") await invoke("make_folder", { path: folder });
-      await api.post("/api/registry", { placeId: choice.placeId, folder, name: place });
+      await api.post("/api/registry", { placeId: choice.placeId, folder, name: place, ...move });
       toast(t("setupDone", { place }));
       dialog.remove();
     } catch (error) {

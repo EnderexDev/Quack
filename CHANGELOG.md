@@ -6,6 +6,11 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder can change place. Registering a new place on a folder another place synced was accepted without a word, and then every connection was refused, because the folder's `sourcemap.json` still named the old place. Quack now asks first, in Settings and in Set up: moving the folder takes the old place out of Quack and lets the new one sync, and the question says which files the first sync replaces or deletes. In the terminal it is `quack register <placeId> [folder] --move`.
+- Studio no longer connects and disconnects without end when the place open is not the one its folder syncs. The plugin says why once and stops until you click Connect. It takes effect with the new hub, no need to reopen the place.
+
 ## [1.0.67] - 2026-12-23
 
 ### Fixed

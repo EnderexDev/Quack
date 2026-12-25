@@ -11,6 +11,7 @@ import { WebSocket } from "ws";
 import { QuackHub } from "../hub/hub.js";
 import { removeDir } from "./removeDir.js";
 import { saveRegistry } from "../hub/registry.js";
+import { restampPlace, stampedPlace } from "../hub/candidates.js";
 import { readConflict, readLogChunk, readMerges, resolveConflict } from "../hub/api.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -837,6 +838,76 @@ test("the hub shows each Studio's plugin stamp: on its session, relayed or direc
     assert.equal(state.pending.find((p: any) => p.placeId === "997").plugin, "1.0.59");
     for (const ws of [relayed.ws, bare.ws, again.ws, hubWs, daemonWs, stranger.ws, junk.ws, setup.ws]) ws?.terminate();
   });
+});
+
+// Tanlugi, 25/12/26: his place became the main one, he took it out of Quack and registered a new
+// test place on the same folder. The hub took it, and the daemon refused every connection after
+test("a folder another place synced is registered only as a move, which hands it to the new place", { timeout: 60000 }, async () => {
+  await withHub({ "111": "GameA" }, async ({ port, folders, registryFile }) => {
+    const folder = folders["111"];
+    const sourcemap = path.join(folder, "sourcemap.json");
+    const stamped = () => JSON.parse(fs.readFileSync(sourcemap, "utf8"))._quack?.placeId;
+    const others = async (placeId: string) =>
+      (await call(port, "GET", `/api/folder-place?placeId=${placeId}&folder=${encodeURIComponent(folder)}`)).json.others;
+    const places = () => Object.keys(JSON.parse(fs.readFileSync(registryFile, "utf8")).places);
+
+    const old = studioWith(port, 111, "OnlyInOld", { session: "s1" });
+    const oldFile = path.join(folder, "sync", "ServerStorage", "OnlyInOld.luau");
+    await waitFor(() => fs.existsSync(oldFile) && fs.existsSync(sourcemap));
+    assert.deepEqual(await others("111"), [], "its own place is no other");
+
+    // Still registered, and its daemon running
+    assert.deepEqual(await others("222"), [{ placeId: "111", name: "GameA" }]);
+    const refused = await call(port, "POST", "/api/registry", { placeId: "222", folder, name: "Test" });
+    assert.equal(refused.status, 409);
+    assert.match(refused.json.error, /GameA/);
+
+    // Taken out of Quack first, as he did: the folder still holds the old place's stamp
+    assert.equal((await call(port, "POST", "/api/unregister", { placeId: "111" })).status, 200);
+    assert.deepEqual(await others("222"), [{ placeId: "111" }]);
+    assert.equal((await call(port, "POST", "/api/registry", { placeId: "222", folder, name: "Test" })).status, 409);
+    assert.deepEqual(places(), []);
+    assert.equal(stamped(), 111, "a refused registration changes nothing");
+    assert.ok(fs.existsSync(oldFile));
+
+    // The same place back on its folder needs no question
+    assert.equal((await call(port, "POST", "/api/registry", { placeId: "111", folder, name: "GameA" })).status, 200);
+    const back = studioWith(port, 111, "OnlyInOld", { session: "s1" });
+    await waitFor(async () => (await sessionsOf(port)).length === 1 && back.received.some((m) => m.type === "handshakeAck"));
+
+    // Moved while the old place syncs: it leaves, its daemon is gone, the new one syncs
+    assert.equal((await call(port, "POST", "/api/registry", { placeId: "222", folder, name: "Test", move: true })).status, 200);
+    assert.deepEqual(places(), ["222"]);
+    assert.equal(stamped(), 222);
+    assert.deepEqual(await sessionsOf(port), []);
+    const moved = studioWith(port, 222, "OnlyInNew", { session: "s2" });
+    await waitFor(() => fs.existsSync(path.join(folder, "sync", "ServerStorage", "OnlyInNew.luau")) && !fs.existsSync(oldFile));
+    assert.ok(!moved.received.some((m) => m.type === "daemonBusy" || m.type === "error"), JSON.stringify(moved.received));
+    assert.equal(stamped(), 222);
+    for (const s of [old, back, moved]) s.ws.terminate();
+  });
+});
+
+test("restamping a folder replaces only the place id, whatever its length, and leaves a folder with no stamp alone", () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "quack-restamp-"));
+  const file = path.join(folder, "sourcemap.json");
+  try {
+    restampPlace(folder, "222");
+    assert.equal(fs.existsSync(file), false);
+    // Longer than the tail it reads, and a node that only looks like a stamp
+    const children = Array.from({ length: 300 }, (_, i) => ({ name: `Módulo${i}`, className: "ModuleScript" }));
+    for (const key of ["_quack", "_azul"]) {
+      for (const [from, to] of [[93842307060219, "7"], [7, "112854432161813"]] as const) {
+        const map = { name: "Game", className: "DataModel", children, [key]: { placeId: from } };
+        fs.writeFileSync(file, JSON.stringify(map, null, 2));
+        restampPlace(folder, to);
+        assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { ...map, [key]: { placeId: Number(to) } });
+        assert.equal(stampedPlace(folder), to);
+      }
+    }
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("Set up: the request waits in the app, stamped folders are offered, registering connects it", { timeout: 60000 }, async () => {

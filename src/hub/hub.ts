@@ -9,7 +9,7 @@ import { BUNDLED_BUILD } from "../bundled.js";
 import { getUserConfigPath, isModelName, readMergeSettings, writeMergeSettings } from "../config.js";
 import { CLAUDE_MODELS, codexModels, detectAiCached, resolveAi, usable, type Detected, type Effective } from "../merge/ai.js";
 import { ApiError, readConflict, readLogChunk, readMerges, resolveConflict } from "./api.js";
-import { findStampedFolders, folderNameFor } from "./candidates.js";
+import { findStampedFolders, folderNameFor, restampPlace, stampedPlace } from "./candidates.js";
 import type { DaemonStatus } from "../hubLink.js";
 import { pluginStamp } from "../ipc/messages.js";
 import { clearHubLock, folderOwner, isAlive, readHubLock, stopOwner, writeHubLock, type FolderOwner, type HubLock } from "./owners.js";
@@ -1019,6 +1019,14 @@ export class QuackHub {
             const name = q.get("name") ?? undefined;
             return send(200, { existing: findStampedFolders(placeId, roots), folderName: folderNameFor(name, placeId) });
           }
+          case "/api/folder-place": {
+            // Whose folder it is already: the app asks before a registration moves it
+            const placeId = parsePlaceRef(q.get("placeId"));
+            const folder = q.get("folder") ?? "";
+            if (!placeId) throw new ApiError(400, "placeId must be a place id or a roblox.com game link");
+            if (!path.isAbsolute(folder)) throw new ApiError(400, "folder must be an absolute path");
+            return send(200, { others: this.otherPlacesOf(folder, placeId) });
+          }
           case "/api/conflict":
             return send(200, readConflict(this.folderOf(q.get("placeId")), q.get("id") ?? ""));
           case "/api/ai":
@@ -1280,7 +1288,8 @@ export class QuackHub {
             );
             return;
           }
-          this.handlePost(url.pathname, body);
+          const pending = this.handlePost(url.pathname, body);
+          if (pending) return void pending.then(() => send(200, { ok: true }), fail);
           send(200, { ok: true });
         } catch (error) {
           fail(error);
@@ -1361,7 +1370,83 @@ export class QuackHub {
     return this.automationView();
   }
 
-  private handlePost(pathname: string, body: Record<string, unknown>): void {
+  /**
+   * The places other than `placeId` a folder belongs to: the one stamped in its sourcemap (it stays
+   * after that place leaves Quack), and any registered on it. A folder syncs one place: the daemon
+   * refuses every other.
+   */
+  private otherPlacesOf(folder: string, placeId: string): { placeId: string; name?: string }[] {
+    const key = (f: string) => (process.platform === "win32" ? path.resolve(f).toLowerCase() : path.resolve(f));
+    const { places } = this.registry();
+    const ids = new Set(Object.keys(places).filter((id) => key(places[id].folder) === key(folder)));
+    const stamp = stampedPlace(folder);
+    if (stamp) ids.add(stamp);
+    ids.delete(placeId);
+    return [...ids].map((id) => ({ placeId: id, ...(places[id]?.name ? { name: places[id].name } : {}) }));
+  }
+
+  /** Takes a place out of the registry and stops its daemon, which must not serve its folder any more */
+  private unregister(placeId: string): Session | undefined {
+    const registry = this.registry();
+    delete registry.places[placeId];
+    saveRegistry(this.options.registryFile, registry);
+    const session = this.sessions.get(placeId);
+    if (session) {
+      this.sessions.delete(placeId);
+      if (session.statusTimer) clearInterval(session.statusTimer);
+      session.studio?.close();
+      session.daemon.kill();
+    }
+    this.log(`Unregistered ${placeId}`);
+    return session;
+  }
+
+  /**
+   * Hands a folder from the places it had to `placeId`. The stamp changes only once their daemons
+   * are gone (a last sourcemap write would put the old id back), and the new place is registered
+   * after it: its Studio retries on its own and must not find the old stamp.
+   */
+  private async moveFolder(folder: string, placeId: string, others: { placeId: string }[]): Promise<void> {
+    const { places } = this.registry();
+    const serving = new Set(others.map((o) => this.sessions.get(o.placeId)?.daemon.pid));
+    const owner = await folderOwner(folder, process.pid).catch(() => undefined);
+    if (owner && !serving.has(owner.pid)) {
+      throw new ApiError(409, `another Quack (pid ${owner.pid}, port ${owner.port}) is syncing ${folder}: stop it there first`);
+    }
+    const stopping = others.filter((o) => places[o.placeId]).map((o) => this.unregister(o.placeId)?.daemon.pid);
+    const until = Date.now() + 3000;
+    // The process itself: a handle that was told to stop already says it is not alive
+    while (stopping.some((pid) => pid !== undefined && isAlive(pid))) {
+      if (Date.now() > until) throw new ApiError(500, `the daemon of ${folder} did not stop; the folder was not moved`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    restampPlace(folder, placeId);
+    this.log(`Moved ${folder} from ${others.map((o) => o.placeId).join(", ")} to ${placeId}`);
+  }
+
+  private register(placeId: string, folder: string, name: string | undefined): void {
+    const registry = this.registry();
+    registry.places[placeId] = { folder: path.resolve(folder), ...(name ? { name } : {}) };
+    saveRegistry(this.options.registryFile, registry);
+    this.refusals.delete(placeId);
+    // Registered: its setup request is answered
+    this.pending.delete(`setup:${placeId}`);
+    this.log(`Registered ${name ?? placeId} -> ${folder}`);
+    // its panel, and its pre-commit hook (refresh sees the registry changed)
+    this.auto.refresh();
+    // Moved to another folder while syncing: its daemon must not keep writing the old one.
+    // Its Studio, talking to that daemon directly, reconnects and lands on the new folder.
+    const running = this.sessions.get(placeId);
+    if (running && path.resolve(running.folder) !== path.resolve(folder)) {
+      this.sessions.delete(placeId);
+      if (running.statusTimer) clearInterval(running.statusTimer);
+      running.studio?.close();
+      running.daemon.kill();
+      this.log(`${name ?? placeId}: stopped its daemon for ${running.folder}`);
+    }
+  }
+
+  private handlePost(pathname: string, body: Record<string, unknown>): void | Promise<void> {
     switch (pathname) {
       case "/api/pause":
         if (typeof body.paused !== "boolean") throw new ApiError(400, "paused must be true or false");
@@ -1381,25 +1466,13 @@ export class QuackHub {
         if (typeof folder !== "string" || !path.isAbsolute(folder)) throw new ApiError(400, "folder must be an absolute path");
         if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ApiError(400, `folder ${folder} does not exist`);
         if (name !== undefined && typeof name !== "string") throw new ApiError(400, "name must be text");
-        const registry = this.registry();
-        registry.places[placeId] = { folder: path.resolve(folder), ...(name ? { name } : {}) };
-        saveRegistry(this.options.registryFile, registry);
-        this.refusals.delete(placeId);
-        // Registered: its setup request is answered
-        this.pending.delete(`setup:${placeId}`);
-        this.log(`Registered ${name ?? placeId} -> ${folder}`);
-        // its panel, and its pre-commit hook (refresh sees the registry changed)
-        this.auto.refresh();
-        // Moved to another folder while syncing: its daemon must not keep writing the old one.
-        // Its Studio, talking to that daemon directly, reconnects and lands on the new folder.
-        const running = this.sessions.get(placeId);
-        if (running && path.resolve(running.folder) !== path.resolve(folder)) {
-          this.sessions.delete(placeId);
-          if (running.statusTimer) clearInterval(running.statusTimer);
-          running.studio?.close();
-          running.daemon.kill();
-          this.log(`${name ?? placeId}: stopped its daemon for ${running.folder}`);
+        const others = this.otherPlacesOf(folder, placeId);
+        if (others.length && body.move !== true) {
+          const whose = others.map((o) => (o.name ? `${o.name} (${o.placeId})` : `place ${o.placeId}`)).join(", ");
+          throw new ApiError(409, `${folder} holds the files of ${whose}. Moving it to place ${placeId} makes the first sync replace them with that place's scripts and delete the ones it does not have. To do that, confirm it in Quack's Settings or run register with --move`);
         }
+        if (others.length) return this.moveFolder(folder, placeId, others).then(() => this.register(placeId, folder, name));
+        this.register(placeId, folder, name);
         return;
       }
       case "/api/choice": {
@@ -1438,18 +1511,7 @@ export class QuackHub {
       }
       case "/api/unregister": {
         if (typeof body.placeId !== "string") throw new ApiError(400, "placeId is required");
-        const registry = this.registry();
-        delete registry.places[body.placeId];
-        saveRegistry(this.options.registryFile, registry);
-        // Its daemon must stop serving a folder that is no longer registered
-        const session = this.sessions.get(body.placeId);
-        if (session) {
-          this.sessions.delete(body.placeId);
-          if (session.statusTimer) clearInterval(session.statusTimer);
-          session.studio?.close();
-          session.daemon.kill();
-        }
-        this.log(`Unregistered ${body.placeId}`);
+        this.unregister(body.placeId);
         // its panel, and its pre-commit hook (refresh sees the registry changed)
         this.auto.refresh();
         return;
