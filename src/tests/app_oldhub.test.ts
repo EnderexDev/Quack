@@ -136,7 +136,10 @@ test("app: Settings and Analysis use the gates, Register sends the id, and the h
   assert.match(main, /function renderUpdate\(\) \{\n(?: {2}\/\/[^\n]*\n)* {2}restartLines\(\);/);
   assert.match(main, /function restartLines\(\) \{\n {2}for \(const line of document\.querySelectorAll\("\[data-restart\]"\)\) \{\n {4}const text = restartLine\(line\.dataset\.restart, ui\.update, t\);/);
   // Register sends the link's id; the screens redraw when a restart brings the capabilities
-  assert.match(main, /api\.post\("\/api\/registry", \{ placeId: placeIdOf\(typed\) \?\? typed,/);
+  assert.match(main, /const placeId = placeIdOf\(typed\) \?\? typed;/);
+  assert.match(main, /api\.post\("\/api\/registry", \{ placeId, folder: folder \?\? "",/);
+  // An older hub has no /api/folder-place either: the question is skipped, not the registration
+  assert.match(main, /api\.get\(`\/api\/folder-place\?[^`]*`\)\);\s*\} catch \{/);
   assert.match(main, /const lacks = \[GAME_INFO, LINKED_ERRORS\]\.filter\(\(c\) => hubLacks\(state\(\), c\)\)\.join\(\);\n {2}const key = `[^`]*\$\{lacks\}`;/);
 
   const stub = read("harness/stub.js");

@@ -6,6 +6,13 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.68] - 2026-12-25
+
+### Fixed
+
+- A folder can change place. Registering a new place on a folder another place synced was accepted without a word, and then every connection was refused, because the folder's `sourcemap.json` still named the old place. Quack now asks first, in Settings and in Set up: moving the folder takes the old place out of Quack and lets the new one sync, and the question says which files the first sync replaces or deletes. In the terminal it is `quack register <placeId> [folder] --move`.
+- Studio no longer connects and disconnects without end when the place open is not the one its folder syncs. The plugin says why once and stops until you click Connect. It takes effect with the new hub, no need to reopen the place.
+
 ## [1.0.67] - 2026-12-23
 
 ### Fixed
@@ -667,7 +674,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.67...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.68...HEAD
+[1.0.68]: https://github.com/EnderexDev/Quack/compare/v1.0.67...v1.0.68
 [1.0.67]: https://github.com/EnderexDev/Quack/compare/v1.0.66...v1.0.67
 [1.0.66]: https://github.com/EnderexDev/Quack/compare/v1.0.65...v1.0.66
 [1.0.65]: https://github.com/EnderexDev/Quack/compare/v1.0.64...v1.0.65

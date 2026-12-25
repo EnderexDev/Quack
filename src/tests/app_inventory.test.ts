@@ -31,7 +31,7 @@ const EVENTS = ["hub-state", "settings", "update-ready", "navigate", "tray-shown
 /** Every hub path the windows call (through hub_get and hub_post), with how many places call it */
 const API: Record<string, number> = {
   "/api/ai": 1, "/api/analysis": 1, "/api/analysis/run": 1, "/api/automation": 3, "/api/choice": 2,
-  "/api/conflict": 1, "/api/conflict/resolve": 1, "/api/log": 1, "/api/merges": 2, "/api/pause": 2,
+  "/api/conflict": 1, "/api/conflict/resolve": 1, "/api/folder-place": 1, "/api/log": 1, "/api/merges": 2, "/api/pause": 2,
   "/api/production-errors": 1, "/api/production-errors/check": 1, "/api/production-errors/dismiss": 1,
   "/api/queue": 1, "/api/queue/force-release": 1, "/api/queue/settings": 2, "/api/queue/unstick": 1,
   "/api/registry": 2, "/api/rename": 1, "/api/setup-candidates": 1, "/api/unregister": 2,
@@ -97,6 +97,8 @@ const KEYS = [
   "obLabel", "obSkip", "obBack", "obConnectAi", "obReplay", "obReplayHint", "obReplayButton",
   // The empty screen's connect checklist and the reopen notice (main.js connectPanel, renderPluginNotice)
   "ckTitle", "ckText", "ckAddThis", "ckDone", "reopenLabel", "reopenNotice",
+  // The question before a folder goes to another place (main.js askMove)
+  "moveLabel", "moveTitle", "moveFrom", "moveTo", "moveText", "moveGo", "moveGoEffect", "moveKeep", "moveKeepEffect", "moveNote",
 ];
 
 /** Strings picked by a ternary or a table: present as "key" in the scripts */

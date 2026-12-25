@@ -858,11 +858,13 @@ export class SyncDaemon {
     const stampedPlaceId = readStampedPlaceId(config.sourcemapPath);
     if (stampedPlaceId && stampedPlaceId !== placeId) {
       const opened = placeId && placeId > 0 ? `place ${placeId}` : "an unsaved place";
-      const message = `This folder syncs place ${stampedPlaceId}, but the Studio that connected has ${opened} open. Refused before writing anything.`;
+      const message = `This folder syncs place ${stampedPlaceId}, but the Studio that connected has ${opened} open. Refused before writing anything. To move the folder to another place, add that place again with this folder in Quack's Settings, then click Connect.`;
       log.error(message);
       this.snapshotRefused = true;
-      this.ipc.sendError(message);
-      this.ipc.send({ type: "daemonDisconnect" });
+      // Not daemonDisconnect: the handshake was accepted, so the plugin takes that for a drop and
+      // auto-connect comes back twice a second for good. daemonBusy says why and stops it, and
+      // every plugin already in Studio knows it
+      this.ipc.send({ type: "daemonBusy", message });
       return;
     }
     this.snapshotRefused = false;

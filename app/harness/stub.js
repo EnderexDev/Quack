@@ -85,6 +85,10 @@
     return id && !/^0+$/.test(id) ? id.replace(/^0+/, "") : null;
   };
 
+  // As src/hub/hub.ts otherPlacesOf, by the registered folders (no stamps here)
+  const folderOthers = (folder, placeId) => state.places.filter((p) => p.placeId !== placeId && p.folder.toLowerCase() === String(folder).toLowerCase())
+    .map((p) => ({ placeId: p.placeId, name: p.name }));
+
   function hubGet(path) {
     const url = new URL(path, "http://hub");
     const placeId = url.searchParams.get("placeId");
@@ -125,6 +129,7 @@
         if (params.get("gameOffline")) return { placeId: id, state: "offline" };
         return F.gameInfo[id] ?? { placeId: id, state: "unknown" };
       }
+      case "/api/folder-place": return { others: folderOthers(url.searchParams.get("folder"), placeRef(placeId)) };
       case "/api/setup-candidates": return { existing: [], folderName: url.searchParams.get("name") ?? "Game" };
       default: throw new Error(`harness: no answer for GET ${url.pathname}`);
     }
@@ -196,7 +201,9 @@
       case "/api/registry": {
         const id = placeRef(body.placeId);
         if (!id || !body.folder) throw new Error("placeId and folder are required");
-        state.places = [...state.places.filter((p) => p.placeId !== id), { placeId: id, name: body.name, folder: body.folder, today: 0, conflicts: 0 }];
+        const others = folderOthers(body.folder, id);
+        if (others.length && !body.move) throw new Error(`${body.folder} holds the files of another place`);
+        state.places = [...state.places.filter((p) => p.placeId !== id && !others.some((o) => o.placeId === p.placeId)), { placeId: id, name: body.name, folder: body.folder, today: 0, conflicts: 0 }];
         state.pending = state.pending.filter((c) => c.placeId !== id);
         break;
       }
@@ -451,7 +458,7 @@
     state.capabilities = state.capabilities.filter((c) => c !== "game-info" && c !== "linked-errors");
     const get = commands.hub_get;
     commands.hub_get = (args) => {
-      if (new URL(args.path, "http://hub").pathname === "/api/game-info") throw new Error("not found");
+      if (["/api/game-info", "/api/folder-place"].includes(new URL(args.path, "http://hub").pathname)) throw new Error("not found");
       return get(args);
     };
     const post = commands.hub_post;

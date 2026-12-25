@@ -2050,13 +2050,17 @@ test("a snapshot from a different place is refused before anything is written", 
     assert.ok(fs.existsSync(scriptA), "place B must not delete place A's files");
     assert.strictEqual(fs.readFileSync(scriptA, "utf8"), "return 'a'");
     assert.strictEqual(readSourcemap()._quack?.placeId, 111);
-    assert.ok(sent.some((m) => m.type === "error" && /place 111/.test(m.message)));
-    assert.ok(sent.some((m) => m.type === "daemonDisconnect"));
+    // daemonBusy, the one refusal the plugin does not retry: a daemonDisconnect after the handshake
+    // reads as a drop, and auto-connect came back twice a second for good (25/12/26)
+    const refusals = sent.filter((m) => ["error", "daemonBusy", "daemonDisconnect"].includes(m.type));
+    assert.deepEqual(refusals.map((m) => m.type), ["daemonBusy"]);
+    assert.match(refusals[0].message, /syncs place 111, .* place 222 open/);
+    assert.match(refusals[0].message, /Settings/, "says how to move the folder to the new place");
 
     // The same place reconnecting is still accepted
     sent.length = 0;
     (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeA, placeId: 111 });
-    assert.ok(!sent.some((m) => m.type === "daemonDisconnect"));
+    assert.ok(!sent.some((m) => m.type === "daemonBusy" || m.type === "daemonDisconnect"));
   } finally {
     await daemon?.stop();
     config.syncDir = prevSyncDir;
@@ -2497,7 +2501,7 @@ test("a folder stamped by the Azul-era daemon (_azul) still refuses another plac
       placeId: 222,
       data: [{ guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" }],
     });
-    assert.ok(sent.some((m) => m.type === "error" && /place 111/.test(m.message)), JSON.stringify(sent));
+    assert.ok(sent.some((m) => m.type === "daemonBusy" && /place 111/.test(m.message)), JSON.stringify(sent));
   } finally {
     await daemon?.stop?.();
     config.syncDir = prevSyncDir;
