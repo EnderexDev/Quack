@@ -371,12 +371,15 @@ export class RojoSnapshotBuilder {
     parentPath: string[],
     projectDir: string,
     results: InstanceData[],
+    prefixed = false,
   ): Promise<void> {
     for (const [name, value] of Object.entries(node)) {
       if (name.startsWith("$")) continue;
       if (typeof value !== "object" || value === null) continue;
 
-      const pathSegments = [...this.destPrefix, ...parentPath, name];
+      const pathSegments = prefixed
+        ? [...parentPath, name]
+        : [...this.destPrefix, ...parentPath, name];
       await this.emitNode(name, value, pathSegments, projectDir, results);
     }
   }
@@ -798,6 +801,7 @@ export class RojoSnapshotBuilder {
     destPath: string[],
     results: InstanceData[],
     definedChildren: Set<string>,
+    skipSubProject = false,
   ): Promise<void> {
     if (this.isIgnored(dirPath)) return;
 
@@ -874,7 +878,7 @@ export class RojoSnapshotBuilder {
 
     // Sub-project overrides
     const subProjectPath = path.join(dirPath, "default.project.json");
-    if (await this.exists(subProjectPath)) {
+    if (!skipSubProject && (await this.exists(subProjectPath))) {
       const previousProjectFile = this.projectFile;
       const previousIgnore = this.ignoreMatchers;
       this.projectFile = subProjectPath;
@@ -884,18 +888,82 @@ export class RojoSnapshotBuilder {
       // a package's own project (`"tree": { "$path": "src" }`, every Wally package): this folder is that path's contents
       const subTree = subProject.tree ?? {};
       const subRoot = typeof subTree.$path === "string" ? path.resolve(dirPath, subTree.$path) : null;
-      if (subRoot && (await this.pathKind(subRoot)) === "dir") {
-        // the Folder this directory got above stands for the path's contents now (an init script there is the instance)
+      const subKind = subRoot ? await this.pathKind(subRoot) : null;
+      const dropPlaceholderFolder = () => {
         const folderAt = results.findIndex((i) => i.className === "Folder" && i.path.join("/") === key);
         if (folderAt >= 0) {
           results.splice(folderAt, 1);
           this.emittedFolders.delete(key);
         }
-        await this.walkDirectory(subRoot, destPath, results, new Set(Object.keys(subTree).filter((k) => !k.startsWith("$"))));
+      };
+      if (subRoot && subKind === "dir") {
+        // the Folder this directory got above stands for the path's contents now (an init script there is the instance)
+        dropPlaceholderFolder();
+        const sameDir = path.resolve(subRoot) === path.resolve(dirPath);
+        await this.walkDirectory(
+          subRoot,
+          destPath,
+          results,
+          new Set(Object.keys(subTree).filter((k) => !k.startsWith("$"))),
+          sameDir,
+        );
+      } else if (subRoot && subKind === "file") {
+        dropPlaceholderFolder();
+        const fileName = path.basename(subRoot);
+        if (isInstanceJsonName(fileName)) {
+          results.push(...(await this.parseModelFile(subRoot, destPath)));
+        } else if (this.isJsonModuleFile(fileName)) {
+          const source = await this.readJsonModuleSource(subRoot);
+          this.moduleContainers.add(key);
+          const module: InstanceData = {
+            guid: this.makeGuid(),
+            className: "ModuleScript",
+            name: destPath[destPath.length - 1] ?? path.basename(dirPath),
+            path: [...destPath],
+            source,
+          };
+          this.noteFile(module, subRoot);
+          results.push(module);
+        } else if (isScriptFileName(fileName)) {
+          const { className } = classifyScriptFileName(fileName);
+          const source = this.treeMode ? undefined : await fs.readFile(subRoot, "utf-8");
+          this.moduleContainers.add(key);
+          const script: InstanceData = {
+            guid: this.makeGuid(),
+            className,
+            name: destPath[destPath.length - 1] ?? path.basename(dirPath),
+            path: [...destPath],
+            ...(source !== undefined ? { source } : {}),
+          };
+          this.noteFile(script, subRoot);
+          results.push(script);
+        } else {
+          this.noteOpen(destPath);
+        }
       } else if (subRoot) {
         this.noteOpen(destPath);
       }
-      await this.walkTree(subTree, destPath, dirPath, results);
+      // Preserve $className, $properties, $attributes and $tags declared on the sub-project's root
+      const rootNode = results.find((i) => i.path.join("/") === key);
+      if (rootNode) {
+        if (typeof subTree.$className === "string" && rootNode.className === "Folder") {
+          rootNode.className = subTree.$className;
+        }
+        if (subTree.$properties && typeof subTree.$properties === "object") {
+          const props: Record<string, any> = { ...(rootNode.properties ?? {}) };
+          for (const [k, v] of Object.entries(subTree.$properties)) props[k] = normalizeRojoProperty(v);
+          rootNode.properties = props;
+        }
+        if (subTree.$attributes && typeof subTree.$attributes === "object") {
+          const attrs: Record<string, any> = { ...(rootNode.attributes ?? {}) };
+          for (const [k, v] of Object.entries(subTree.$attributes)) attrs[k] = normalizeRojoProperty(v);
+          rootNode.attributes = attrs;
+        }
+        if (Array.isArray(subTree.$tags)) {
+          rootNode.tags = subTree.$tags.map((t: unknown) => String(t));
+        }
+      }
+      await this.walkTree(subTree, destPath, dirPath, results, true);
 
       this.projectFile = previousProjectFile;
       this.ignoreMatchers = previousIgnore;
@@ -1289,7 +1357,7 @@ export class RojoSnapshotBuilder {
 
     switch (typeof value) {
       case "string":
-        return JSON.stringify(value);
+        return this.luauString(value);
       case "number":
       case "boolean":
         return String(value);
@@ -1324,7 +1392,7 @@ ${indentStr}}`;
     const parts = entries.map(([key, entryValue]) => {
       const formattedKey = this.isLuaIdentifier(key)
         ? key
-        : `[${JSON.stringify(key)}]`;
+        : `[${this.luauString(key)}]`;
       return `${childIndent}${formattedKey} = ${this.jsonToLuau(
         entryValue,
         indent + 1,
@@ -1334,6 +1402,25 @@ ${indentStr}}`;
     return `{
 ${parts.join("\n")}
 ${indentStr}}`;
+  }
+
+  /** Valid Luau string literal: ASCII control characters use \\u{hex}, never JSON's \\uXXXX */
+  private luauString(value: string): string {
+    let out = '"';
+    for (let i = 0; i < value.length; i++) {
+      const ch = value[i];
+      const code = value.charCodeAt(i);
+      if (ch === "\\") out += "\\\\";
+      else if (ch === '"') out += '\\"';
+      else if (ch === "\n") out += "\\n";
+      else if (ch === "\r") out += "\\r";
+      else if (ch === "\t") out += "\\t";
+      else if (ch === "\b") out += "\\b";
+      else if (ch === "\f") out += "\\f";
+      else if (code < 0x20 || code === 0x7f) out += `\\u{${code.toString(16)}}`;
+      else out += ch;
+    }
+    return `${out}"`;
   }
 
   private isLuaIdentifier(value: string): boolean {

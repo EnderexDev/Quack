@@ -530,3 +530,71 @@ test("RojoSnapshotBuilder pairs a script with its .model.json sibling regardless
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("Rojo nested default.project.json avoids double destPrefix, self-recursion on '.', handles file $path, and escapes control chars in JSON modules", async () => {
+  const tmp = makeTempDir();
+  try {
+    const src = path.join(tmp, "src");
+    // 1. Sub-project with child nodes + destPrefix
+    const pkgA = path.join(src, "PkgA");
+    fs.mkdirSync(path.join(pkgA, "lib"), { recursive: true });
+    fs.writeFileSync(path.join(pkgA, "lib", "Mod.luau"), "return 1", "utf8");
+    fs.writeFileSync(
+      path.join(pkgA, "default.project.json"),
+      JSON.stringify({
+        name: "PkgA",
+        tree: {
+          $className: "Configuration",
+          $attributes: { Version: 2 },
+          Lib: { $path: "lib" },
+        },
+      }),
+    );
+    // 2. Sub-project with "$path": "." (must not infinitely recurse)
+    const pkgDot = path.join(src, "PkgDot");
+    fs.mkdirSync(pkgDot, { recursive: true });
+    fs.writeFileSync(path.join(pkgDot, "Helper.luau"), "return 'dot'", "utf8");
+    fs.writeFileSync(
+      path.join(pkgDot, "default.project.json"),
+      JSON.stringify({ name: "PkgDot", tree: { $path: "." } }),
+    );
+    // 3. Sub-project with file $path
+    const pkgFile = path.join(src, "PkgFile");
+    fs.mkdirSync(pkgFile, { recursive: true });
+    fs.writeFileSync(path.join(pkgFile, "entry.luau"), "return 'file'", "utf8");
+    fs.writeFileSync(
+      path.join(pkgFile, "default.project.json"),
+      JSON.stringify({ name: "PkgFile", tree: { $path: "entry.luau" } }),
+    );
+    // 4. JSON module containing ASCII control chars (\x00, \x1b)
+    fs.writeFileSync(path.join(src, "Ctrl.json"), JSON.stringify({ nul: "\u0000", esc: "\u001b" }), "utf8");
+
+    fs.writeFileSync(
+      path.join(tmp, "default.project.json"),
+      JSON.stringify({ name: "Root", tree: { $className: "DataModel", ReplicatedStorage: { $path: "src" } } }),
+    );
+
+    const builder = new RojoSnapshotBuilder({ cwd: tmp, projectFile: "default.project.json", destPrefix: ["GameRoot"] });
+    const instances = await builder.build();
+    const paths = instances.map((i) => i.path.join("/"));
+
+    assert.ok(paths.includes("GameRoot/ReplicatedStorage/PkgA/Lib/Mod"), `must not double destPrefix: ${paths.join(", ")}`);
+    assert.ok(!paths.some((p) => p.includes("GameRoot/GameRoot")), `double destPrefix found: ${paths.join(", ")}`);
+    const pkgANode = instances.find((i) => i.path.join("/") === "GameRoot/ReplicatedStorage/PkgA");
+    assert.equal(pkgANode?.className, "Configuration");
+    assert.deepEqual(pkgANode?.attributes, { Version: 2 });
+
+    assert.ok(paths.includes("GameRoot/ReplicatedStorage/PkgDot/Helper"), `PkgDot helper missing: ${paths.join(", ")}`);
+    const pkgFileNode = instances.find((i) => i.path.join("/") === "GameRoot/ReplicatedStorage/PkgFile");
+    assert.equal(pkgFileNode?.className, "ModuleScript");
+    assert.equal(pkgFileNode?.source, "return 'file'");
+
+    const ctrl = instances.find((i) => i.name === "Ctrl");
+    assert.ok(ctrl?.source);
+    assert.ok(!/\\u[0-9a-fA-F]{4}/.test(ctrl.source), `invalid JSON \\uXXXX escape in Luau: ${ctrl.source}`);
+    assert.match(ctrl.source, /\\u\{0\}/);
+    assert.match(ctrl.source, /\\u\{1b\}/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

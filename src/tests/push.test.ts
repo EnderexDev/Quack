@@ -319,3 +319,15 @@ test("rojo push leaves project-owned directories to the project build", async ()
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("PushCommand.run closes its IPC server on early error returns", async () => {
+  const prevPort = config.port;
+  config.port = 0;
+  try {
+    const cmd = new PushCommand({ source: path.join(os.tmpdir(), "quack-does-not-exist-xyz"), destination: "ReplicatedStorage" });
+    await cmd.run();
+    assert.equal((cmd as any).ipc.wss.address(), null, "IPC WebSocketServer must be closed on early return");
+  } finally {
+    config.port = prevPort;
+  }
+});

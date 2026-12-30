@@ -58,6 +58,10 @@ export function loadSourcemapPropertyIndex(
     return null;
   }
 
+  const sourcemapDir = path.dirname(resolved);
+  const fileKey = (p: string) =>
+    process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+
   const byGuid = new Map<string, SourcemapNode>();
   const byPathClass = new Map<string, SourcemapNode[]>();
   const byFilePath = new Map<string, SourcemapNode>();
@@ -77,8 +81,8 @@ export function loadSourcemapPropertyIndex(
 
     if (node.filePaths) {
       for (const filePath of node.filePaths) {
-        const resolvedPath = path.resolve(filePath);
-        byFilePath.set(resolvedPath, node);
+        const resolvedPath = path.resolve(sourcemapDir, filePath);
+        byFilePath.set(fileKey(resolvedPath), node);
       }
     }
 
@@ -187,7 +191,7 @@ export function buildInstancesFromSourcemap(
     const isScript = isScriptClassName(node.className);
 
     if (isScript && node.filePaths && node.filePaths.length > 0) {
-      const scriptPath = path.resolve(process.cwd(), node.filePaths[0]);
+      const scriptPath = path.resolve(path.dirname(resolvedSourcemap), node.filePaths[0]);
       try {
         instance.source = fs.readFileSync(scriptPath, "utf8");
       } catch (error) {
@@ -238,5 +242,9 @@ export function findNodeForFilepath(
   if (!index) return null;
 
   const resolvedPath = path.resolve(filepath);
-  return index.byFilePath.get(resolvedPath) ?? null;
+  return (
+    index.byFilePath.get(
+      process.platform === "win32" ? resolvedPath.toLowerCase() : resolvedPath,
+    ) ?? null
+  );
 }

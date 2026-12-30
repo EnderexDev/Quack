@@ -101,6 +101,7 @@ export class BuildCommand {
         instances = await builder.build();
       } catch (error) {
         log.error(`${error}`);
+        await this.ipc.close();
         return;
       }
     }

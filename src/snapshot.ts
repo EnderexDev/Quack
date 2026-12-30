@@ -44,18 +44,31 @@ export class SnapshotBuilder {
   private async walk(dir: string): Promise<void> {
     const entries = await fs.readdir(dir, { withFileTypes: true });
 
-    const files = entries.filter((entry) => entry.isFile());
-    const directories = entries.filter((entry) => entry.isDirectory());
+    const files: { name: string; fullPath: string }[] = [];
+    const directories: { name: string; fullPath: string }[] = [];
 
-    for (const entry of files) {
+    for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
-      if (entry.isSymbolicLink && entry.isSymbolicLink()) {
-        if (!this.skipSymlinks) {
+      if (entry.isSymbolicLink()) {
+        if (this.skipSymlinks) {
+          log.debug(`Skipping symlink during snapshot: ${fullPath}`);
           continue;
         }
-        log.debug(`Skipping symlinked file during snapshot: ${fullPath}`);
+        try {
+          const stat = await fs.stat(fullPath);
+          if (stat.isFile()) files.push({ name: entry.name, fullPath });
+          else if (stat.isDirectory()) directories.push({ name: entry.name, fullPath });
+        } catch {
+          log.debug(`Skipping broken symlink during snapshot: ${fullPath}`);
+        }
         continue;
       }
+      if (entry.isFile()) files.push({ name: entry.name, fullPath });
+      else if (entry.isDirectory()) directories.push({ name: entry.name, fullPath });
+    }
+
+    for (const entry of files) {
+      const { fullPath } = entry;
 
       if (isScriptFileName(entry.name)) {
         const relSegments = this.relativeSegments(fullPath);
@@ -93,14 +106,7 @@ export class SnapshotBuilder {
     }
 
     for (const entry of directories) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isSymbolicLink && entry.isSymbolicLink()) {
-        if (!this.skipSymlinks) {
-          continue;
-        }
-        log.debug(`Skipping symlinked directory during snapshot: ${fullPath}`);
-        continue;
-      }
+      const { fullPath } = entry;
 
       const relSegments = this.relativeSegments(fullPath);
       if (relSegments.length > 0) {

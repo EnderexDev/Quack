@@ -95,6 +95,7 @@ const samePath = (a: string, b: string) =>
 export function worktreeOf(folder: string, registered: string): string {
   let top: string;
   let common: string;
+  let registeredTop: string;
   let registeredCommon: string;
   try {
     top = git(folder, ["rev-parse", "--show-toplevel"]).trim();
@@ -103,6 +104,7 @@ export function worktreeOf(folder: string, registered: string): string {
     throw new Error(`${folder} is not inside a git repository`);
   }
   try {
+    registeredTop = git(registered, ["rev-parse", "--show-toplevel"]).trim();
     registeredCommon = git(registered, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
   } catch {
     throw new Error(`the place's folder ${registered} is not a git repository, so it has no worktrees`);
@@ -110,7 +112,7 @@ export function worktreeOf(folder: string, registered: string): string {
   if (!samePath(common, registeredCommon)) {
     throw new Error(`${folder} belongs to another repository than the place's folder ${registered}`);
   }
-  if (samePath(top, registered)) throw new Error(`${folder} is the place's own folder: its scripts are already in Studio`);
+  if (samePath(top, registeredTop)) throw new Error(`${folder} is the place's own folder: its scripts are already in Studio`);
   return path.resolve(top);
 }
 
@@ -170,12 +172,15 @@ export function computePlayOverlay(registeredRoot: string, worktreeRoot: string,
   if (syncRel === ".." || syncRel.startsWith(`..${path.sep}`) || path.isAbsolute(syncRel)) {
     throw new Error("the sync folder is outside the place's folder");
   }
+  // When the registered place lives in a subfolder of a monorepo, git paths are relative to the repo top
+  const registeredTop = git(registeredRoot, ["rev-parse", "--show-toplevel"]).trim();
+  const repoSyncRel = path.relative(onDisk(registeredTop), onDisk(place.syncDir));
   const overlay: PlayOverlay = { patches: [], creates: [], disables: [], skipped: [], conflicts: [], files: [] };
-  const { base, registeredHead, changes } = branchChanges(registeredRoot, worktreeRoot, syncRel);
+  const { base, registeredHead, changes } = branchChanges(registeredRoot, worktreeRoot, repoSyncRel);
 
   for (const repoRel of changes) {
     if (!SCRIPT_FILE.test(repoRel)) continue;
-    const rel = path.relative(syncRel, repoRel);
+    const rel = path.relative(repoSyncRel, repoRel);
     overlay.files.push(rel);
     const file = path.join(worktreeRoot, repoRel);
     const guid = place.guidByFile(path.join(place.syncDir, rel));
@@ -334,9 +339,33 @@ export function splitVerify(merged: MergedPlay, partCount: number, verify: { fai
   const out: PartVerify[] = Array.from({ length: partCount }, () => ({ ok: true, passed: 0, failed: [], unverified: [] }));
   const ownerOf = (line: string, bare: boolean): number[] => {
     const owners = new Set<number>();
+    if (bare) {
+      merged.checks.forEach((check, i) => {
+        if (line === check.path.join(".")) owners.add(merged.owners[i]);
+      });
+      return owners.size ? [...owners] : out.map((_, i) => i);
+    }
+    // Match exact PlayOverlay.luau verify messages first so "Foo Bar ..." is never attributed to "Foo"
     merged.checks.forEach((check, i) => {
       const where = check.path.join(".");
-      if (bare ? line === where : line.startsWith(`${where} `)) owners.add(merged.owners[i]);
+      if (line === `${where} still runs` || line.startsWith(`${where} has the place's text`)) {
+        owners.add(merged.owners[i]);
+      }
+    });
+    if (owners.size) return [...owners];
+    // Fallback for any other future message shape: prefer the longest matching path prefix
+    let bestLen = -1;
+    merged.checks.forEach((check, i) => {
+      const where = check.path.join(".");
+      if (line.startsWith(`${where} `)) {
+        if (where.length > bestLen) {
+          bestLen = where.length;
+          owners.clear();
+          owners.add(merged.owners[i]);
+        } else if (where.length === bestLen) {
+          owners.add(merged.owners[i]);
+        }
+      }
     });
     return owners.size ? [...owners] : out.map((_, i) => i);
   };

@@ -85,7 +85,10 @@ export class PushCommand {
         destSegments,
         this.options.source,
       );
-      if (!instances) return;
+      if (!instances) {
+        await this.ipc.close();
+        return;
+      }
 
       const snapshotMappings: PushSnapshotMapping[] = [
         {
@@ -119,6 +122,7 @@ export class PushCommand {
       log.error(
         "No push mappings available. Provide '--source' / '--destination' or place config.",
       );
+      await this.ipc.close();
       return;
     }
 
@@ -266,6 +270,7 @@ export class PushCommand {
 
     if (snapshotMappings.length === 0) {
       log.error("No push mappings could be prepared (missing source paths).");
+      await this.ipc.close();
       return;
     }
 

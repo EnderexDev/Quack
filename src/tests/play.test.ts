@@ -729,3 +729,55 @@ test("quackdev play -w a -w b: one line per worktree, ok only when both are in t
   assert.equal(firstOnly.code, 1, "not every worktree is in the play");
   assert.match(firstOnly.err, /plays one worktree at a time.*only .*A is in this play/);
 });
+
+test("splitVerify does not misattribute 'Foo Bar' failure to 'Foo', and monorepo subfolder worktree resolves cleanly", async () => {
+  const { splitVerify, worktreeOf, computePlayOverlay } = await import("../play/overlay.js");
+  const merged = {
+    patches: [],
+    creates: [],
+    disables: [],
+    checks: [
+      { path: ["ReplicatedStorage", "Foo"], hash: "111" },
+      { path: ["ReplicatedStorage", "Foo Bar"], hash: "222" },
+    ],
+    owners: [0, 1],
+  };
+  const parts = splitVerify(merged, 2, {
+    failed: ["ReplicatedStorage.Foo Bar has the place's text, not the branch's"],
+  });
+  assert.equal(parts[0].ok, true, "part 0 (Foo) must not be blamed for Foo Bar");
+  assert.deepEqual(parts[0].failed, []);
+  assert.equal(parts[1].ok, false, "part 1 (Foo Bar) owns the failure");
+  assert.equal(parts[1].failed.length, 1);
+
+  // Monorepo: git repo root has subfolder `game/` with `sync/`
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "quack-mono-"));
+  try {
+    const repo = path.join(root, "repo");
+    const gameDir = path.join(repo, "game");
+    const wt = path.join(root, "wt");
+    write(path.join(gameDir, "sync", "ReplicatedStorage", "Mod.luau"), "return 1\n");
+    git(repo, "init", "-q");
+    git(repo, "config", "user.email", "t@t");
+    git(repo, "config", "user.name", "t");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "init");
+    git(repo, "worktree", "add", "-q", "-b", "feat", wt);
+
+    // Passing the registered subfolder itself must be rejected as the place's own folder
+    assert.throws(() => worktreeOf(gameDir, gameDir), /place's own folder/);
+    const wtTop = worktreeOf(path.join(wt, "game"), gameDir);
+    write(path.join(wt, "game", "sync", "ReplicatedStorage", "Mod.luau"), "return 2\n");
+    const syncDir = path.join(gameDir, "sync");
+    const modPath = path.join(syncDir, "ReplicatedStorage", "Mod.luau");
+    const overlay = computePlayOverlay(gameDir, wtTop, {
+      syncDir,
+      guidByFile: (f) => (path.resolve(f).toLowerCase() === path.resolve(modPath).toLowerCase() ? "g-mod" : undefined),
+      node: (g) => (g === "g-mod" ? { source: "return 1\n", path: ["ReplicatedStorage", "Mod"], className: "ModuleScript" } : undefined),
+    });
+    assert.equal(overlay.patches.length, 1, "monorepo worktree change must be detected");
+    assert.equal(overlay.patches[0].source, "return 2\n");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
