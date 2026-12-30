@@ -2246,7 +2246,7 @@ export function declaredNames(s: ScriptFile): string[] {
         if ((beforeCh === "(" || beforeCh === ",") && (afterCh === ")" || afterCh === ",")) return true;
         if (beforeCh === "[" && afterCh === "]") {
           const after = src.slice(a, a + 24);
-          return /^\]\s*=[^=]/.test(after) || /^\]\s*(then|and|or|do|==|~=)(?!w)/.test(after);
+          return /^\]\s*=[^=]/.test(after) || /^\]\s*(then|and|or|do|==|~=)(?!\w)/.test(after);
         }
         return false;
       });

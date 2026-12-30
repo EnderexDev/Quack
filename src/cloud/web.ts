@@ -176,13 +176,35 @@ export interface Universe {
   creator: { type: string; name: string; id: number };
 }
 
+const PLACEHOLDERS = new Set(["[TITLE UNAVAILABLE]", "[UNKNOWN]", "[DESCRIPTION UNAVAILABLE]"]);
+const usableName = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "" && !PLACEHOLDERS.has(value.trim());
+
 /** The public facts of a universe (no key): its game's name, root place and owner */
 export async function universeInfo(env: RobloxEnv, raw: unknown): Promise<Universe> {
   const universeId = idArg(raw, "the universe id");
   const data = await cloudRequest(env, { method: "GET", url: `https://games.roblox.com/v1/games?universeIds=${universeId}`, permission: "none", what: `universe ${universeId}`, auth: false });
-  const game = data?.data?.[0];
-  if (!game) throw new RobloxError(`universe ${universeId} not found (a universe id, not a place id: Studio's game.GameId, or the number in the Creator Hub's experience URL)`);
-  return { universeId, name: String(game.name ?? ""), rootPlaceId: game.rootPlaceId, creator: { type: String(game.creator?.type ?? ""), name: String(game.creator?.name ?? ""), id: Number(game.creator?.id) } };
+  const game = (data?.data ?? []).find((d: any) => (d?.id === undefined || String(d.id) === universeId) && usableName(d?.name));
+  if (game) {
+    return { universeId, name: String(game.name), rootPlaceId: game.rootPlaceId, creator: { type: String(game.creator?.type ?? ""), name: String(game.creator?.name ?? ""), id: Number(game.creator?.id) } };
+  }
+  // Private or unpublished experiences return id 0 / "[TITLE UNAVAILABLE]" from games.roblox.com;
+  // develop.roblox.com still reports their real name and creator without a key.
+  let dev: any;
+  try {
+    dev = await cloudRequest(env, { method: "GET", url: `https://develop.roblox.com/v1/universes/${universeId}`, permission: "none", what: `universe ${universeId}`, auth: false });
+  } catch {
+    dev = undefined;
+  }
+  if (dev && String(dev.id) === universeId && usableName(dev.name)) {
+    return {
+      universeId,
+      name: String(dev.name),
+      rootPlaceId: dev.rootPlaceId,
+      creator: { type: String(dev.creatorType ?? ""), name: String(dev.creatorName ?? ""), id: Number(dev.creatorTargetId ?? dev.creatorId ?? 0) },
+    };
+  }
+  throw new RobloxError(`universe ${universeId} not found (a universe id, not a place id: Studio's game.GameId, or the number in the Creator Hub's experience URL)`);
 }
 
 /**

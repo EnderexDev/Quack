@@ -143,9 +143,12 @@ function globMatches(glob: string, target: string): boolean {
 /** Quack's own files under a user's folder: the vault (and its old plain-text file), both tokens */
 const QUACK_FILES = ["quack/open-cloud.key", "quack/open-cloud.env", "dev.enderex.quack/approval-token.dpapi", "dev.enderex.quack.dev/approval-token.dpapi"];
 
-/** The Roaming folders a resolved path can mean: this user's, and the one the path names */
+/** The Roaming folders a resolved path can mean: this user's, HOME's (when a proxy overrides HOME/USERPROFILE), and the one the path names */
 function roamingsOf(resolved: string): string[] {
-  const roamings = new Set([slashes(ROAMING).replace(/\/+$/, "")]);
+  const roamings = new Set([
+    slashes(ROAMING).replace(/\/+$/, ""),
+    slashes(path.join(HOME, "AppData", "Roaming")).replace(/\/+$/, ""),
+  ]);
   const named = /^([A-Za-z]:\/+Users\/+[^/*?[]+)/i.exec(resolved);
   if (named) roamings.add(`${named[1]}/AppData/Roaming`);
   return [...roamings];
@@ -259,8 +262,8 @@ function withDecoded(command: string, depth = 0): string[] {
  * that wildcard is no wildcard: it never becomes "/*", the root. Only a word that starts as a
  * Windows path (C:\, \\server, $env:, %APPDATA%) keeps "\*" as a folder and a wildcard.
  */
-function normalizeWord(word: string): string {
-  if (/^(?:[A-Za-z]:|\\\\|\$env:|%)/i.test(word)) return slashes(word);
+function normalizeWord(word: string, gitBash: boolean): string {
+  if (!gitBash || /^(?:[A-Za-z]:|\\\\|\$env:|%|~|\$\{?HOME\}?)/i.test(word)) return slashes(word);
   return slashes(word.replace(/\\[*?[]/g, "\u0001"));
 }
 
@@ -280,7 +283,7 @@ const isGitBash = (kind: string, command: string) => kind === "Bash" && !/\b(?:p
 function checkCommand(command: string, cwd: string, gitBash = false): GuardBlock | undefined {
   // An escaped separator (grep "a\|b", "\(x\)", find's \;) stays inside its word: split there,
   // its lone "\" became "/", read as the drive's root (871 of 1062 blocks in other sessions, 26/11/26)
-  const words = command.replace(/\\[|()<>;&,]/g, "\u0001").split(/[\s"'`;|&()<>,]+/).filter(Boolean).map(normalizeWord);
+  const words = command.replace(/\\[|()<>;&,]/g, "\u0001").split(/[\s"'`;|&()<>,]+/).filter(Boolean).map((w) => normalizeWord(w, gitBash));
   // An option's value glued to it (-Path:$env:APPDATA/quack, --dir=~/AppData) is checked as a
   // path where its option stands, never read as a command or a cd of its own
   const glued = words.map((w) => /^-{1,2}[A-Za-z][\w-]*[:=](.+)$/.exec(w)?.[1]);

@@ -771,6 +771,10 @@ test("Quack's guard refuses the vault, the approval token, DPAPI, the vault's co
     ["Bash", { command: "tar czf q.tgz ~/AppData/Roaming/quack" }],
     ["PowerShell", { command: "Get-Content C:\\Users\\ana\\AppData\\Roaming\\quack\\*" }],
     ["PowerShell", { command: "Get-Content $env:APPDATA\\quack\\*" }],
+    ["PowerShell", { command: "Get-Content ~\\AppData\\Roaming\\quack\\*" }],
+    ["PowerShell", { command: "Get-Content $HOME\\AppData\\Roaming\\quack\\*" }],
+    ["PowerShell", { command: "cd $env:APPDATA; Get-Content quack\\*" }],
+    ["Bash", { command: "cat ~\\AppData\\Roaming\\quack\\*" }],
     ["PowerShell", { command: "powershell -enc cABvAHcAZQByAHMAaABlAGwAbAAgAC0AZQBuAGMAIABXAHcAQgBUAEEARwBVAEEAWQB3AEIAMQBBAEgASQBBAGEAUQBCADAAQQBIAGsAQQBMAGcAQgBEAEEASABJAEEAZQBRAEIAdwBBAEgAUQBBAGIAdwBCAG4AQQBIAEkAQQBZAFEAQgB3AEEARwBnAEEAZQBRAEEAdQBBAEYAQQBBAGMAZwBCAHYAQQBIAFEAQQBaAFEAQgBqAEEASABRAEEAWgBRAEIAawBBAEUAUQBBAFkAUQBCADAAQQBHAEUAQQBYAFEAQQA2AEEARABvAEEAVgBRAEIAdQBBAEgAQQBBAGMAZwBCAHYAQQBIAFEAQQBaAFEAQgBqAEEASABRAEEASwBBAEEAawBBAEcASQBBAEwAQQBBAGsAQQBHAFUAQQBMAEEAQQBuAEEARQBNAEEAZABRAEIAeQBBAEgASQBBAFoAUQBCAHUAQQBIAFEAQQBWAFEAQgB6AEEARwBVAEEAYwBnAEEAbgBBAEMAawBBAA==" }],
   ];
   const allowed: [string, Record<string, unknown>][] = [
@@ -2087,4 +2091,39 @@ test("queue publish: two clients wait to publish, one publish answers both, the 
     assert.match(notGit.err, /commit abc1234 is not in the synced checkout/);
     assert.equal(ran.length, 1);
   });
+});
+
+test("Wave 3 CLI & MCP fixes: microText warnings, afterPlay abort, test_profile name, generate_model image+place, MCP empty arg validation", async () => {
+  const { previewText, microText, afterPlay } = await import("../control/commands.js");
+  const { TOOLS } = await import("../control/mcp.js");
+  const toolOf = (name: string) => TOOLS.find((t) => t.name === name)!;
+
+  // 1. MicroProfiler warnings belong in microText, not previewText
+  const prevOut = previewText({ assetId: 1, total: 1, ms: 5, classes: [], nodes: [], earlierCaptureLeftOut: true, idleLeftOut: 2 });
+  assert.doesNotMatch(prevOut, /earlier capture|idle scope/);
+  const microOut = microText({ peer: "server", durationMs: 1000, frames: { count: 10 }, timers: [], earlierCaptureLeftOut: true, idleLeftOut: 2 });
+  assert.match(microOut, /earlier capture/);
+  assert.match(microOut, /2 idle scope/);
+
+  // 2. afterPlay invokes cancel callback on timeout so background /api/test fetch does not hang process
+  let aborted = false;
+  const never = new Promise<string>(() => {});
+  const warn = await afterPlay(never, 20, () => { aborted = true; });
+  assert.match(warn, /Quack Test was still running/);
+  assert.equal(aborted, true, "afterPlay must abort the background test request on timeout");
+
+  // 3. MCP tool argv validation & unambiguous flags
+  assert.throws(() => toolOf("probe").argv({}), /place is required/);
+  assert.throws(() => toolOf("probe").argv({ place: "  " }), /place is required/);
+  assert.throws(() => toolOf("analytics_insights").argv({ universeId: "10", action: "detail" }), /id is required/);
+  assert.throws(() => toolOf("analytics_insights").argv({ universeId: "10", action: "detail", id: "" }), /id is required/);
+  assert.throws(() => toolOf("production_crash_dumps").argv({ dumpId: "" }), /dumpId/);
+
+  // 4. test_profile passes --name explicitly so a name matching a place substring is never misread as the place
+  const profArgv = toolOf("test_profile").argv({ action: "save", name: "a" });
+  assert.ok(profArgv.includes("--name=a"), `expected --name=a in ${JSON.stringify(profArgv)}`);
+
+  // 5. generate_model with image-only and place passes --text= so place is never read as the prompt
+  const genArgv = toolOf("generate_model").argv({ image: "12345", place: "Alpha" });
+  assert.ok(genArgv.includes("--text="), `expected empty --text= in ${JSON.stringify(genArgv)}`);
 });

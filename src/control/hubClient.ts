@@ -65,14 +65,16 @@ export class HubError extends Error {
 export class HubClient {
   constructor(readonly port: number, private readonly timeoutMs = 5000) {}
 
-  private async call(method: "GET" | "POST", pathname: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<any> {
+  private async call(method: "GET" | "POST", pathname: string, body?: unknown, timeoutMs = this.timeoutMs, signal?: AbortSignal): Promise<any> {
     let response: Response;
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const combined = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
     try {
       response = await fetch(`http://127.0.0.1:${this.port}${pathname}`, {
         method,
         headers: body === undefined ? undefined : { "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: combined,
       });
     } catch (error) {
       if ((error as Error).name === "TimeoutError") throw new HubError(504, `the hub took more than ${Math.round(timeoutMs / 1000)} s to answer ${pathname}`);
@@ -96,8 +98,8 @@ export class HubClient {
   }
 
   /** `timeoutMs`: for a call the hub answers only once the work is done (`play`) */
-  post(pathname: string, body: Record<string, unknown> = {}, timeoutMs?: number): Promise<any> {
-    return this.call("POST", pathname, body, timeoutMs);
+  post(pathname: string, body: Record<string, unknown> = {}, timeoutMs?: number, signal?: AbortSignal): Promise<any> {
+    return this.call("POST", pathname, body, timeoutMs, signal);
   }
 
   /** True when something accepts a connection on the port, hub or not */

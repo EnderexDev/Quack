@@ -133,6 +133,7 @@ const limitArg = (raw: unknown, fallback: number, max: number) => {
 /** The value a save sends: JSON text from the caller (a string that is not JSON is a string value) */
 function newValue(a: Record<string, any>): unknown {
   if (a.value === undefined) throw new RobloxError("value is required: the entry's new value, as JSON");
+  if (a.parsed === true) return a.value;
   if (typeof a.value === "string") {
     try {
       return JSON.parse(a.value);

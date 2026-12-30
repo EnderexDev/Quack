@@ -243,6 +243,8 @@ interface Options {
   amount?: string;
   ttl?: string;
   sortKey?: string;
+  numericSortKey?: string;
+  stringSortKey?: string;
   etag?: string;
   noValues: boolean;
   incidents: boolean;
@@ -441,6 +443,8 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       amount: { type: "string" },
       ttl: { type: "string" },
       "sort-key": { type: "string" },
+      "numeric-sort-key": { type: "string" },
+      "string-sort-key": { type: "string" },
       etag: { type: "string" },
       "no-values": { type: "boolean" },
       incidents: { type: "boolean" },
@@ -635,6 +639,8 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       amount: values["amount"],
       ttl: values["ttl"],
       sortKey: values["sort-key"],
+      numericSortKey: values["numeric-sort-key"],
+      stringSortKey: values["string-sort-key"],
       etag: values["etag"],
       noValues: values["no-values"] === true,
       incidents: values.incidents === true,
@@ -1934,9 +1940,9 @@ async function play(ctx: ControlContext, options: Options, query: string | undef
   const several = list.length > 1;
   const place = query ? await resolvePlace(ctx, query) : await placeOfWorktree(ctx, worktree);
   // the branch's specs, with the branch's scripts, while the play swaps it in (one worktree)
-  const tests = several ? Promise.resolve("") : testsBeforePlay(ctx, place.placeId, worktree);
+  const tests = several ? { promise: Promise.resolve(""), cancel: () => {} } : testsBeforePlay(ctx, place.placeId, worktree);
   const said = async () => {
-    const warning = await afterPlay(tests);
+    const warning = await afterPlay(tests.promise, PLAY_TESTS_WAIT_MS, tests.cancel);
     if (warning) ctx.err(warning);
   };
   try {
@@ -2107,21 +2113,26 @@ async function runLuau(ctx: ControlContext, options: Options, command: string, q
  * play's own answer, "" when they all pass, the setting is off, there are no specs, or the hub
  * cannot run them. Never a reason not to play
  */
-function testsBeforePlay(ctx: ControlContext, placeId: string, folder?: string): Promise<string> {
-  return ctx.client
-    .post("/api/test", { feature: "play", placeId, ...(folder ? { folder } : {}) }, 5 * 60_000)
+function testsBeforePlay(ctx: ControlContext, placeId: string, folder?: string): { promise: Promise<string>; cancel: () => void } {
+  const controller = new AbortController();
+  const promise = ctx.client
+    .post("/api/test", { feature: "play", placeId, ...(folder ? { folder } : {}) }, 5 * 60_000, controller.signal)
     .then((answer: { disabled?: boolean; report?: TestReport }) => (answer?.report ? playText(answer.report) : ""))
     .catch(() => "");
+  return { promise, cancel: () => controller.abort() };
 }
 
 /** After the play is up, the specs get this much longer: a stuck spec never holds the play's answer */
 const PLAY_TESTS_WAIT_MS = 10_000;
 
 /** The warning, or a line saying the specs were still running once the play's answer waited enough */
-export function afterPlay(tests: Promise<string>, waitMs = PLAY_TESTS_WAIT_MS): Promise<string> {
+export function afterPlay(tests: Promise<string>, waitMs = PLAY_TESTS_WAIT_MS, onTimeout?: () => void): Promise<string> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve(`Quack Test was still running the specs ${Math.round(waitMs / 1000)} s after the play started: \`quack test\` runs them and waits.`), waitMs);
+    timer = setTimeout(() => {
+      onTimeout?.();
+      resolve(`Quack Test was still running the specs ${Math.round(waitMs / 1000)} s after the play started: \`quack test\` runs them and waits.`);
+    }, waitMs);
   });
   return Promise.race([tests, late]).finally(() => clearTimeout(timer));
 }
@@ -2131,9 +2142,15 @@ async function playtest(ctx: ControlContext, options: Options, action: string | 
   const place = await resolvePlace(ctx, query);
   const timeoutMs = options.timeout === undefined ? undefined : options.timeout * 1000;
   const players = action === "start" ? positiveInt(options.players, "players") : undefined;
-  const tests = action === "start" ? testsBeforePlay(ctx, place.placeId) : Promise.resolve("");
-  const result = await studio(ctx, place, "playtest", { action, ...(action === "start" ? { mode: options.run ? "run" : "play" } : {}), ...(players ? { players } : {}), ...(timeoutMs ? { timeoutMs } : {}) }, timeoutMs ?? (players ? 120_000 : 60_000));
-  const warning = await afterPlay(tests);
+  const tests = action === "start" ? testsBeforePlay(ctx, place.placeId) : { promise: Promise.resolve(""), cancel: () => {} };
+  let result: any;
+  try {
+    result = await studio(ctx, place, "playtest", { action, ...(action === "start" ? { mode: options.run ? "run" : "play" } : {}), ...(players ? { players } : {}), ...(timeoutMs ? { timeoutMs } : {}) }, timeoutMs ?? (players ? 120_000 : 60_000));
+  } catch (error) {
+    tests.cancel();
+    throw error;
+  }
+  const warning = await afterPlay(tests.promise, PLAY_TESTS_WAIT_MS, tests.cancel);
   if (options.json) {
     ctx.out(JSON.stringify(result, null, 2));
     if (warning) ctx.err(warning);
@@ -2782,10 +2799,10 @@ async function devices(ctx: ControlContext, options: Options, query: string | un
 async function profile(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
   const action = need(args[0], "profile save|restore [name] [place] | profile list [place]");
   if (!["save", "restore", "list"].includes(action)) throw new UsageError("profile save|restore [name] [place] | profile list [place]");
-  // profile save [name] [place]: one argument is the name when no place answers to it
-  let name = action === "list" ? undefined : args[1];
-  let query = action === "list" ? args[1] : args[2];
-  if (name !== undefined && query === undefined && (await resolvePlace(ctx, name).then(() => true, () => false))) {
+  // --name=<name> leaves the positional to the place (unambiguous even when name matches a place substring)
+  let name = action === "list" ? undefined : (options.name ?? args[1]);
+  let query = action === "list" ? args[1] : (options.name !== undefined ? args[1] : args[2]);
+  if (options.name === undefined && name !== undefined && query === undefined && (await resolvePlace(ctx, name).then(() => true, () => false))) {
     query = name;
     name = undefined;
   }
@@ -3315,7 +3332,8 @@ async function analyticsCommand(ctx: ControlContext, options: Options, args: str
       return EXIT.ok;
     }
     if (options.id !== undefined) {
-      const r = await cloudCall(ctx, "insights.detail", { universeId, id: options.id });
+      if (!options.id.trim()) throw new UsageError("--id must be a non-empty insight id");
+      const r = await cloudCall(ctx, "insights.detail", { universeId, id: options.id.trim() });
       print(r, () => JSON.stringify(r.insight, null, 2));
       return EXIT.ok;
     }
@@ -3993,7 +4011,8 @@ function uptimeText(s: unknown): string {
  */
 async function crashDumpsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
   if (options.dump !== undefined) {
-    const r = await cloudCall(ctx, "crashDumps.get", { dumpId: options.dump });
+    if (!options.dump.trim()) throw new UsageError("--dump must be a non-empty dump id");
+    const r = await cloudCall(ctx, "crashDumps.get", { dumpId: options.dump.trim() });
     if (options.out !== undefined) {
       const file = path.resolve(ctx.cwd, options.out);
       fs.writeFileSync(file, JSON.stringify(r.dump, null, 2));
@@ -4312,8 +4331,6 @@ export function previewText(r: any): string {
   if (r.sounds?.length) lines.push(`Sounds (${r.sounds.length}): ${r.sounds.slice(0, 10).map((s: any) => `${s.path} ${s.soundId}`).join(", ")}${r.sounds.length > 10 ? ", ..." : ""}`);
   lines.push("Tree:");
   for (const n of r.nodes ?? []) lines.push(`  ${"  ".repeat(n.d)}${n.n} [${n.c}]${n.more ? ` +${n.more} inside` : ""}`);
-  if (r.earlierCaptureLeftOut) lines.push("(frames of an earlier capture still in the profiler's buffer were left out)");
-  if (r.idleLeftOut) lines.push(`(${r.idleLeftOut} idle scope(s) left out: a thread waiting for work; --include-idle keeps them)`);
   if (r.truncated) lines.push(`  (stopped at ${r.nodes.length} objects)`);
   return lines.join("\n");
 }
@@ -4587,10 +4604,21 @@ function vectorOption(value: string | undefined, name: string): number[] | undef
  * id, or a PNG that is uploaded first as a Decal (the same file is never uploaded twice).
  */
 async function generate(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
-  // --text=<prompt> leaves the one positional to the place (what the MCP sends)
-  const prompt = options.text ?? args[0];
+  // --text=<prompt> (or empty --text= for image-only from MCP) leaves args[0] to the place
+  let prompt: string | undefined;
+  let query: string | undefined;
+  if (options.text !== undefined) {
+    prompt = options.text.trim() || undefined;
+    query = args[0];
+  } else if (options.image !== undefined && args.length === 1 && (await resolvePlace(ctx, args[0]).then(() => true, () => false))) {
+    prompt = undefined;
+    query = args[0];
+  } else {
+    prompt = args[0];
+    query = args[1];
+  }
   if (!prompt && !options.image) throw new UsageError(`usage: ${GENERATE_USAGE}`);
-  const place = await resolvePlace(ctx, options.text !== undefined ? args[0] : args[1]);
+  const place = await resolvePlace(ctx, query);
   let imageAssetId: string | undefined;
   if (options.image !== undefined) {
     if (/^\d+$/.test(options.image)) imageAssetId = options.image;
@@ -4666,6 +4694,8 @@ export function microText(r: any): string {
   if (!r.timers?.length) lines.push("  (no scope matched)");
   if (r.groups?.length) lines.push(`Groups, self ms a frame: ${r.groups.slice(0, 10).map((g: any) => `${g.name} ${g.selfMsPerFrame} (${g.pct}%)`).join(", ")}`);
   if (r.threads?.length) lines.push(`Threads, busy ms a frame: ${r.threads.slice(0, 8).map((t: any) => `${t.name} ${t.busyMsPerFrame}`).join(", ")}`);
+  if (r.earlierCaptureLeftOut) lines.push("(frames of an earlier capture still in the profiler's buffer were left out)");
+  if (r.idleLeftOut) lines.push(`(${r.idleLeftOut} idle scope(s) left out: a thread waiting for work; --include-idle keeps them)`);
   if (r.truncated) lines.push(`(stopped after ${r.steps} log entries: fewer --frames reads all of them)`);
   if (r.note) lines.push(`(${r.note})`);
   if (r.profilerLeftOn) lines.push("(the MicroProfiler was left on)");
@@ -4746,7 +4776,7 @@ async function datastoreCommand(ctx: ControlContext, options: Options, args: str
     keys: ["dsKeys", { ...common, prefix: options.prefix, allScopes: options.allScopes, limit: positiveInt(options.limit, "limit"), cursor: options.cursor }],
     get: ["dsGet", { ...common, fields: options.fields, version: options.version, ...(options.out ? { out: path.resolve(ctx.cwd, options.out) } : {}) }],
     versions: ["dsVersions", { ...common, start: options.start, end: options.end, limit: positiveInt(options.limit, "limit"), oldestFirst: options.oldestFirst, cursor: options.cursor }],
-    set: ["dsSet", { ...common, value: action === "set" ? valueOption(ctx, options) : undefined }],
+    set: ["dsSet", { ...common, value: action === "set" ? valueOption(ctx, options) : undefined, parsed: true }],
     increment: ["dsIncrement", { ...common, by: options.by === undefined ? undefined : Number(options.by) }],
     delete: ["dsDelete", common],
   };

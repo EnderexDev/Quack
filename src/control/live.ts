@@ -30,6 +30,8 @@ export interface LiveOptions {
   amount?: string;
   ttl?: string;
   sortKey?: string;
+  numericSortKey?: string;
+  stringSortKey?: string;
   etag?: string;
   keys?: string;
   noValues?: boolean;
@@ -228,7 +230,19 @@ export async function liveCommand(deps: LiveDeps, options: LiveOptions, command:
         const value = jsonValue(options.value, usage);
         const ttlSeconds = intOption(options.ttl, "ttl", 1, 3_888_000);
         if (ttlSeconds === undefined) throw new LiveUsage("--ttl <seconds> is required: how long the item lives (at most 3888000, 45 days)");
-        const key = options.sortKey === undefined ? {} : /^-?\d+(\.\d+)?$/.test(options.sortKey) ? { numericSortKey: Number(options.sortKey) } : { stringSortKey: options.sortKey };
+        if (options.numericSortKey !== undefined && options.stringSortKey !== undefined) {
+          throw new LiveUsage("give --numeric-sort-key or --string-sort-key, not both");
+        }
+        let key: { numericSortKey?: number; stringSortKey?: string } = {};
+        if (options.numericSortKey !== undefined) {
+          const n = Number(options.numericSortKey);
+          if (!Number.isFinite(n)) throw new LiveUsage("--numeric-sort-key must be a finite number");
+          key = { numericSortKey: n };
+        } else if (options.stringSortKey !== undefined) {
+          key = { stringSortKey: options.stringSortKey };
+        } else if (options.sortKey !== undefined) {
+          key = /^-?\d+(\.\d+)?$/.test(options.sortKey) ? { numericSortKey: Number(options.sortKey) } : { stringSortKey: options.sortKey };
+        }
         const r = await deps.cloudCall(action === "create" ? "sortedMapCreate" : "sortedMapUpdate", { universeId, map, item, value, ttlSeconds, ...key, ...(action === "update" && options.upsert ? { allowMissing: true } : {}) });
         print(r, () => `${action === "create" ? "Created" : "Set"} ${item} in sorted map "${map}" (approved in the dialog): ${JSON.stringify(r.value ?? value)}${r.expireTime ? `, expires ${when(r.expireTime)}` : ""}.`);
         return 0;

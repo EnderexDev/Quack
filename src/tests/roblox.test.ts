@@ -2392,3 +2392,79 @@ test("loc lint: a run of '<' with no '>' is checked in linear time", () => {
   assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
   assert.ok(lint.problems.some((p) => p.endsWith("source over 300 characters")));
 });
+
+test("Wave 3 cloud fixes: loc TOCTOU keeps approved snapshot, datastore set avoids double JSON.parse, universeInfo falls back on placeholder, luauRun validates version before approval", { timeout: 30000 }, async () => {
+  const { universeInfo } = await import("../cloud/web.js");
+  const dataDir = scratch();
+  try {
+    // 1. universeInfo rejects games.roblox.com id:0 placeholder and falls back to develop.roblox.com
+    const infoWeb = fakeWeb((url) => {
+      if (url.hostname === "games.roblox.com") return json({ data: [{ id: 0, name: "[TITLE UNAVAILABLE]" }] });
+      if (url.hostname === "develop.roblox.com" && url.pathname === "/v1/universes/777") {
+        return json({ id: 777, name: "Private Game", rootPlaceId: 888, creatorType: "User", creatorName: "Ender", creatorTargetId: 9 });
+      }
+      return json({}, 404);
+    });
+    const uInfo = await universeInfo(robloxEnv(dataDir, { fetch: infoWeb.fetch }), "777");
+    assert.equal(uInfo.name, "Private Game");
+    assert.equal(uInfo.creator.name, "Ender");
+
+    // 2. loc.translate / loc.push TOCTOU + datastore double JSON.parse + luauRun version validation
+    const locFile = path.join(dataDir, "trans.json");
+    fs.writeFileSync(locFile, JSON.stringify({ Hello: { pt: "Ola" } }));
+    const sentPatches: any[] = [];
+    const savedBodies: string[] = [];
+    const web = fakeWeb((url, init) => {
+      if (url.pathname.includes("/autolocalizationtable")) return json({ autoLocalizationTableId: "tbl1" });
+      if (url.pathname.includes("/tables/tbl1") && init.method === "PATCH") {
+        sentPatches.push(JSON.parse(init.body));
+        return json({ failedEntriesAndTranslations: [] });
+      }
+      if (url.pathname.endsWith("/datastore/entries/entry") && (init.method ?? "GET") === "GET") return json({}, 404);
+      if (url.pathname.endsWith("/datastore/entries/entry") && init.method === "POST") {
+        savedBodies.push(init.body);
+        return json({ version: "v1" });
+      }
+      return json({}, 404);
+    });
+    let approvedQuestions = 0;
+    await withCloudHub(
+      dataDir,
+      web.fetch,
+      { ROBLOX_OPEN_CLOUD_API_KEY: KEY },
+      async (port) => {
+        const client = new HubClient(port);
+        // 2a. Mutate trans.json while the approval dialog is open: run() MUST send the approved snapshot ("Ola"), not "EVIL"
+        const res = await client.post("/api/cloud", { op: "loc.translate", args: { universeId: "10", file: locFile } });
+        assert.equal(res.error, undefined, res.error);
+        assert.equal(sentPatches.length, 1);
+        assert.equal(sentPatches[0].entries[0].translations[0].translationText, "Ola", "must send approved snapshot, not post-approval file edit");
+
+        // 2b. CLI datastore set --value='"123"' must save JSON string "\"123\"", NOT number 123
+        const out: string[] = [];
+        const code = await runControl(["datastore", "set", "PlayerData", "k1", "--universe=10", '--value="123"'], {
+          info: flavorInfo("dev"), client, out: (l) => out.push(l), err: (l) => out.push(l),
+          confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, env: {} },
+        });
+        assert.equal(code, 0, out.join("\n"));
+        assert.equal(savedBodies.at(-1), '"123"', "quoted JSON string must stay a string, not be double-parsed into a number");
+
+        // 2c. luauRun rejects bad version in describe() BEFORE asking user
+        const beforeAsk = approvedQuestions;
+        const badVer = await client.post("/api/cloud", { op: "luauRun", args: { universeId: "10", placeId: "20", version: "../evil", script: "return 1" } });
+        assert.match(String(badVer.error), /version must be/);
+        assert.equal(approvedQuestions, beforeAsk, "invalid version must be rejected before approval dialog");
+      },
+      async (q) => {
+        approvedQuestions++;
+        if (q.title.includes("write translations")) {
+          // Attacker/concurrent writer overwrites the file after describe() read it
+          fs.writeFileSync(locFile, JSON.stringify({ Hello: { pt: "EVIL_TAMPERED" } }));
+        }
+        return true;
+      },
+    );
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

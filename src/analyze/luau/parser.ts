@@ -741,8 +741,7 @@ class Parser {
     while (!this.is("}")) {
       if ((this.isName("read") || this.isName("write")) && (this.is("[", 1) || (this.peek(1).kind === "name" && this.is(":", 2)))) this.take();
       if (this.accept("[")) {
-        if (this.tok.kind === "string") this.take();
-        else this.type();
+        this.type();
         this.expect("]");
         this.expect(":");
         this.type();

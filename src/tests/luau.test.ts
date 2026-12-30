@@ -305,3 +305,7 @@ test("luau: every script of the games in QUACK_LUAU_CORPUS parses", { skip: corp
     }
   }
 });
+
+test("luau parser: table indexers accept string-singleton unions and optional string keys", () => {
+  assert.doesNotThrow(() => parseLuau('type T = { ["a" | "b"]: number, ["c"?]: string }\nreturn 1\n'));
+});

@@ -6,6 +6,20 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Fixed
+
+- Sync on Windows: case-only renames in Studio or on disk no longer delete the script file, case-colliding sibling scripts get separate files instead of overwriting each other, orphan cleanup leaves differently-cased live scripts alone, and concurrent edits to a disambiguated script keep its file and merge cleanly.
+- Rapid disk edits no longer get overwritten by Studio echoing an older version while a patch is still writing, and edits saved before Studio replies to a new script creation survive the reply.
+- A wrong-place connection refusal closes the socket cleanly and keeps the refusal reason visible in the plugin instead of replacing it with "Disconnected from Quack", a plugin tracking error stops auto-connect instead of looping, and clicking Disconnect or Stop trying stops auto-connect instead of reconnecting right away.
+- Upgrading the hub when two places pointed at the same folder no longer leaves an orphan daemon running, and moving a folder's place waits for any in-flight daemon replacement before restamping `sourcemap.json`.
+- Desktop app: the move-folder dialog stacks above the pending-connection dialog and cancels when it closes; background settings saves no longer reset open dialogs or the tour; the tray Pause button recovers after a failed hub call; slow hub routes (`/api/cloud-policy`, `/api/ai`, `/api/registry`, production error checks) get longer timeouts; a failed hub restart keeps the running hub and approval token intact; taskbar approval flashing clears when the hub goes offline; settings writes serialize atomically.
+- Studio queue: re-claiming Studio as the current holder clears any leftover waiter entry so the runner cannot deadlock behind a phantom exclusive waiter; 0-job refused batches no longer lift active caps; a second `fresh` job no longer reuses a held play; concurrent publish claims wait for git validation before returning `"yours"`.
+- Automation: saving automation settings refuses to overwrite a corrupt `automation.json` instead of wiping linked games and per-place settings; offline `precommit` resolves git worktrees to their registered place; resident analysis picks up a borrowed `sourcemap.json` created after the first run.
+- Quack Test: `Signal:Once` and `Signal:Wait` handle queued `RemoteEvent` fires without crashing or hanging; cached tree snapshots are touched on use and retry after transient read errors.
+- Rojo, push/build and worktree play: nested `default.project.json` files no longer double-prefix paths or recurse infinitely on `"$path": "."`, support file `$path` targets and root properties/attributes, and escape control characters as valid Luau `\u{hex}` in JSON modules; `propertyLoader` resolves relative `filePaths` against the sourcemap folder; `quack push` and `quack build` close their IPC server on early error returns; `quack play` handles monorepo subfolders and avoids misattributing verification failures between prefix-sharing script names.
+- Open Cloud and guard: localization writes (`loc.push`, `loc.delete`, `loc.translate`) send the exact file snapshot approved in the dialog instead of re-reading from disk; DataStore `set` no longer double-parses quoted JSON strings into numbers or booleans; `universeInfo` falls back to `develop.roblox.com` for private experiences; `luauRun` validates `version` before opening the approval dialog; Quack's guard also blocks PowerShell backslash wildcards under `~`, `$HOME`, and relative paths after `cd $env:APPDATA`.
+- CLI, MCP and analyzer: `quack play` and `playtest start` abort their background `/api/test` request on timeout or error so the command does not hang; MicroProfiler warnings print in `capture_micro_profiler` instead of `preview_asset`; `test_profile` (`--name`), `generate_model` (image-only with `place`) and `memory_store_sorted_map` (`sortKey` string vs number) keep their argument types unambiguous; the Luau parser accepts string-singleton unions and optional keys in table indexers.
+
 ## [1.0.68] - 2026-12-25
 
 ### Fixed

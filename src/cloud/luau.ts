@@ -25,6 +25,7 @@ export const luauOps: Record<string, CloudOp> = {
     describe: (a) => {
       const universeId = wholeId(a.universeId, "universeId");
       const placeId = wholeId(a.placeId, "placeId");
+      const version = a.version === undefined || a.version === null ? undefined : wholeId(a.version, "version");
       if (typeof a.script !== "string" || !a.script.trim()) throw new RobloxError("script is required");
       // The user approves exactly what runs: a script the dialog cannot show whole never runs
       const lines = a.script.split(/\r?\n/);
@@ -35,7 +36,7 @@ export const luauOps: Record<string, CloudOp> = {
       }
       return {
         title: `Quack: run Luau in the cloud (place ${placeId})`,
-        text: `Run this Luau in a Roblox server of its own, on ${a.version ? `version ${a.version}` : "the latest saved version"} of place ${placeId} (experience ${universeId})? It runs as the experience: it can read and change its DataStores.\n\n${a.script}`,
+        text: `Run this Luau in a Roblox server of its own, on ${version ? `version ${version}` : "the latest saved version"} of place ${placeId} (experience ${universeId})? It runs as the experience: it can read and change its DataStores.\n\n${a.script}`,
       };
     },
     run: async (ctx, a) => {

@@ -634,7 +634,7 @@ test("mcp: the live-game tools build the same command lines (a negative amount o
   assert.deepEqual(argv("restart_servers", { universeId: "10", placeIds: ["77"], allVersions: true, bleedOffMinutes: 5 }), ["servers", "restart", "--universe=10", "--places=77", "--all-versions", "--bleed", "5"]);
   assert.deepEqual(argv("publish_message", { topic: "News", message: "-- hi", universeId: "10" }), ["message", "publish", "News", "--universe=10", "--message=-- hi"]);
   assert.deepEqual(argv("memory_store_sorted_map", { action: "update", map: "m", item: "i", value: { a: [1] }, ttlSeconds: 60, sortKey: -2, upsert: true, universeId: "10" }),
-    ["memory-store", "map", "update", "m", "i", "--universe=10", `--value={"a":[1]}`, "--ttl", "60", "--sort-key=-2", "--upsert"]);
+    ["memory-store", "map", "update", "m", "i", "--universe=10", `--value={"a":[1]}`, "--ttl", "60", "--numeric-sort-key=-2", "--upsert"]);
   assert.deepEqual(argv("memory_store_queue", { action: "discard", queue: "q", readId: "r1", universeId: "10" }), ["memory-store", "queue", "discard", "q", "r1", "--universe=10"]);
   assert.deepEqual(argv("flush_memory_store", { scope: "TEST", universeId: "10" }), ["memory-store", "flush", "--universe=10", "--test"]);
   assert.deepEqual(argv("ordered_data_store", { action: "increment", store: "Coins", entry: "55", amount: -3, universeId: "10" }), ["leaderboard", "increment", "Coins", "55", "--universe=10", "--amount=-3"]);
@@ -784,4 +784,12 @@ test("live events, insights and alerts (19/12/26): read with no dialog, events p
     assert.match(none.out, /not enrolled in Roblox's analytics alerts .*so there is none to read/);
     assert.doesNotMatch(none.out, /adds it to the key/, "not told to add a permission the key has");
   });
+});
+
+test("memory_store_sorted_map preserves string vs numeric sortKey types across MCP and CLI", async () => {
+  const tool = TOOLS.find((t) => t.name === "memory_store_sorted_map")!;
+  const strArgv = tool.argv({ action: "create", map: "lb", item: "p1", value: { a: 1 }, ttlSeconds: 60, sortKey: "007", universeId: 10 });
+  const numArgv = tool.argv({ action: "create", map: "lb", item: "p2", value: { a: 2 }, ttlSeconds: 60, sortKey: 1e-7, universeId: 10 });
+  assert.ok(strArgv.includes("--string-sort-key=007"), `string sortKey must stay string: ${JSON.stringify(strArgv)}`);
+  assert.ok(numArgv.includes("--numeric-sort-key=1e-7"), `numeric sortKey must stay numeric: ${JSON.stringify(numArgv)}`);
 });

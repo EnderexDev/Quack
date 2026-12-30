@@ -47,6 +47,7 @@ function text(args: Record<string, unknown>, key: string, required = false): str
   }
   if (typeof value !== "string" && typeof value !== "number") throw new ToolInputError(`${key} must be a string`);
   const s = String(value);
+  if (required && !s.trim()) throw new ToolInputError(`${key} is required`);
   if (s.startsWith("-")) throw new ToolInputError(`${key} cannot start with "-"`);
   return [s];
 }
@@ -281,7 +282,10 @@ export const TOOLS: Tool[] = [
       },
     },
     argv: (args) => {
-      if (args.dumpId !== undefined) return ["crash-dumps", ...option(args, "dumpId", "dump"), ...option(args, "out", "out")];
+      if (args.dumpId !== undefined) {
+        if (typeof args.dumpId !== "string" || !args.dumpId.trim()) throw new ToolInputError("dumpId must be a non-empty string");
+        return ["crash-dumps", `--dump=${args.dumpId.trim()}`, ...option(args, "out", "out")];
+      }
       return ["crash-dumps", ...text(args, "place"), ...(args.universe !== undefined ? [`--universe=${String(args.universe)}`] : []), ...option(args, "inPlace", "in-place"), ...number(args, "version", "--version"),
         ...number(args, "days", "--days"), ...number(args, "hours", "--hours"), ...option(args, "since", "since"), ...number(args, "limit", "--limit"), ...number(args, "offset", "--offset")];
     },
@@ -298,7 +302,7 @@ export const TOOLS: Tool[] = [
       },
       required: ["place"],
     },
-    argv: (args) => ["probe", String(args.place ?? ""), ...number(args, "maxClicks", "--limit"), ...number(args, "seconds", "--seconds")],
+    argv: (args) => ["probe", ...text(args, "place", true), ...number(args, "maxClicks", "--limit"), ...number(args, "seconds", "--seconds")],
   },
   {
     name: "execute_luau",
@@ -847,7 +851,8 @@ export const TOOLS: Tool[] = [
     },
     argv: (args) => {
       if (!["save", "restore", "list"].includes(String(args.action))) throw new ToolInputError("action must be save, restore or list");
-      return ["profile", String(args.action), ...(args.action !== "list" ? text(args, "name") : []), ...text(args, "place")];
+      const nameFlag = args.action !== "list" && typeof args.name === "string" && args.name !== "" ? [`--name=${args.name}`] : [];
+      return ["profile", String(args.action), ...nameFlag, ...text(args, "place")];
     },
   },
   {
@@ -1251,9 +1256,8 @@ export const TOOLS: Tool[] = [
       if (groups !== undefined && (!Array.isArray(groups) || groups.some((g) => typeof g !== "string" || !g || g.includes(",")))) throw new ToolInputError("groups must be a list of part names");
       const prompt = typeof args.prompt === "string" && args.prompt.trim() ? args.prompt.trim() : undefined;
       if (!prompt && args.image === undefined) throw new ToolInputError("give a prompt, an image, or both");
-      // The prompt as --text=: it may start with "-" and the place stays the one positional
-      return ["generate", ...text(args, "place")].concat(
-        prompt ? [`--text=${prompt}`] : [],
+      // The prompt as --text=: it may start with "-" and the place stays the one positional (empty --text= for image-only)
+      return ["generate", ...text(args, "place"), `--text=${prompt ?? ""}`].concat(
         args.image !== undefined ? [`--image=${args.image}`] : [],
         vec("size", "--size"), vec("position", "--at"),
         typeof args.parent === "string" && args.parent ? [`--parent=${args.parent}`] : [],
@@ -1421,7 +1425,10 @@ export const TOOLS: Tool[] = [
       const a = args.action === undefined ? "list" : String(args.action);
       if (!["list", "detail", "scorecard", "summary"].includes(a)) throw new ToolInputError("action must be list, detail, scorecard or summary");
       const head = ["analytics", a === "summary" ? "summary" : "insights", universeIdArg(args)];
-      if (a === "detail") return [...head, ...option(args, "id", "id")];
+      if (a === "detail") {
+        if (typeof args.id !== "string" || !args.id.trim()) throw new ToolInputError("id is required for action detail");
+        return [...head, `--id=${args.id.trim()}`];
+      }
       if (a === "scorecard") return [...head, `--scorecard=${typeof args.metric === "string" && args.metric ? args.metric : "all"}`];
       if (a === "summary") {
         if (!args.input || typeof args.input !== "object" || Array.isArray(args.input)) throw new ToolInputError("input must be an object");
@@ -1768,7 +1775,13 @@ function LIVE_TOOLS(): Tool[] {
         if (a === "get" || a === "delete") return out;
         if (args.value === undefined) throw new ToolInputError("value is required");
         if (args.sortKey !== undefined && typeof args.sortKey !== "number" && typeof args.sortKey !== "string") throw new ToolInputError("sortKey must be a number or a string");
-        return [...out, ...flag(args, "value", "value", "json"), ...number(args, "ttlSeconds", "--ttl"), ...(args.sortKey !== undefined ? [`--sort-key=${args.sortKey}`] : []), ...(a === "update" ? bool(args, "upsert", "upsert") : [])];
+        const sortFlag =
+          args.sortKey === undefined
+            ? []
+            : typeof args.sortKey === "number"
+              ? [`--numeric-sort-key=${args.sortKey}`]
+              : [`--string-sort-key=${args.sortKey}`];
+        return [...out, ...flag(args, "value", "value", "json"), ...number(args, "ttlSeconds", "--ttl"), ...sortFlag, ...(a === "update" ? bool(args, "upsert", "upsert") : [])];
       },
     },
     {
