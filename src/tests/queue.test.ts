@@ -2201,3 +2201,152 @@ test("queue: a job dropped while its play starts gets no second verdict, and is 
     removeDir(tmp);
   }
 });
+
+test("queue lock: re-claiming as the current holder clears its stale waiter entry", () => {
+  const lock = new StudioLock({
+    now: () => 1000,
+    alive: () => true,
+    settings: () => DEFAULT_SETTINGS,
+    pending: () => ({ count: 0, oldest: null }),
+  });
+  const c = { id: "c1", pid: 100 };
+  assert.equal(lock.claim(c, "solo_playtest").ok, true);
+  lock.join({ client: c, task: "exclusive", holdMin: 5, level: "normal", rush: false, exclusive: true });
+  assert.equal(lock.exclusiveWaiters().length, 1);
+  assert.equal(lock.claim(c, "solo_playtest", true).ok, true);
+  assert.equal(lock.exclusiveWaiters().length, 0, "re-claiming must drop holder's stale waiter entry");
+  lock.release(c.id);
+  assert.equal(lock.exclusiveWaiters().length, 0, "after release, no phantom exclusive waiter blocks the runner");
+});
+
+test("queue: failed 0-job batch does not lift active cap, and second fresh job does not reuse a held play", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = makeGame(true);
+  const { s, port } = fakeStudio(folder);
+  const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.2, stuckGiveUpMin: 5, holdSec: 30 });
+  try {
+    // 1. Active cap must NOT be lifted when batch fails without running any job (STUDIO_REFUSES)
+    queue.lock.state.cap = { clientId: "capped-client", at: Date.now() - 10, waitedMs: 60_000, capMs: 60_000 };
+    queue.lock.state.capped = [queue.lock.state.cap];
+    s.phantom = true;
+    const stuckJob = queue.submit(me, job("refused", wt.wtA));
+    await until(() => queue.status().stuck?.kind === "refused", 5000, () => queue.status().phase);
+    assert.ok(queue.lock.activeCap("capped-client"), "cap must stay active when 0 jobs ran");
+    s.phantom = false;
+    assert.equal((await verdictOf(queue, stuckJob.id)).pass, true);
+    await queue.idle();
+
+    // 2. Two fresh jobs from the held client: only the first reuses the held play
+    let failFirst = true;
+    const origEval = port.studio;
+    port.studio = async (tool, body) => {
+      if (tool === "eval" && typeof body?.code === "string" && body.code.includes("ownBoom") && failFirst) {
+        failFirst = false;
+        return { ok: true, values: [JSON.stringify({ ok: false, error: "ownBoom", checks: [] })] };
+      }
+      return origEval(tool, body);
+    };
+    const broken = queue.submit(me, job("breaks", folder, "-- ownBoom"));
+    const v0 = await verdictOf(queue, broken.id);
+    assert.equal(v0.pass, false);
+    assert.ok(v0.held && v0.held > 0, "play is held for client");
+    const startsBefore = s.plays.length;
+    const f1 = queue.submit(me, job("fresh1", folder, "", { fresh: true }));
+    const f2 = queue.submit(me, job("fresh2", folder, "", { fresh: true }));
+    const [v1, v2] = await Promise.all([verdictOf(queue, f1.id), verdictOf(queue, f2.id)]);
+    assert.equal(v1.pass, true);
+    assert.equal(v2.pass, true);
+    assert.ok(v1.play?.includes("joined the running play"), `first fresh job reuses hold: ${v1.play}`);
+    assert.ok(!v2.play?.includes("joined the running play"), `second fresh job must get its own play: ${v2.play}`);
+    assert.ok(s.plays.length > startsBefore, "second fresh job triggered a fresh play start");
+  } finally {
+    queue.stop();
+    await queue.idle();
+    queue.stop();
+    removeDir(tmp);
+  }
+});
+
+test("publish queue: concurrent claim waits for git validation and join checks publish is still current", async () => {
+  const { PublishLine } = await import("../queue/publish.js");
+  let releaseHead!: () => void;
+  let releaseAnc!: () => void;
+  const headGate = new Promise<void>((r) => (releaseHead = r));
+  const ancGate = new Promise<void>((r) => (releaseAnc = r));
+  let now = 1000;
+  const lock = new StudioLock({
+    now: () => now,
+    alive: () => true,
+    settings: () => DEFAULT_SETTINGS,
+    pending: () => ({ count: 0, oldest: null }),
+  });
+  let headCalls = 0;
+  let blockHead = false;
+  let failAncestor = false;
+  let blockSlowRider = false;
+  const pq = new PublishLine({
+    folder: "D:\\fake",
+    now: () => now,
+    lock,
+    git: {
+      resolve: async (_f: string, ref: string) => ref,
+      head: async () => {
+        if (blockHead) {
+          headCalls++;
+          await headGate;
+        }
+        return "aaaa1111bbbb2222cccc3333dddd4444eeee5555";
+      },
+      isAncestor: async (_f: string, commit: string) => {
+        if (commit === "missing-commit" && failAncestor) return false;
+        if (commit === "slow-rider" && blockSlowRider) {
+          blockSlowRider = false;
+          await ancGate;
+          return true;
+        }
+        return true;
+      },
+    },
+    kick: () => {},
+    history: () => {},
+    log: () => {},
+    onChange: () => {},
+  });
+  // Concurrent claim while git.head() is in flight must not return { state: "yours", head: null }
+  const joined = await pq.join({ client: { id: "pub1", pid: 1 }, level: "normal", rush: false, commit: "missing-commit" });
+  assert.equal(joined.state, "waiting");
+  // Now simulate the commit being reset out of HEAD before claim validates
+  blockHead = true;
+  failAncestor = true;
+  const c1 = pq.claim(joined.ticket);
+  await wait(20);
+  const c2 = pq.claim(joined.ticket);
+  releaseHead();
+  const [r1, r2] = await Promise.all([c1, c2]);
+  blockHead = false;
+  assert.equal(headCalls, 1);
+  assert.equal(r1.state, "failed", `r1 should fail ancestor check: ${JSON.stringify(r1)}`);
+  assert.equal(r2.state, "failed", `concurrent claim must not return yours/head:null: ${JSON.stringify(r2)}`);
+
+  // Join while a publish fails mid-isAncestor must not set rides=true on a finished publish
+  const pub2 = await pq.join({ client: { id: "pub2", pid: 2 }, level: "normal", rush: false });
+  assert.equal(pub2.state, "waiting");
+  const granted = await pq.claim(pub2.ticket);
+  assert.equal(granted.state, "yours");
+  let ancCount = 0;
+  (pq as any).deps.git.isAncestor = async (_f: string, commit: string) => {
+    if (commit === "slow-rider") {
+      ancCount++;
+      // 1st call is join's HEAD check; 2nd call is join's cur.head check
+      if (ancCount === 2) await ancGate;
+    }
+    return true;
+  };
+  const riderJoin = pq.join({ client: { id: "rider", pid: 3 }, level: "normal", rush: false, commit: "slow-rider" });
+  await wait(20);
+  await pq.done(pub2.ticket, { ok: false, reason: "publish failed" });
+  releaseAnc();
+  const riderAns = await riderJoin;
+  assert.equal(riderAns.state, "waiting");
+  const ticketObj = (pq as any).state.tickets.find((x: any) => x.id === riderAns.ticket);
+  assert.notEqual(ticketObj?.rides, true, "stale publish must not mark rider as riding");
+});

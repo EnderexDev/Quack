@@ -1126,3 +1126,49 @@ test("pre-commit (council review, round 3): run from a subfolder, an untracked s
   fs.rmSync(path.join(repo, "sync", "ReplicatedStorage", "Config.luau"));
   assert.equal(await runPrecommit({ ...ctx, cwd: repo }), FINDINGS_EXIT, "Config (index) has no getSpeed");
 });
+
+test("writeAutoSettings refuses corrupt file, offline precommit maps worktrees to place, resident re-checks absent sourcemap", { timeout: 60000 }, async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { runPrecommit, FINDINGS_EXIT } = await import("../auto/precommit.js");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-auto-wave2-"));
+  try {
+    // 1. Corrupt automation.json must refuse overwrite instead of wiping linkedErrors/other keys
+    const badFile = path.join(tmp, "automation.json");
+    fs.writeFileSync(badFile, "{ corrupt json");
+    assert.throws(() => writeAutoSettings(badFile, { global: { review: false } }), /not valid JSON/);
+    assert.equal(fs.readFileSync(badFile, "utf8"), "{ corrupt json");
+
+    // 2. Offline precommit from a worktree must respect the registered place's per-place precommit=true
+    const repo = path.join(tmp, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, stdio: "ignore" });
+    git("init", "-q");
+    git("config", "user.email", "t@t");
+    git("config", "user.name", "t");
+    project(repo, { "ReplicatedStorage/A.luau": "return 1\n" });
+    git("add", "-A");
+    git("commit", "-q", "-m", "init");
+    const wt = path.join(tmp, "wt");
+    git("worktree", "add", "-q", wt);
+
+    const registry = path.join(tmp, "hub-dev.json");
+    saveRegistry(registry, { places: { "42": { name: "Game", folder: repo } } });
+    writeAutoSettings(autoSettingsPath(registry), { global: { precommit: false }, place: { placeId: "42", values: { precommit: true } } });
+    const badScript = path.join(wt, "sync", "ServerScriptService", "Bad.server.luau");
+    fs.mkdirSync(path.dirname(badScript), { recursive: true });
+    fs.writeFileSync(badScript, "print(totallyUndefinedVar)\n");
+    execFileSync("git", ["-C", wt, "add", "--", badScript], { windowsHide: true, stdio: "ignore" });
+    const code = await runPrecommit({ cwd: wt, out: () => {}, registry, ask: async () => null });
+    assert.equal(code, FINDINGS_EXIT, "offline precommit must resolve worktree to place 42 where precommit is enabled");
+
+    // 3. ResidentAnalysis does not permanently cache borrowed=null before registered repo writes sourcemap.json
+    const resident = new ResidentAnalysis();
+    const r1 = await resident.run({ root: wt, placeFolders: [repo] });
+    assert.equal(r1.stats.sourcemap, null);
+    fs.writeFileSync(path.join(repo, "sourcemap.json"), JSON.stringify({ name: "Game", className: "DataModel", children: [] }));
+    const r2 = await resident.run({ root: wt, placeFolders: [repo] });
+    assert.equal(fileKey(r2.stats.sourcemap ?? ""), fileKey(path.join(repo, "sourcemap.json")), "resident must pick up newly created borrowed sourcemap");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

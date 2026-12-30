@@ -62,19 +62,62 @@ return function(spawnIn: (realm: string, fn: (...any) -> ...any, ...any) -> (), 
 	Signal.ConnectParallel = Signal.Connect
 
 	function Signal:Once(fn)
+		assert(type(fn) == "function", "Attempt to connect failed: Passed value is not a function")
+		if self._onFirstConnect then
+			local start = self._onFirstConnect
+			self._onFirstConnect = nil
+			start()
+		end
+		local pending = self._pending
+		if pending and #pending > 0 then
+			local args = table.remove(pending, 1)
+			local connection = setmetatable({ Connected = false, _signal = self, _fn = fn, _realm = currentRealm() }, Connection)
+			spawnIn(connection._realm, fn, table.unpack(args, 1, args.n))
+			return connection
+		end
 		local connection
+		local fired = false
 		connection = self:Connect(function(...)
-			connection:Disconnect()
+			if fired then
+				return
+			end
+			fired = true
+			if connection then
+				connection:Disconnect()
+			end
 			fn(...)
 		end)
+		if fired and connection.Connected then
+			connection:Disconnect()
+		end
 		return connection
 	end
 
 	function Signal:Wait()
+		if self._onFirstConnect then
+			local start = self._onFirstConnect
+			self._onFirstConnect = nil
+			start()
+		end
+		local pending = self._pending
+		if pending and #pending > 0 then
+			local args = table.remove(pending, 1)
+			return table.unpack(args, 1, args.n)
+		end
 		local thread = coroutine.running()
+		local yielded = false
+		local immediate = nil
 		self:Once(function(...)
-			task.spawn(thread, ...)
+			if yielded then
+				task.spawn(thread, ...)
+			else
+				immediate = table.pack(...)
+			end
 		end)
+		if immediate then
+			return table.unpack(immediate, 1, immediate.n)
+		end
+		yielded = true
 		return coroutine.yield()
 	end
 	Signal.wait = Signal.Wait

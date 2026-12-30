@@ -104,6 +104,7 @@ export async function executeTestsCore(o: ExecuteOptions): Promise<TestReport> {
     try {
       raw = await proc.run(request(source.present), idleMs);
       touch(source.tree.cache);
+      if (source.tree.cache && source.tree.source !== source.tree.cache) touch(source.tree.source);
     } catch (error) {
       // a sourcemap Lune could not build from (cut mid-write in a way the quick check missed):
       // the sync folder's tree, once. Only when Lune exited by itself before its tree was

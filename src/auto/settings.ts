@@ -94,9 +94,30 @@ export interface AutoPatch {
   place?: { placeId: string; values: Partial<Record<AutoFeature, boolean | null>> };
 }
 
+/** A file for a write: missing is empty, but an unreadable or invalid file refuses the write so sibling keys stay intact */
+function readForWrite(file: string): Record<string, any> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`${file} could not be read (${(error as Error).message}); the automation settings were not saved`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${file} is not valid JSON; the automation settings were not saved, so nothing else in it is lost`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${file} is not a JSON object; the automation settings were not saved`);
+  }
+  return parsed as Record<string, any>;
+}
+
 /** Writes a change; every key it does not know (a newer Quack's) stays as it was */
 export function writeAutoSettings(file: string, patch: AutoPatch): AutoSettings {
-  const raw = readRaw(file);
+  const raw = readForWrite(file);
   if (patch.global) raw.global = { ...(raw.global && typeof raw.global === "object" ? raw.global : {}), ...flags(patch.global) };
   if (patch.place) {
     const { placeId, values } = patch.place;

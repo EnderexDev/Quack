@@ -107,6 +107,7 @@ export class AnalysisService {
       this.pump();
     });
     worker.on("error", (error) => {
+      if (this.worker !== worker) return;
       this.options.log?.(`Analysis thread failed: ${error.message}`);
       this.terminate(error.message);
     });

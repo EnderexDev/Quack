@@ -234,7 +234,9 @@ export class LuneProcess {
         () => {
           if (!this.exited) this.child.stdin!.write(`${JSON.stringify(request)}\n`);
         },
-        () => {},
+        (error) => {
+          if (this.onExit) this.onExit(error instanceof Error ? error : new Error(String(error)));
+        },
       );
     });
   }

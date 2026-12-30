@@ -113,8 +113,8 @@ export class ResidentAnalysis {
     const syncDir = path.join(root, "sync");
     let sourcemap: string | undefined = path.join(root, "sourcemap.json");
     if (!fs.existsSync(sourcemap)) {
-      // looked up again when the registered folders change (the checkout registered later) or the borrowed file is gone
-      const among = JSON.stringify(placeFolders);
+      // looked up again when the registered folders (or whether they have a sourcemap yet) change or the borrowed file is gone
+      const among = JSON.stringify(placeFolders.map((f) => [f, fs.existsSync(path.join(f, "sourcemap.json"))]));
       if (entry.borrowed === undefined || entry.borrowedAmong !== among || (entry.borrowed && !fs.existsSync(entry.borrowed))) {
         entry.borrowed = (await borrowedSourcemap(root, async () => placeFolders).catch(() => undefined)) ?? null;
         entry.borrowedAmong = among;

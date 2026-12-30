@@ -641,6 +641,69 @@ test("quack test refuses a timeout of 0, and a hub's error is said instead of ru
   assert.doesNotMatch(lines.join("\n"), /passed/, "nothing ran here");
 });
 
+test("Signal:Once and Signal:Wait work on queued RemoteEvent signals fired before listening", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const root = project(
+    { "ReplicatedStorage/Ping.luau": "return 1" },
+    {
+      "SignalQueueSpec.luau": `
+local qt = require("@quack/test")
+local expect, network = qt.expect, qt.network
+local RS = game:GetService("ReplicatedStorage")
+return {
+  ["Once consumes one queued event without crashing"] = function()
+    local ev = Instance.new("RemoteEvent")
+    ev.Name = "QueuedOnce"
+    ev.Parent = RS
+    network.client(function()
+      ev:FireServer("first")
+      ev:FireServer("second")
+    end)
+    local got = {}
+    network.server(function()
+      ev.OnServerEvent:Once(function(_player, v)
+        table.insert(got, v)
+      end)
+    end)
+    network.flush()
+    expect(#got).toBe(1)
+    expect(got[1]).toBe("first")
+    local got2 = {}
+    network.server(function()
+      ev.OnServerEvent:Once(function(_player, v)
+        table.insert(got2, v)
+      end)
+    end)
+    network.flush()
+    expect(#got2).toBe(1)
+    expect(got2[1]).toBe("second")
+  end,
+  ["Wait returns immediately for a queued event without hanging"] = function()
+    local ev = Instance.new("RemoteEvent")
+    ev.Name = "QueuedWait"
+    ev.Parent = RS
+    network.client(function()
+      ev:FireServer("hello", 42)
+    end)
+    local a, b
+    network.server(function()
+      local _player
+      _player, a, b = ev.OnServerEvent:Wait()
+    end)
+    expect(a).toBe("hello")
+    expect(b).toBe(42)
+  end,
+}
+`,
+    },
+    [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("Ping", "sync/ReplicatedStorage/Ping.luau")] }],
+  );
+  const report = await executeTests({ root, testTimeout: 3 });
+  assert.equal(report.error, undefined, report.error);
+  assert.equal(report.stats.passed, 2, reportText(report));
+  assert.equal(report.stats.failed, 0, reportText(report));
+});
+
 /** Whether a process is gone within a few seconds */
 async function gone(pid: number): Promise<boolean> {
   const until = Date.now() + 5000;
