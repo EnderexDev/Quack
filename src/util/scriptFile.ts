@@ -59,7 +59,9 @@ export function normalizeLuaLikeFileName(fileName: string): string {
 }
 
 export function stripScriptDisambiguationSuffix(scriptName: string): string {
-  return scriptName.replace(/__\{?[a-z0-9-]{6,}\}?$/i, "");
+  // FileWriter numbers same-named siblings from 2 (Name__2, Name__3...); older sessions used
+  // 6+ char debug-id / GUID suffixes (Name__70742, Name__a1b2c3)
+  return scriptName.replace(/__(?:[2-9]|\d{2,}|\{?[a-z0-9-]{6,}\}?)$/i, "");
 }
 
 /**

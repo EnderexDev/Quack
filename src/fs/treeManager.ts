@@ -190,7 +190,8 @@ export class TreeManager {
         if (reparented) {
           existing.name = instance.name;
           existing.path = instance.path;
-          existing.parentGuid = nextParentGuid;
+          // reparentNode already aligned parentGuid when it resolved a parent; only set when detached
+          if (!existing.parent) existing.parentGuid = nextParentGuid;
           this.recalculateChildPaths(existing);
         }
         this.registerSubtree(existing);
@@ -256,9 +257,12 @@ export class TreeManager {
     this.pathIndex.clear();
     this.orphansByParentGuid.clear();
     this.root = null;
+    this.inconsistency = null;
 
     // First pass: create all nodes
     for (const instance of instances) {
+      const prev = this.nodes.get(instance.guid);
+      if (prev) this.removeFromPathIndex(prev);
       const node: TreeNode = {
         guid: instance.guid,
         className: instance.className,
@@ -599,6 +603,8 @@ export class TreeManager {
         this.refuseCycle(child, parent, child.path);
         continue;
       }
+      // Orphans were indexed under their initial paths before recalculateChildPaths moves them
+      this.unregisterSubtree(child);
       parent.children.set(child.guid, child);
       child.parent = parent;
       child.parentGuid = parent.guid;

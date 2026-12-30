@@ -2934,3 +2934,275 @@ test("changes: a merge is mixed until committed; a Studio write during the git c
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("case-only rename in Studio keeps script files on disk (Windows NTFS)", async () => {
+  const tmp = makeTempDir();
+  const prevSyncDir = config.syncDir;
+  const prevSourcemapPath = config.sourcemapPath;
+  const prevPort = config.port;
+  let daemon: SyncDaemon | undefined;
+  try {
+    config.syncDir = path.join(tmp, "sync");
+    config.sourcemapPath = path.join(tmp, "sourcemap.json");
+    config.port = 0;
+    daemon = new SyncDaemon();
+    (daemon as any).handleStudioMessage({
+      type: "fullSnapshot",
+      data: [
+        { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
+        { guid: "f1", className: "Folder", name: "utils", path: ["ReplicatedStorage", "utils"], parentGuid: "rs" },
+        { guid: "m1", className: "ModuleScript", name: "myMod", path: ["ReplicatedStorage", "utils", "myMod"], parentGuid: "f1", source: "return 1" },
+      ],
+    });
+    // Case-only script rename
+    (daemon as any).handleStudioMessage({
+      type: "instanceUpdated",
+      data: { guid: "m1", className: "ModuleScript", name: "MyMod", path: ["ReplicatedStorage", "utils", "MyMod"], parentGuid: "f1", source: "return 1" },
+    });
+    const renamedFile = path.join(config.syncDir, "ReplicatedStorage", "utils", "MyMod.luau");
+    assert.ok(fs.existsSync(renamedFile), "script must still exist after case-only rename");
+    assert.equal(fs.readFileSync(renamedFile, "utf8"), "return 1");
+    // Case-only parent folder rename
+    (daemon as any).handleStudioMessage({
+      type: "instanceUpdated",
+      data: { guid: "f1", className: "Folder", name: "Utils", path: ["ReplicatedStorage", "Utils"], parentGuid: "rs" },
+    });
+    const underRenamed = path.join(config.syncDir, "ReplicatedStorage", "Utils", "MyMod.luau");
+    assert.ok(fs.existsSync(underRenamed), "script must still exist after parent folder case-only rename");
+    assert.equal(fs.readFileSync(underRenamed, "utf8"), "return 1");
+  } finally {
+    await daemon?.stop();
+    config.syncDir = prevSyncDir;
+    config.sourcemapPath = prevSourcemapPath;
+    config.port = prevPort;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("FileWriter keeps disambiguated mapping during concurrent edit and sanitizes path separators", async () => {
+  await withMergeDaemon(async ({ daemon, tmp, waitMerge }) => {
+    const dir = path.join(tmp, "sync", "ReplicatedStorage");
+    fs.mkdirSync(dir, { recursive: true });
+    // Pre-existing legacy guid-suffixed disambiguated script
+    const disambig = path.join(dir, "Twin__a1b2c3.luau");
+    fs.writeFileSync(disambig, "local a = 1\nlocal b = 2\nlocal c = 3\n");
+    (daemon as any).handleStudioMessage({
+      type: "fullSnapshot",
+      placeId: 1,
+      data: [
+        { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
+        { guid: "t1", className: "ModuleScript", name: "Twin", path: ["ReplicatedStorage", "Twin"], parentGuid: "rs", source: "return 'first'" },
+        { guid: "t2", className: "ModuleScript", name: "Twin", path: ["ReplicatedStorage", "Twin"], parentGuid: "rs", source: "local a = 1\nlocal b = 2\nlocal c = 3\n" },
+      ],
+    });
+    assert.equal((daemon as any).fileWriter.getMapping("t2")?.filePath, disambig);
+    // Agent edits Twin__a1b2c3.luau on disk while Studio edits another line of the same script
+    fs.writeFileSync(disambig, "local a = 10\nlocal b = 2\nlocal c = 3\n");
+    (daemon as any).handleStudioMessage({
+      type: "scriptChanged",
+      data: {
+        guid: "t2",
+        className: "ModuleScript",
+        path: ["ReplicatedStorage", "Twin"],
+        base: "local a = 1\nlocal b = 2\nlocal c = 3\n",
+        source: "local a = 1\nlocal b = 2\nlocal c = 30\n",
+      },
+    });
+    await waitMerge();
+    assert.ok(fs.existsSync(disambig), "disambiguated file must stay in place and merge instead of being deleted");
+    assert.equal(fs.readFileSync(disambig, "utf8"), "local a = 10\nlocal b = 2\nlocal c = 30\n");
+
+    // Path traversal / slash characters in instance names stay inside syncDir
+    const writer = (daemon as any).fileWriter;
+    assert.ok(!writer.sanitizeSegment("Attack/Defense").includes("/"));
+    assert.ok(!writer.sanitizeSegment("a\\b").includes("\\"));
+    assert.notEqual(writer.sanitizeSegment(".."), "..");
+    assert.notEqual(writer.sanitizeSegment("."), ".");
+  });
+});
+
+test("case-only sibling scripts on Windows are disambiguated instead of overwriting each other", async () => {
+  if (process.platform !== "win32") return;
+  const tmp = makeTempDir();
+  const prevSyncDir = config.syncDir;
+  const prevSourcemapPath = config.sourcemapPath;
+  const prevPort = config.port;
+  let daemon: SyncDaemon | undefined;
+  try {
+    config.syncDir = path.join(tmp, "sync");
+    config.sourcemapPath = path.join(tmp, "sourcemap.json");
+    config.port = 0;
+    daemon = new SyncDaemon();
+    (daemon as any).handleStudioMessage({
+      type: "fullSnapshot",
+      data: [
+        { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
+        { guid: "u1", className: "ModuleScript", name: "Utils", path: ["ReplicatedStorage", "Utils"], parentGuid: "rs", source: "return 'upper'" },
+        { guid: "u2", className: "ModuleScript", name: "utils", path: ["ReplicatedStorage", "utils"], parentGuid: "rs", source: "return 'lower'" },
+      ],
+    });
+    const m1 = (daemon as any).fileWriter.getMapping("u1")?.filePath;
+    const m2 = (daemon as any).fileWriter.getMapping("u2")?.filePath;
+    assert.ok(m1 && m2);
+    assert.notEqual(m1.toLowerCase(), m2.toLowerCase(), "case-colliding siblings must not share one file on Windows");
+    assert.equal(fs.readFileSync(m1, "utf8"), "return 'upper'");
+    assert.equal(fs.readFileSync(m2, "utf8"), "return 'lower'");
+  } finally {
+    await daemon?.stop();
+    config.syncDir = prevSyncDir;
+    config.sourcemapPath = prevSourcemapPath;
+    config.port = prevPort;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("cleanupOrphanFiles suppresses watcher echoes and preserves differently-cased live files on Windows", async () => {
+  const tmp = makeTempDir();
+  const prevSyncDir = config.syncDir;
+  const prevSourcemapPath = config.sourcemapPath;
+  const prevPort = config.port;
+  const prevOrphans = config.deleteOrphansOnConnect;
+  let daemon: SyncDaemon | undefined;
+  try {
+    config.syncDir = path.join(tmp, "sync");
+    config.sourcemapPath = path.join(tmp, "sourcemap.json");
+    config.port = 0;
+    config.deleteOrphansOnConnect = true;
+    const dir = path.join(config.syncDir, "ReplicatedStorage");
+    fs.mkdirSync(dir, { recursive: true });
+    // Pre-existing lowercase filename with identical content to Studio's Utils
+    const lowerFile = path.join(dir, "utils.luau");
+    fs.writeFileSync(lowerFile, "return 'ok'");
+    const orphanFile = path.join(dir, "Stale.luau");
+    fs.writeFileSync(orphanFile, "return 'stale'");
+
+    daemon = new SyncDaemon();
+    const suppressed: Array<{ file: string; event: string }> = [];
+    const origSuppress = (daemon as any).fileWatcher.suppressNextEvent.bind((daemon as any).fileWatcher);
+    (daemon as any).fileWatcher.suppressNextEvent = (file: string, event: string) => {
+      suppressed.push({ file: path.resolve(file), event });
+      origSuppress(file, event);
+    };
+
+    (daemon as any).handleStudioMessage({
+      type: "fullSnapshot",
+      data: [
+        { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
+        { guid: "u1", className: "ModuleScript", name: "Utils", path: ["ReplicatedStorage", "Utils"], parentGuid: "rs", source: "return 'ok'" },
+      ],
+    });
+
+    assert.equal(fs.existsSync(orphanFile), false, "real orphan was deleted");
+    assert.ok(suppressed.some((s) => s.event === "unlink" && s.file.toLowerCase() === path.resolve(orphanFile).toLowerCase()), "orphan removal suppresses watcher unlink echo");
+    assert.ok((daemon as any).fileWriter.removedByDaemon(orphanFile), "orphan removal is remembered by fileWriter");
+    if (process.platform === "win32") {
+      assert.ok(fs.existsSync(lowerFile), "live script with different disk casing must not be deleted as an orphan");
+    }
+  } finally {
+    await daemon?.stop();
+    config.syncDir = prevSyncDir;
+    config.sourcemapPath = prevSourcemapPath;
+    config.port = prevPort;
+    config.deleteOrphansOnConnect = prevOrphans;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("handleFileAdd for an already-mapped file with newer content forwards the edit, and moving into an untracked folder detaches from the old parent", async () => {
+  const tmp = makeTempDir();
+  const prevSyncDir = config.syncDir;
+  const prevSourcemapPath = config.sourcemapPath;
+  const prevPort = config.port;
+  let daemon: SyncDaemon | undefined;
+  try {
+    config.syncDir = path.join(tmp, "sync");
+    config.sourcemapPath = path.join(tmp, "sourcemap.json");
+    config.port = 0;
+    daemon = new SyncDaemon();
+    const sent: any[] = [];
+    (daemon as any).ipc.send = (msg: any) => {
+      sent.push(msg);
+      return true;
+    };
+    (daemon as any).handleStudioMessage({
+      type: "fullSnapshot",
+      data: [
+        { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
+        { guid: "old", className: "Folder", name: "OldDir", path: ["ReplicatedStorage", "OldDir"], parentGuid: "rs" },
+        { guid: "s1", className: "ModuleScript", name: "Foo", path: ["ReplicatedStorage", "OldDir", "Foo"], parentGuid: "old", source: "return 1" },
+      ],
+    });
+    const oldFile = path.join(config.syncDir, "ReplicatedStorage", "OldDir", "Foo.luau");
+    // External edit delivered as "add" while already mapped must patch Studio instead of being dropped
+    sent.length = 0;
+    (daemon as any).handleFileAdd(oldFile, "return 2");
+    assert.ok(sent.some((m) => m.type === "patchScript" && m.guid === "s1" && m.source === "return 2"), JSON.stringify(sent));
+
+    // Move Foo into a brand-new directory not yet in TreeManager, then delete OldDir
+    const newDir = path.join(config.syncDir, "ReplicatedStorage", "NewDir");
+    fs.mkdirSync(newDir, { recursive: true });
+    const newFile = path.join(newDir, "Foo.luau");
+    fs.renameSync(oldFile, newFile);
+    (daemon as any).performInstanceMove("s1", ["ReplicatedStorage", "OldDir", "Foo"], ["ReplicatedStorage", "NewDir", "Foo"], "ModuleScript", "return 2");
+    (daemon as any).handleStudioMessage({ type: "deleted", data: { guid: "old" } });
+    assert.ok(fs.existsSync(newFile), "deleting OldDir must not cascade-delete Foo already moved to NewDir");
+    assert.ok((daemon as any).tree.getNode("s1"), "moved script stays in tree after OldDir is deleted");
+  } finally {
+    await daemon?.stop();
+    config.syncDir = prevSyncDir;
+    config.sourcemapPath = prevSourcemapPath;
+    config.port = prevPort;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("stripScriptDisambiguationSuffix strips numeric __2/__10 and legacy guid suffixes", async () => {
+  const { stripScriptDisambiguationSuffix } = await import("../util/scriptFile.js");
+  assert.equal(stripScriptDisambiguationSuffix("Script__2"), "Script");
+  assert.equal(stripScriptDisambiguationSuffix("Script__10"), "Script");
+  assert.equal(stripScriptDisambiguationSuffix("Script__70742"), "Script");
+  assert.equal(stripScriptDisambiguationSuffix("Script__a1b2c3"), "Script");
+  assert.equal(stripScriptDisambiguationSuffix("Normal_Name"), "Normal_Name");
+});
+
+test("handleInstanceUpdated does not overwrite a newer disk edit made before Studio answered createInstance", async () => {
+  const tmp = makeTempDir();
+  const prevSyncDir = config.syncDir;
+  const prevSourcemapPath = config.sourcemapPath;
+  const prevPort = config.port;
+  let daemon: SyncDaemon | undefined;
+  try {
+    config.syncDir = path.join(tmp, "sync");
+    config.sourcemapPath = path.join(tmp, "sourcemap.json");
+    config.port = 0;
+    daemon = new SyncDaemon();
+    const sent: any[] = [];
+    (daemon as any).ipc.send = (msg: any) => {
+      sent.push(msg);
+      return true;
+    };
+    (daemon as any).handleStudioMessage({
+      type: "fullSnapshot",
+      data: [{ guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" }],
+    });
+    const file = path.join(config.syncDir, "ReplicatedStorage", "Fresh.luau");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "return 'v1'");
+    (daemon as any).handleFileAdd(file, "return 'v1'");
+    // Agent edits the file to v2 before Studio answers createInstance with v1
+    fs.writeFileSync(file, "return 'v2'");
+    sent.length = 0;
+    (daemon as any).handleStudioMessage({
+      type: "instanceUpdated",
+      data: { guid: "fresh1", className: "ModuleScript", name: "Fresh", path: ["ReplicatedStorage", "Fresh"], parentGuid: "rs", source: "return 'v1'" },
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), "return 'v2'", "newer disk edit must survive Studio's create reply");
+    assert.ok(sent.some((m) => m.type === "patchScript" && m.guid === "fresh1" && m.source === "return 'v2'"), JSON.stringify(sent));
+  } finally {
+    await daemon?.stop();
+    config.syncDir = prevSyncDir;
+    config.sourcemapPath = prevSourcemapPath;
+    config.port = prevPort;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

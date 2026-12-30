@@ -106,6 +106,19 @@ function readFileIfExists(filePath: string): string | undefined {
   }
 }
 
+/** Distinguishes a missing file (ENOENT) from transient read errors (EBUSY/EPERM) during saves */
+function readFileForMerge(filePath: string): { text?: string; error?: NodeJS.ErrnoException } {
+  try {
+    return { text: diskText(fs.readFileSync(filePath, "utf-8")) };
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    return err.code === "ENOENT" ? {} : { error: err };
+  }
+}
+
+const pathKey = (filePath: string): string =>
+  process.platform === "win32" ? path.resolve(filePath).toLowerCase() : path.resolve(filePath);
+
 /** Quack: merge records live in .quack/ at the project root, next to the sourcemap (gitignore it) */
 function quackDir(): string {
   return path.join(path.dirname(path.resolve(config.sourcemapPath)), ".quack");
@@ -863,8 +876,9 @@ export class SyncDaemon {
       this.snapshotRefused = true;
       // Not daemonDisconnect: the handshake was accepted, so the plugin takes that for a drop and
       // auto-connect comes back twice a second for good. daemonBusy says why and stops it, and
-      // every plugin already in Studio knows it
+      // every plugin already in Studio knows it. Close the socket so the right place is not blocked.
       this.ipc.send({ type: "daemonBusy", message });
+      this.ipc.closeClient();
       return;
     }
     this.snapshotRefused = false;
@@ -951,7 +965,12 @@ export class SyncDaemon {
       const existing = this.tree.getNode(guid);
       if (existing) {
         const filePath = this.fileWriter.getFilePath(existing);
-        const disk = readFileIfExists(filePath);
+        const read = readFileForMerge(filePath);
+        if (read.error) {
+          log.warn(`Skipped Studio overwrite of ${this.syncRelative(filePath)}: file unreadable (${read.error.code})`);
+          return;
+        }
+        const disk = read.text;
         if (disk !== undefined && disk !== message.base && disk !== source) {
           if (source === message.base) {
             // Studio has no net change (edited and reverted): the disk edit stands
@@ -1196,6 +1215,22 @@ export class SyncDaemon {
         this.tree.updateScriptSource(scriptNode.guid, onDisk);
       }
       const filePath = this.fileWriter.getFilePath(scriptNode);
+      const createKey = pathKey(filePath);
+      const pendingCreate = this.unansweredCreates.get(createKey);
+      if (pendingCreate) {
+        if (pendingCreate.timer) clearTimeout(pendingCreate.timer);
+        this.unansweredCreates.delete(createKey);
+        // Agent may have edited the newly created file before Studio answered createInstance:
+        // keep the newer disk text and patch Studio instead of overwriting disk with the old text
+        const onDisk = readFileIfExists(filePath);
+        if (onDisk !== undefined && onDisk !== diskText(scriptNode.source ?? "")) {
+          this.tree.updateScriptSource(scriptNode.guid, onDisk);
+          this.fileWatcher.suppressNextChange(filePath, onDisk);
+          this.fileWriter.writeScript(scriptNode);
+          this.ipc.patchScript(scriptNode.guid, onDisk);
+          continue;
+        }
+      }
       this.fileWatcher.suppressNextChange(filePath, scriptNode.source);
       this.fileWriter.writeScript(scriptNode);
     }
@@ -1394,12 +1429,30 @@ export class SyncDaemon {
 
     const existingGuid = this.fileWriter.getGuidByPath(filePath);
     if (existingGuid) {
-      // Quack: the same path back while its delete is buffered is a rewrite, not a deletion: git
-      // (reset, checkout, merge) replaces a file with a new one. Ignoring this add let the
-      // buffered delete fire and remove the script from Studio and disk (PA, 22/10/26)
+      const existingMapping = this.fileWriter.getMapping(existingGuid);
+      // Quack: the same path back while its delete is buffered is either a Windows case-only
+      // rename (different casing on disk) or an in-place rewrite (git reset/checkout/merge).
       if (this.cancelPendingDelete(existingGuid)) {
+        if (existingMapping && path.resolve(existingMapping.filePath) !== path.resolve(filePath)) {
+          const segments = this.getRelativeSegments(filePath);
+          if (segments.length > 0) {
+            const dirSegments = segments.slice(0, -1);
+            const classified = classifyScriptFileName(segments[segments.length - 1], { stripDisambiguationSuffix: true });
+            const oldSegments = this.tree.getNode(existingGuid)?.path ?? this.getRelativeSegments(existingMapping.filePath);
+            this.recordInodeFor(existingGuid, filePath);
+            this.performInstanceMove(existingGuid, oldSegments, [...dirSegments, classified.scriptName], classified.className, source);
+            return;
+          }
+        }
         log.debug(`Rewritten in place (delete, then the same path again): ${filePath}`);
         this.recordInodeFor(existingGuid, filePath);
+        this.handleFileChange(filePath, source);
+        return;
+      }
+      // An external edit right after Studio created the file can arrive on the debounced "add"
+      // event (watcher drops "change" while "add" is pending): forward it if the text differs
+      const node = this.tree.getNode(existingGuid);
+      if (node && diskText(node.source ?? "") !== diskText(source)) {
         this.handleFileChange(filePath, source);
         return;
       }
@@ -1485,7 +1538,8 @@ export class SyncDaemon {
 
   /** Sends a script's create again while Studio has not answered it, up to CREATE_ATTEMPTS */
   private awaitCreateAnswer(filePath: string): void {
-    const key = path.resolve(filePath);
+    const resolved = path.resolve(filePath);
+    const key = pathKey(resolved);
     const previous = this.unansweredCreates.get(key);
     if (previous?.timer) clearTimeout(previous.timer);
     const attempt = (previous?.attempt ?? 0) + 1;
@@ -1493,10 +1547,10 @@ export class SyncDaemon {
       const entry = this.unansweredCreates.get(key);
       if (entry?.timer !== timer) return;
       this.unansweredCreates.delete(key);
-      if (this.fileWriter.getGuidByPath(key) || !this.ipc.isConnected()) return;
-      const text = readFileIfExists(key);
+      if (this.fileWriter.getGuidByPath(resolved) || !this.ipc.isConnected()) return;
+      const text = readFileIfExists(resolved);
       if (text === undefined) return;
-      const relative = path.relative(this.fileWriter.getBaseDir(), key);
+      const relative = path.relative(this.fileWriter.getBaseDir(), resolved);
       if (attempt >= SyncDaemon.CREATE_ATTEMPTS) {
         log.error(`Studio never answered the create of ${relative} (${attempt} tries): it has no instance the sync knows`);
         return;
@@ -1504,7 +1558,7 @@ export class SyncDaemon {
       log.warn(`Studio did not answer the create of ${relative}; sending it again`);
       // Kept without a timer so the add below counts this as the next try
       this.unansweredCreates.set(key, { attempt });
-      this.handleFileAdd(key, text);
+      this.handleFileAdd(resolved, text);
       if (!this.unansweredCreates.get(key)?.timer) this.unansweredCreates.delete(key);
     }, SyncDaemon.createAnswerMs);
     this.unansweredCreates.set(key, { attempt, timer });
@@ -1519,6 +1573,21 @@ export class SyncDaemon {
     const guid = this.fileWriter.getGuidByPath(filePath);
 
     if (guid) {
+      // On case-insensitive Windows NTFS, a late unlink echo for the old casing after a Studio
+      // case-only rename resolves to the same guid even though the renamed file is still on disk.
+      if (process.platform === "win32") {
+        const mapped = this.fileWriter.getMapping(guid);
+        if (mapped && path.resolve(mapped.filePath) !== path.resolve(filePath) && fs.existsSync(mapped.filePath)) {
+          try {
+            if (path.basename(fs.realpathSync.native(mapped.filePath)) === path.basename(mapped.filePath)) {
+              log.debug(`Ignoring stale old-casing unlink echo for ${filePath} (live at ${mapped.filePath})`);
+              return;
+            }
+          } catch {
+            // fall through to normal delete handling
+          }
+        }
+      }
       // Tracked script: buffer the delete so a matching file creation can turn
       // it into an instance move instead of a destructive delete+recreate.
       // Without this, Studio's Destroy() would cascade and destroy every
@@ -1717,9 +1786,9 @@ export class SyncDaemon {
 
   /** Quack: a script file this daemon maps lives somewhere under the folder */
   private mappedUnder(dirPath: string): boolean {
-    const prefix = path.resolve(dirPath) + path.sep;
+    const prefix = pathKey(dirPath) + path.sep;
     for (const mapping of this.fileWriter.getAllMappings().values()) {
-      if (path.resolve(mapping.filePath).startsWith(prefix)) return true;
+      if (pathKey(mapping.filePath).startsWith(prefix)) return true;
     }
     return false;
   }
@@ -1850,9 +1919,9 @@ export class SyncDaemon {
       const full = path.resolve(base, file);
       const text = readFileIfExists(full);
       if (text === undefined || this.fileWriter.getGuidByPath(full)) continue;
-      const previous = this.unansweredCreates.get(full);
+      const previous = this.unansweredCreates.get(pathKey(full));
       if (previous?.timer) clearTimeout(previous.timer);
-      this.unansweredCreates.delete(full);
+      this.unansweredCreates.delete(pathKey(full));
       log.info(`Sending the create of ${file} again (quack wait --fix)`);
       this.handleFileAdd(full, text);
     }
@@ -1900,7 +1969,7 @@ export class SyncDaemon {
       }
       for (const entry of entries) {
         const full = path.resolve(dir, entry.name);
-        onDisk.add(full);
+        onDisk.add(pathKey(full));
         if (entry.isDirectory()) walk(full);
       }
     };
@@ -1910,7 +1979,7 @@ export class SyncDaemon {
     // under its ancestor's, so nothing below can be there. Computing all ~260k paths cost 1.4 s.
     const visit = (node: TreeNode): void => {
       for (const child of node.children.values()) {
-        if (!onDisk.has(path.resolve(this.fileWriter.getFilePath(child)))) continue;
+        if (!onDisk.has(pathKey(this.fileWriter.getFilePath(child)))) continue;
         this.recordInode(child);
         visit(child);
       }
@@ -2040,14 +2109,15 @@ export class SyncDaemon {
     // parent would wrongly cascade-delete this already-moved subtree.
     const destinationParent = this.nodesAtDiskPath(newSegments.slice(0, -1)).find((n) => n.className !== "DataModel");
 
-    // Reflect the move in the tree so descendant paths are recalculated. This
-    // also arms the backstop for any descendant instances that moved along.
+    // Reflect the move in the tree so descendant paths are recalculated. Pass null (not
+    // undefined) when the destination folder is not in the tree yet, so the node detaches from
+    // its old parent instead of staying attached and getting cascade-deleted with it.
     this.tree.updateInstance({
       guid,
       className: newClassName ?? node?.className ?? "Folder",
       name: newName,
       path: newSegments,
-      parentGuid: destinationParent?.guid,
+      parentGuid: destinationParent?.guid ?? (null as unknown as string),
       source: classChanged ? source : undefined,
     });
 
@@ -2456,7 +2526,7 @@ export class SyncDaemon {
     const mapped = new Set<string>();
 
     for (const mapping of this.fileWriter.getAllMappings().values()) {
-      mapped.add(path.resolve(mapping.filePath));
+      mapped.add(pathKey(mapping.filePath));
     }
 
     let removedFiles: string[] = [];
@@ -2469,24 +2539,15 @@ export class SyncDaemon {
         if (entry.isDirectory()) {
           walk(fullPath);
         } else {
-          if (!mapped.has(path.resolve(fullPath))) {
+          if (!mapped.has(pathKey(fullPath))) {
             if (countOnly) {
               removedFiles.push(entry.name);
               continue;
             }
-            try {
-              let before: string | undefined;
-              try {
-                before = fs.readFileSync(fullPath, "utf-8");
-              } catch {
-                before = undefined;
-              }
-              fs.unlinkSync(fullPath);
-              // Studio's place has no such script: the removal is Studio's side reaching the disk
-              this.studioWrites.record(this.syncRelative(fullPath), null, before);
+            // Through fileWriter.deleteFilePath so the watcher suppresses the unlink echo (no
+            // spurious delete-by-path to Studio), noteRemoved remembers it, and studioWrites notes it
+            if (this.fileWriter.deleteFilePath(fullPath)) {
               removedFiles.push(entry.name);
-            } catch (error) {
-              log.warn("Failed to delete orphan file:", fullPath, error);
             }
           }
         }

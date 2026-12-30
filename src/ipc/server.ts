@@ -730,6 +730,13 @@ export class IPCServer {
     client.send(JSON.stringify(busy), () => client.close());
   }
 
+  /** Gracefully closes the active Studio socket after queued messages have been sent */
+  public closeClient(): void {
+    const client = this.client;
+    if (!client || client.readyState !== WebSocket.OPEN) return;
+    client.close();
+  }
+
   /**
    * Close the server
    */
