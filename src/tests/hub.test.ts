@@ -1066,3 +1066,73 @@ test("a daemon that stopped answering its /status is not shown connected", { tim
     }
   });
 });
+
+test("hub adoption deduplicates two legacy places pointing to the same folder and matches Windows folder casing", { timeout: 60000 }, async () => {
+  await withHub({ "111": "GameA" }, async ({ hub, port, folders, registryFile }) => {
+    const folder = folders["111"];
+    const s1 = studioWith(port, 111, "OnlyInA", { session: "s1" });
+    await waitFor(() => fs.existsSync(path.join(folder, "sync", "ServerStorage", "OnlyInA.luau")));
+    const origPid = (await sessionsOf(port))[0].daemonPid;
+    s1.ws.terminate();
+
+    // Legacy registry had two places pointing at the exact same folder (and different casing on Windows)
+    const reg = JSON.parse(fs.readFileSync(registryFile, "utf8"));
+    reg.places["222"] = { folder: process.platform === "win32" ? folder.toLowerCase() : folder, name: "LegacyTwin" };
+    saveRegistry(registryFile, reg);
+
+    // Handoff to a new hub with a different daemonBuild (simulates an app update):
+    // must adopt/replace the daemon ONCE, leaving no orphan daemon and only 1 session for that folder
+    await hub.stop({ handoff: true });
+    const hub2 = new QuackHub({
+      port,
+      registryFile,
+      daemonCli: path.join(here, "..", "cli.js"),
+      daemonBuild: "new-build-check",
+      log: () => {},
+    });
+    try {
+      await hub2.start();
+      await waitFor(async () => {
+        const list = hub2.listSessions();
+        return list.length === 1 && list[0].daemonPid !== origPid;
+      }, 20000);
+      // Wait briefly to make sure a second replacement does not appear
+      await new Promise((r) => setTimeout(r, 500));
+      const list = hub2.listSessions();
+      assert.equal(list.length, 1, `expected 1 adopted/replaced session, got ${JSON.stringify(list)}`);
+      assert.equal(list[0].placeId, "111", "lock's placeId identifies which place owns the daemon");
+    } finally {
+      await hub2.stop();
+    }
+  });
+});
+
+test("wrong-place snapshot refusal closes the refused Studio socket so the right place can connect", { timeout: 60000 }, async () => {
+  await withHub({ "111": "GameA" }, async ({ port, folders }) => {
+    const folder = folders["111"];
+    const s1 = studioWith(port, 111, "ScriptA", { session: "s1" });
+    await waitFor(() => fs.existsSync(path.join(folder, "sourcemap.json")));
+    s1.ws.terminate();
+    await waitFor(async () => (await sessionsOf(port))[0]?.studioConnected === false);
+
+    // Connect a Studio that lies in handshake (111) or reaches daemon and sends snapshot with wrong placeId (222),
+    // and deliberately DOES NOT close its own socket on daemonBusy
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    const received: any[] = [];
+    let closed = false;
+    ws.on("open", () => {
+      ws.send(JSON.stringify({ type: "handshakeStudio", version: "1.0.0", placeId: 111, placeName: "Wrong", session: "s2" }));
+    });
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      received.push(msg);
+      if (msg.type === "requestSnapshot") {
+        ws.send(JSON.stringify({ type: "fullSnapshot", placeId: 222, data: [] }));
+      }
+    });
+    ws.on("close", () => { closed = true; });
+    await waitFor(() => received.some((m) => m.type === "daemonBusy"));
+    await waitFor(() => closed, 5000);
+    assert.equal(closed, true, "daemon must close the refused Studio socket after daemonBusy");
+  });
+});
