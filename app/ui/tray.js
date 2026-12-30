@@ -7,6 +7,7 @@ let settings = { hubPort: 3826 };
 let last = { online: false };
 let renderedKey = "";
 let dirty = true;
+let pausing = false;
 
 const list = document.getElementById("list");
 const pause = document.getElementById("pause");
@@ -48,7 +49,7 @@ function render(force = false) {
   document.getElementById("port").textContent = t("hubPort", { port: settings.hubPort });
   list.replaceChildren();
   const state = last.state;
-  pause.disabled = !last.online;
+  pause.disabled = !last.online || pausing;
   pause.textContent = state?.paused ? t("resume") : t("pauseAll");
 
   if (!last.online) {
@@ -85,12 +86,16 @@ function fit() {
 document.getElementById("open").addEventListener("click", () => show(null, null, null));
 document.getElementById("quit").addEventListener("click", () => invoke("quit"));
 pause.addEventListener("click", async () => {
+  if (pausing) return;
+  pausing = true;
   pause.disabled = true;
   try {
     await api.post("/api/pause", { paused: !last.state?.paused });
   } catch (error) {
-    pause.disabled = !last.online;
     toast(t("error", { e: error }), true);
+  } finally {
+    pausing = false;
+    pause.disabled = !last.online;
   }
 });
 document.addEventListener("keydown", (event) => {
@@ -111,6 +116,7 @@ await start({
 await listen("tray-shown", () => {
   // The last click's focus ring would otherwise greet the next opening
   document.activeElement?.blur();
+  pause.disabled = !last.online || pausing;
   if (dirty) render(true);
   else fit();
 });

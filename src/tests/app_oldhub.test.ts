@@ -81,7 +81,7 @@ test("app: with an app update waiting, the restart lines name Install and restar
   // restarts the hub anyway), yet both lines still said to use Restart hub at the top
   const { restartLine } = await loadOldHub();
   const tt = (k: string, v: Record<string, unknown> = {}) => `${k}${Object.keys(v).length ? JSON.stringify(v) : ""}`;
-  for (const [key, update] of [["gameNeedsRestart", "gameNeedsUpdate"], ["errorsLinkedNeedsRestart", "errorsLinkedNeedsUpdate"]]) {
+  for (const [key, update] of [["gameNeedsRestart", "gameNeedsUpdate"], ["errorsLinkedNeedsRestart", "errorsLinkedNeedsUpdate"], ["cpNeedsRestart", "cpNeedsUpdate"]]) {
     assert.equal(restartLine(key, null, tt), `${key}{"restart":"restartHub"}`);
     assert.equal(restartLine(key, undefined, tt), `${key}{"restart":"restartHub"}`);
     assert.equal(restartLine(key, "1.0.41", tt), `${update}{"install":"installUpdate"}`);
@@ -95,7 +95,7 @@ test("app: with an app update waiting, the restart lines name Install and restar
   // Both languages: the button's own name, the restart said, never Restart hub, no em dash
   const i18n = read("ui/i18n.js");
   const pt = i18n.indexOf("\n  pt: {");
-  for (const key of ["gameNeedsUpdate", "errorsLinkedNeedsUpdate"]) {
+  for (const key of ["gameNeedsUpdate", "errorsLinkedNeedsUpdate", "cpNeedsUpdate"]) {
     const lines = [...i18n.matchAll(new RegExp(`^ {4}${key}: "(.*)",$`, "gm"))];
     assert.equal(lines.length, 2, `${key} in English and Portuguese`);
     assert.ok(lines[0].index! < pt && lines[1].index! > pt);
@@ -140,7 +140,7 @@ test("app: Settings and Analysis use the gates, Register sends the id, and the h
   assert.match(main, /api\.post\("\/api\/registry", \{ placeId, folder: folder \?\? "",/);
   // An older hub has no /api/folder-place either: the question is skipped, not the registration
   assert.match(main, /api\.get\(`\/api\/folder-place\?[^`]*`\)\);\s*\} catch \{/);
-  assert.match(main, /const lacks = \[GAME_INFO, LINKED_ERRORS\]\.filter\(\(c\) => hubLacks\(state\(\), c\)\)\.join\(\);\n {2}const key = `[^`]*\$\{lacks\}`;/);
+  assert.match(main, /const lacks = \[GAME_INFO, LINKED_ERRORS, CLOUD_POLICY\]\.filter\(\(c\) => hubLacks\(state\(\), c\)\)\.join\(\);\n {2}const key = `[^`]*\$\{lacks\}`;/);
 
   const stub = read("harness/stub.js");
   assert.match(stub, /state\.capabilities = state\.capabilities\.filter\(\(c\) => c !== "game-info" && c !== "linked-errors"\)/);

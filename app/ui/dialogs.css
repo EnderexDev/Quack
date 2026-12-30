@@ -87,6 +87,9 @@
 .option.take span { color: var(--muted); }
 .option.take:hover { background: color-mix(in srgb, var(--bad) 10%, transparent); border-color: color-mix(in srgb, var(--bad) 30%, transparent); }
 
+/* Asking before moving a folder to another place: over #choice (20), under #approval (30) */
+#movePlace { z-index: 25; }
+
 /* A write to the live game waiting for an answer: over every other dialog */
 #approval { z-index: 30; }
 .dialog.approval { width: min(40rem, calc(100vw - 2rem)); overflow: hidden; }

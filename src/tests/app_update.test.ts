@@ -137,5 +137,6 @@ test("no hub starts once the app quits", () => {
   assert.match(spawn, /claim_hub_slot\(&shared\.hub, &shared\.quitting\)/, "the poll's start goes through the slot");
   assert.doesNotMatch(spawn, /shared\.hub\.lock\(\)/, "no start takes the slot around the flag");
   const restart = main.slice(main.indexOf("fn restart_hub_now("), main.indexOf("async fn restart_hub("));
-  assert.ok(restart.indexOf("quitting.load(") >= 0 && restart.indexOf("quitting.load(") < restart.indexOf(".take()"), "a restart while quitting keeps the old hub the app's, for the quit to stop");
+  const replaceAt = restart.indexOf(".replace(");
+  assert.ok(restart.indexOf("quitting.load(") >= 0 && replaceAt >= 0 && restart.indexOf("quitting.load(") < replaceAt, "a restart while quitting keeps the old hub the app's, for the quit to stop");
 });

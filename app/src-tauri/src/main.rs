@@ -429,8 +429,11 @@ fn hub_call(port: u16, method: &str, path: &str, body: Option<&Value>) -> Result
 fn hub_timeout(path: &str) -> Duration {
     match path.split(['?', '#']).next().unwrap_or(path) {
         "/api/queue/unstick" => Duration::from_secs(45),
-        // Roblox's public web, three reads of 3 s at most in a row (src/cloud/gameInfo.ts)
+        // Cloud policy may look up several games sequentially; AI check runs CLI auth probes (20 s)
+        "/api/cloud-policy" => Duration::from_secs(60),
+        "/api/ai" => Duration::from_secs(25),
         "/api/game-info" => Duration::from_secs(12),
+        "/api/production-errors/link" | "/api/production-errors/check" | "/api/registry" => Duration::from_secs(15),
         _ => Duration::from_secs(5),
     }
 }
@@ -567,50 +570,56 @@ fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, 
         Some(id) => return Err(format!("the editor {id} was not found")),
     };
     let shared = app.state::<Shared>();
-    let settings = {
-        let mut settings = shared.settings.lock().unwrap();
-        if let Some(language) = language {
-            if language != "en" && language != "pt" {
-                return Err("language must be en or pt".into());
-            }
-            settings.language = language;
+    let mut settings = shared.settings.lock().unwrap();
+    if let Some(language) = language {
+        if language != "en" && language != "pt" {
+            return Err("language must be en or pt".into());
         }
-        if let Some(notify) = notify {
-            settings.notify = notify;
+        settings.language = language;
+    }
+    if let Some(notify) = notify {
+        settings.notify = notify;
+    }
+    if let Some(version) = rule_seen {
+        if version.len() > 32 || !version.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("rule_seen must be a rule version".into());
         }
-        if let Some(version) = rule_seen {
-            if version.len() > 32 || !version.chars().all(|c| c.is_ascii_alphanumeric()) {
-                return Err("rule_seen must be a rule version".into());
-            }
-            settings.rule_seen = Some(version);
-        }
-        if let Some(editor) = editor {
-            settings.editor = editor;
-        }
-        if let Some(ids) = ai_targets {
-            settings.ai_targets = Some(ids);
-        }
-        if let Some(done) = onboarded {
-            settings.onboarded = done;
-        }
-        // A Studio was seen running the plugin this app installed: the reopen ask is over
-        if plugin_loaded == Some(true) {
-            settings.plugin_changed = None;
-            settings.plugin_changed_at = None;
-        }
-        settings.clone()
-    };
+        settings.rule_seen = Some(version);
+    }
+    if let Some(editor) = editor {
+        settings.editor = editor;
+    }
+    if let Some(ids) = ai_targets {
+        settings.ai_targets = Some(ids);
+    }
+    if let Some(done) = onboarded {
+        settings.onboarded = done;
+    }
+    // A Studio was seen running the plugin this app installed: the reopen ask is over
+    if plugin_loaded == Some(true) {
+        settings.plugin_changed = None;
+        settings.plugin_changed_at = None;
+    }
+    // Write while holding the settings lock so concurrent writers cannot overwrite newer state
     save_settings(&app, &settings)?;
-    Ok(settings)
+    Ok(settings.clone())
 }
 
-/** Writes the settings file and tells every window the new settings */
+/** Atomically writes the settings file and tells every window the new settings */
 fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     let shared = app.state::<Shared>();
     if let Some(dir) = shared.settings_file.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    fs::write(&shared.settings_file, serde_json::to_string_pretty(settings).unwrap()).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(settings).unwrap();
+    let temp = shared.settings_file.with_extension(format!("json.{}.tmp", std::process::id()));
+    let write_res = fs::write(&temp, &json)
+        .and_then(|_| fs::rename(&temp, &shared.settings_file))
+        .or_else(|_| {
+            let _ = fs::remove_file(&temp);
+            fs::write(&shared.settings_file, &json)
+        });
+    write_res.map_err(|e| e.to_string())?;
     let _ = app.emit("settings", settings);
     Ok(())
 }
@@ -697,19 +706,28 @@ fn restart_hub_now(app: &AppHandle) -> Result<(), String> {
     if shared.quitting.load(Ordering::SeqCst) {
         return Err("Quack is quitting".into());
     }
-    // The old hub is no longer this app's to watch: its exit is expected, not a crash to answer
-    let old = shared.hub.lock().unwrap().take();
-    // The new hub gets ready while the old one still serves, then asks it to step down and takes
-    // the port the moment it is free (it adopts the daemons: no Studio drops)
-    *shared.last_spawn.lock().unwrap() = None;
-    spawn_hub_with(app, true);
-    if let Some(mut child) = old {
+    let settings = shared.settings.lock().unwrap().clone();
+    // Hold the hub slot across spawn so poll_loop cannot race in with takeover = false, and so
+    // a failed spawn leaves the healthy old hub and its approval token untouched
+    let mut slot = shared.hub.lock().unwrap();
+    if shared.quitting.load(Ordering::SeqCst) {
+        return Err("Quack is quitting".into());
+    }
+    let token = approval::new_token().map_err(|e| format!("Could not make the approval token: {e}"))?;
+    let child = start_hub_process(&settings, &hub_entry(app, &settings), true, &token)
+        .map_err(|e| format!("Could not start the hub: {e}"))?;
+    *shared.last_spawn.lock().unwrap() = Some(Instant::now());
+    let old = slot.replace(child);
+    drop(slot);
+    remember_token(&token);
+    *shared.approval_token.lock().unwrap() = Some(token);
+    if let Some(mut old_child) = old {
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(15);
-            while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            while Instant::now() < deadline && matches!(old_child.try_wait(), Ok(None)) {
                 thread::sleep(Duration::from_millis(100));
             }
-            let _ = child.kill();
+            let _ = old_child.kill();
         });
     }
     Ok(())
@@ -846,23 +864,30 @@ fn early_update_takeover(settings: &Settings) -> Option<(Child, String)> {
     }
     let marker = update_marker();
     let text = fs::read_to_string(&marker).ok()?;
-    let _ = fs::remove_file(&marker);
     let fresh = text.trim().parse::<u64>().is_ok_and(|at| unix_now().saturating_sub(at) < UPDATE_RESTART_WINDOW_SECS);
     if !fresh {
+        let _ = fs::remove_file(&marker);
         return None;
     }
     // resources/ sits next to the executable in an install (what resource_dir gives later)
     let hub_dir = std::env::current_exe().ok()?.parent()?.join("resources").join("hub");
     let build = fs::read_to_string(hub_dir.join("BUILD")).ok()?.trim().to_string();
     let entry = settings.hub_entry.as_deref().filter(|e| !e.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| hub_dir.join("hub.mjs"));
+    // Keep the marker if the hub is temporarily busy or spawning fails, so finish_update's 30 s
+    // retry fallback can still complete the restart
     match hub_call(settings.hub_port, "GET", "/api/state", None) {
-        Ok(state) if state["build"].as_str() != Some(build.as_str()) => {
+        Ok(state) if state["build"].as_str() == Some(build.as_str()) => {
+            let _ = fs::remove_file(&marker);
+            None
+        }
+        Ok(_) => {
             let token = approval::new_token().ok()?;
             let child = start_hub_process(settings, &without_verbatim(entry), true, &token).ok()?;
+            let _ = fs::remove_file(&marker);
             remember_token(&token);
             Some((child, token))
         }
-        _ => None,
+        Err(_) => None,
     }
 }
 
@@ -1061,16 +1086,15 @@ fn install_plugin(app: &AppHandle) {
         Ok(PluginInstall::Updated) => {
             let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
             let shared = app.state::<Shared>();
-            let noted = {
+            let pt = {
                 let mut settings = shared.settings.lock().unwrap();
-                note_plugin_install(&mut settings, &PluginInstall::Updated, &version, now_ms).then(|| settings.clone())
-            };
-            if let Some(settings) = noted {
-                if let Err(error) = save_settings(app, &settings) {
-                    eprintln!("Could not save the plugin install in the settings: {error}");
+                if note_plugin_install(&mut settings, &PluginInstall::Updated, &version, now_ms) {
+                    if let Err(error) = save_settings(app, &settings) {
+                        eprintln!("Could not save the plugin install in the settings: {error}");
+                    }
                 }
-            }
-            let pt = app.state::<Shared>().settings.lock().unwrap().language == "pt";
+                settings.language == "pt"
+            };
             let body = if pt {
                 "Plugin atualizado. Reabra os places no Studio pra carregar."
             } else {
@@ -2683,6 +2707,26 @@ mod tests {
         // A pick that was uninstalled since falls back to the one used last
         assert_eq!(order(Some("sublime_text"))[0], "zed");
     }
+
+    #[test]
+    fn slow_hub_routes_get_longer_timeouts_and_offline_clears_approval_flash() {
+        assert_eq!(hub_timeout("/api/cloud-policy"), Duration::from_secs(60));
+        assert_eq!(hub_timeout("/api/ai?refresh=1"), Duration::from_secs(25));
+        assert_eq!(hub_timeout("/api/game-info?placeId=123"), Duration::from_secs(12));
+        assert_eq!(hub_timeout("/api/production-errors/check"), Duration::from_secs(15));
+        assert_eq!(hub_timeout("/api/registry"), Duration::from_secs(15));
+        assert_eq!(hub_timeout("/api/state"), Duration::from_secs(5));
+
+        let mut watch = ApprovalWatch::default();
+        let state = json!({ "capabilities": ["approvals"], "approvals": 1, "startedAt": 1 });
+        let list = json!({ "approvals": [{ "id": "x", "title": "Quack: set" }], "answerable": true });
+        assert_eq!(watch.poll(&state, Some("t"), |_| Ok(list.clone())).len(), 1);
+        assert!(watch.is_waiting("x"));
+        // Hub goes offline while an approval was pending: must report just_emptied so the taskbar flash clears
+        watch.poll(&Value::Null, Some("t"), |_| panic!("no read while offline"));
+        assert!(watch.just_emptied());
+        assert!(!watch.is_waiting("x"));
+    }
 }
 
 /** Either button opens the panel, on release, like the taskbar's own icons */
@@ -2968,13 +3012,10 @@ fn clear_plugin_ask(app: &AppHandle, state: &Value) {
     }
     let installed = installed_plugin_version();
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let settings = {
-        let mut settings = shared.settings.lock().unwrap();
-        if !clear_loaded_plugin(&mut settings, state, installed.as_deref(), now_ms) {
-            return;
-        }
-        settings.clone()
-    };
+    let mut settings = shared.settings.lock().unwrap();
+    if !clear_loaded_plugin(&mut settings, state, installed.as_deref(), now_ms) {
+        return;
+    }
     let _ = save_settings(app, &settings);
 }
 
@@ -3158,13 +3199,14 @@ fn poll_loop(app: AppHandle) {
                     toasts.insert(id.to_string(), hold);
                 }
             }
-            if approvals.just_emptied() {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.request_user_attention(None);
-                }
-            }
         } else {
             prev_state = None;
+        }
+        // Clear the taskbar flash even if the hub went offline while an approval was pending
+        if approvals.just_emptied() {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.request_user_attention(None);
+            }
         }
         // An answered (or expired) write lets its toast's thread end now, not after the full wait
         toasts.retain(|id, _| approvals.is_waiting(id));

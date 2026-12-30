@@ -94,7 +94,7 @@ test("onboarding: the setting is saved by the app, the window opens and closes t
   assert.match(due, /onboardingDue\(ui\.settings, ui\.hub\)/);
   // Checked on every hub state and every settings change; a language change redraws the same step
   const startCall = main.slice(main.indexOf("await start({"));
-  assert.match(startCall, /onSettings:[\s\S]*if \(tour\.open\) renderOnboarding\(\);\n\s+else maybeOnboard\(\);[\s\S]*onState:[\s\S]*renderApproval\(\);\n\s+maybeOnboard\(\);/);
+  assert.match(startCall, /onSettings:[\s\S]*if \(tour\.open\) \{\n\s+if \(langChanged\) renderOnboarding\(\);\n\s+\} else maybeOnboard\(\);[\s\S]*onState:[\s\S]*renderApproval\(\);\n\s+maybeOnboard\(\);/);
   // Every way out of the tour goes through closeOnboarding: Skip, the last step's button, Esc
   const render = main.slice(main.indexOf("function renderOnboarding("), main.indexOf("// ---------- A connection waiting"));
   assert.match(render, /t\("obSkip"\)/);

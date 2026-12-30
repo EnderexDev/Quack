@@ -525,6 +525,8 @@ function renderAppUpdate() {
   if (key === appUpdateKey) return;
   appUpdateKey = key;
   bar.classList.toggle("hidden", !version);
+  // Keep #hubUpdate and [data-restart] lines in sync as soon as an app update arrives
+  renderUpdate();
   if (!version) return;
   const install = h("button", { class: "btn yellow chunk-bright press" }, installArmed ? t("installConfirm") : t("installUpdate"));
   install.disabled = installing;
@@ -743,7 +745,7 @@ function renderContent() {
   const games = ui.view === "settings" ? JSON.stringify(state()?.places.map((p) => [p.placeId, p.folder])) : "";
   // A hub left running by an older install lacks APIs the screens hide (oldhub.js): its restart
   // brings them, and the screen redraws with them
-  const lacks = [GAME_INFO, LINKED_ERRORS].filter((c) => hubLacks(state(), c)).join();
+  const lacks = [GAME_INFO, LINKED_ERRORS, CLOUD_POLICY].filter((c) => hubLacks(state(), c)).join();
   const key = `${ui.view}|${ui.placeId}|${ui.conflictId}|${getLanguage()}|${games}|${lacks}`;
   if (key === contentKey) return;
   contentKey = key;
@@ -1364,8 +1366,13 @@ async function renderQueue(target) {
         clearTimeout(armedTimer);
         armedTimer = setTimeout(() => {
           armed = false;
-          release.textContent = t("queueRelease");
-          release.classList.remove("armed");
+          if (release.isConnected) {
+            release.textContent = t("queueRelease");
+            release.classList.remove("armed");
+          } else {
+            lastQueueKey = "";
+            fill(true);
+          }
         }, 3000);
         return;
       }
@@ -1395,8 +1402,13 @@ async function renderQueue(target) {
           clearTimeout(unstickTimer);
           unstickTimer = setTimeout(() => {
             unstickArmed = false;
-            unstick.textContent = t("queueUnstick");
-            unstick.classList.remove("armed");
+            if (unstick.isConnected) {
+              unstick.textContent = t("queueUnstick");
+              unstick.classList.remove("armed");
+            } else {
+              lastQueueKey = "";
+              fill(true);
+            }
           }, 3000);
           return;
         }
@@ -1960,6 +1972,16 @@ function aiConnectDialog() {
         show(clients);
       }
     });
+    const onKey = (event) => {
+      if (event.key !== "Escape" || busy || document.getElementById("approval") || document.getElementById("movePlace")) return;
+      event.preventDefault();
+      close(null);
+    };
+    const closeOrig = close;
+    close = (value) => {
+      document.removeEventListener("keydown", onKey);
+      closeOrig(value);
+    };
     cancel.addEventListener("click", () => close(null));
     dialog = h("div", { id: "aiConnect", class: "overlay" },
       h("div", { class: "card chunk dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "aiConnectTitle" },
@@ -1970,15 +1992,10 @@ function aiConnectDialog() {
         h("p", {}, t("aiPickNote")),
         list,
         h("div", { class: "dlg-foot" }, h("p", { class: "dlg-hint" }, t("aiPickKeep")), cancel, go)));
-    dialog.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !busy) {
-        event.preventDefault();
-        close(null);
-      }
-    });
+    document.addEventListener("keydown", onKey);
     document.body.append(dialog);
     popIn(dialog.firstChild);
-    cancel.focus();
+    if (!document.getElementById("approval")) cancel.focus();
     invoke("ai_clients", { connect: false })
       .then((result) => {
         if (result?.error && !Array.isArray(result.clients)) throw new Error(result.error);
@@ -1987,7 +2004,7 @@ function aiConnectDialog() {
           if (c.installed && (saved ? saved.has(c.id) : !c.id.includes(":"))) picked.add(c.id);
         }
         show(result.clients);
-        go.focus();
+        if (dialog.isConnected && !document.getElementById("approval")) go.focus();
       })
       .catch((error) => {
         list.replaceChildren(h("p", { class: "note bad" }, String(error?.message ?? error)));
@@ -2557,7 +2574,11 @@ async function renderSettings(target) {
     }
   });
   const save = h("button", { class: "btn light press" }, t("save"));
+  let saving = false;
   save.addEventListener("click", async () => {
+    if (saving) return;
+    saving = true;
+    save.disabled = true;
     try {
       // The id of a pasted link, read here: a hub left running by an older install takes only an
       // id. Text that is neither goes as typed, for the hub's own refusal
@@ -2573,6 +2594,9 @@ async function renderSettings(target) {
       renderContent();
     } catch (error) {
       fail(error);
+    } finally {
+      saving = false;
+      save.disabled = false;
     }
   });
 
@@ -3005,6 +3029,9 @@ document.addEventListener("keydown", (event) => {
 // ---------- A connection waiting for the user's choice ----------
 
 let choiceShown = null;
+let setupGen = 0;
+let moveAsking = false;
+let cancelChoiceMove = null;
 
 /** The last two folders of a path, the part people recognise */
 const shortFolder = (folder) => String(folder).split(/[\\/]/).filter(Boolean).slice(-2).join("\\");
@@ -3015,63 +3042,75 @@ const lastFolder = (folder) => String(folder).split(/[\\/]/).filter(Boolean).pop
  * new place's. Answers what the registration adds ({} when the folder is nobody's), or null when
  * the user keeps the folder where it is.
  */
-async function askMove(placeId, name, folder) {
+async function askMove(placeId, name, folder, { fromChoice = false } = {}) {
+  if (moveAsking || document.getElementById("movePlace")) return null;
+  moveAsking = true;
   let others = [];
   try {
-    if (folder) ({ others } = await api.get(`/api/folder-place?${new URLSearchParams({ placeId, folder })}`));
-  } catch {
-    // A hub left running by an older install has no such path, and a bad id or folder gets its
-    // own refusal from the registration
-  }
-  if (!others?.length) return {};
+    try {
+      if (folder) ({ others } = await api.get(`/api/folder-place?${new URLSearchParams({ placeId, folder })}`));
+    } catch {
+      // A hub left running by an older install has no such path, and a bad id or folder gets its
+      // own refusal from the registration
+    }
+    if (fromChoice && !document.getElementById("choice")) return null;
+    if (!others?.length) return {};
 
-  const place = name || placeId;
-  const old = others.map((o) => o.name || `place ${o.placeId}`).join(", ");
-  return new Promise((resolve) => {
-    const before = document.activeElement;
-    const answer = (value) => {
-      document.removeEventListener("keydown", onKey, true);
-      dialog.remove();
-      before?.focus?.();
-      resolve(value);
-    };
-    // Esc keeps the folder, and closes only this dialog
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      answer(null);
-    };
-    const option = (cls, title, effect, value) => h("button", { class: `option chunk press ${cls}`, onclick: () => answer(value) },
-      h("b", {}, title), h("span", {}, effect));
-    const keep = option("keep", t("moveKeep"), t("moveKeepEffect"), null);
-    const go = option("take", t("moveGo"), t("moveGoEffect", { old }), { move: true });
-    const party = (tag, cls, title, detail) => h("div", { class: `party ${cls}` },
-      h("span", { class: "label" }, tag), h("b", {}, title), h("span", { class: "mono muted" }, detail));
-    const dialog = h("div", { id: "movePlace", class: "overlay" },
-      h("div", { class: "card chunk dialog wide", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "moveTitle" },
-        h("div", { class: "dlg-head" },
-          h("div", { class: "grow" },
-            h("span", { class: "label" }, t("moveLabel")),
-            h("h2", { class: "display", id: "moveTitle" }, t("moveTitle")))),
-        h("div", { class: "parties" },
-          party(t("moveFrom"), "current", old, others.map((o) => `place ${o.placeId}`).join(", ")),
-          h("span", { class: "arrow" }, "→"),
-          h("div", { class: "party folder" },
-            h("span", { class: "label" }, t("folderLabel")),
-            h("b", { class: "display" }, lastFolder(folder)),
-            h("span", { class: "mono muted", title: folder }, shortFolder(folder))),
-          h("span", { class: "arrow" }, "→"),
-          party(t("moveTo"), "new", place, `place ${placeId}`)),
-        h("p", {}, t("moveText", { place, old })),
-        // The risky answer first, the main one last on the right with the focus, as in the choice
-        h("div", { class: "options" }, go, keep),
-        h("p", { class: "note center" }, t("moveNote"))));
-    document.addEventListener("keydown", onKey, true);
-    document.body.append(dialog);
-    popIn(dialog.firstChild);
-    keep.focus();
-  });
+    const place = name || placeId;
+    const old = others.map((o) => o.name || `place ${o.placeId}`).join(", ");
+    return await new Promise((resolve) => {
+      const before = document.activeElement;
+      let settled = false;
+      const answer = (value) => {
+        if (settled) return;
+        settled = true;
+        if (fromChoice) cancelChoiceMove = null;
+        document.removeEventListener("keydown", onKey, true);
+        dialog.remove();
+        if (before?.isConnected && !document.getElementById("approval")) before.focus?.();
+        resolve(value);
+      };
+      if (fromChoice) cancelChoiceMove = () => answer(null);
+      // Esc keeps the folder, and closes only this dialog — never steals Esc from #approval above it
+      const onKey = (event) => {
+        if (event.key !== "Escape" || document.getElementById("approval")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        answer(null);
+      };
+      const option = (cls, title, effect, value) => h("button", { class: `option chunk press ${cls}`, onclick: () => answer(value) },
+        h("b", {}, title), h("span", {}, effect));
+      const keep = option("keep", t("moveKeep"), t("moveKeepEffect"), null);
+      const go = option("take", t("moveGo"), t("moveGoEffect", { old }), { move: true });
+      const party = (tag, cls, title, detail) => h("div", { class: `party ${cls}` },
+        h("span", { class: "label" }, tag), h("b", {}, title), h("span", { class: "mono muted" }, detail));
+      const dialog = h("div", { id: "movePlace", class: "overlay" },
+        h("div", { class: "card chunk dialog wide", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "moveTitle" },
+          h("div", { class: "dlg-head" },
+            h("div", { class: "grow" },
+              h("span", { class: "label" }, t("moveLabel")),
+              h("h2", { class: "display", id: "moveTitle" }, t("moveTitle")))),
+          h("div", { class: "parties" },
+            party(t("moveFrom"), "current", old, others.map((o) => `place ${o.placeId}`).join(", ")),
+            h("span", { class: "arrow" }, "→"),
+            h("div", { class: "party folder" },
+              h("span", { class: "label" }, t("folderLabel")),
+              h("b", { class: "display" }, lastFolder(folder)),
+              h("span", { class: "mono muted", title: folder }, shortFolder(folder))),
+            h("span", { class: "arrow" }, "→"),
+            party(t("moveTo"), "new", place, `place ${placeId}`)),
+          h("p", {}, t("moveText", { place, old })),
+          // The risky answer first, the main one last on the right with the focus, as in the choice
+          h("div", { class: "options" }, go, keep),
+          h("p", { class: "note center" }, t("moveNote"))));
+      document.addEventListener("keydown", onKey, true);
+      document.body.append(dialog);
+      popIn(dialog.firstChild);
+      if (!document.getElementById("approval")) keep.focus();
+    });
+  } finally {
+    moveAsking = false;
+  }
 }
 
 /**
@@ -3079,6 +3118,7 @@ async function askMove(placeId, name, folder) {
  * Documents\Dev named after the place. Registering it is what the Studio waits for.
  */
 async function renderSetup(choice) {
+  const token = ++setupGen;
   const place = choice.placeName || choice.placeId;
   let roots = [];
   let found = { existing: [], folderName: place };
@@ -3090,7 +3130,7 @@ async function renderSetup(choice) {
   } catch (error) {
     fail(error);
   }
-  if (choiceShown !== choice.id) return;
+  if (choiceShown !== choice.id || token !== setupGen) return;
 
   const options = [
     ...found.existing.map((folder) => ({ kind: "existing", folder })),
@@ -3128,18 +3168,25 @@ async function renderSetup(choice) {
 
   let dialog;
   const go = h("button", { class: "btn yellow chunk-bright press" }, t("setupGo"));
+  let submitting = false;
   go.addEventListener("click", async () => {
+    if (submitting) return;
+    submitting = true;
+    go.disabled = true;
     const option = options[selected];
     const folder = option.folder.trim();
     try {
-      const move = await askMove(choice.placeId, place, folder);
-      if (!move) return;
+      const move = await askMove(choice.placeId, place, folder, { fromChoice: true });
+      if (!move || !dialog.isConnected) return;
       if (option.kind === "new") await invoke("make_folder", { path: folder });
       await api.post("/api/registry", { placeId: choice.placeId, folder, name: place, ...move });
       toast(t("setupDone", { place }));
       dialog.remove();
     } catch (error) {
       fail(error);
+    } finally {
+      submitting = false;
+      go.disabled = false;
     }
   });
   const cancel = h("button", { class: "btn ghost press" }, t("cancel"));
@@ -3175,6 +3222,7 @@ async function renderSetup(choice) {
 function renderChoice() {
   const choice = ui.hub.online ? state()?.pending?.[0] : undefined;
   if (choice?.id === choiceShown) return;
+  cancelChoiceMove?.();
   document.getElementById("choice")?.remove();
   choiceShown = choice?.id ?? null;
   if (!choice) return;
@@ -3346,23 +3394,28 @@ await listen("navigate", (event) => {
   const { placeId, view, id } = event.payload;
   if (view === "register") return openRegister(state()?.refused.find((r) => r.placeId === id) ?? null);
   if (placeId) ui.placeId = placeId;
-  show(view ?? (ui.view === "settings" ? "output" : ui.view));
+  const nextView = view ?? (ui.view === "settings" ? "output" : ui.view);
+  show(nextView, view == null && nextView === "conflict" ? ui.conflictId : null);
 });
 await start({
   onSettings: (settings) => {
+    const langChanged = ui.settings.language !== settings.language;
     ui.settings = settings;
     contentKey = "";
     renderMain();
     // The editor picked changes which one opens first
     loadEditors();
-    // An open dialog is redrawn in the new language
-    choiceShown = null;
-    renderChoice();
-    approvalShown = null;
-    renderApproval();
+    // Redraw open dialogs only when the language actually changed, never on background saves
+    if (langChanged) {
+      choiceShown = null;
+      renderChoice();
+      approvalShown = null;
+      renderApproval();
+    }
     // The tour redrawn in the new language, on the same step; or due now that settings are known
-    if (tour.open) renderOnboarding();
-    else maybeOnboard();
+    if (tour.open) {
+      if (langChanged) renderOnboarding();
+    } else maybeOnboard();
   },
   onState: (payload) => {
     const wasOnline = ui.hub.online;
