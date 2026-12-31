@@ -19,20 +19,16 @@ local COMPONENT_ONLY_PROPS = {
 	"Id",
 	"InitialDockTo",
 	"InitialEnabled",
-	"OverrideEnabled",
 	"FloatingSize",
 	"MinimumSize",
-	"Closed",
 }
 
 type WidgetProps = {
 	Id: string?,
 	InitialDockTo: Enum.InitialDockState?,
 	InitialEnabled: boolean?,
-	OverrideEnabled: boolean?,
 	FloatingSize: Vector2?,
 	MinimumSize: Vector2,
-	Closed: (() -> ())?,
 	[any]: any,
 }
 
@@ -44,7 +40,7 @@ return function(scope: Scope, props: WidgetProps): DockWidgetPluginGui
 		DockWidgetPluginGuiInfo.new(
 			props.InitialDockTo or Enum.InitialDockState.Float,
 			default(props.InitialEnabled, true),
-			default(props.OverrideEnabled, false),
+			false,
 			floatingSize.X,
 			floatingSize.Y,
 			props.MinimumSize.X,
@@ -61,8 +57,6 @@ return function(scope: Scope, props: WidgetProps): DockWidgetPluginGui
 			end)
 		)
 	end
-
-	if props.Closed then widget:BindToClose(props.Closed) end
 
 	widget.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	props.Title = props.Name

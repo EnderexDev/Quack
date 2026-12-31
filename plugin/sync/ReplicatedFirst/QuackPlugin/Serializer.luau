@@ -612,24 +612,7 @@ local function decodeLegacyValue(value: any, options: DeserializeOptions?): any
 end
 
 --[=[
-	Serializes a standalone value into pod form, inferring the type from the value
-	itself. Properties are encoded through their descriptor instead, which is more
-	precise; this is for values carrying no declared type, such as attributes.
-	@param value any - The value to serialize
-	@param options table? - Optional parameters for serialization
-	@return any - The pod representation, or nil when the value cannot be encoded
-]=]
-function Serializer.serializeValue(value: any, options: SerializeOptions?): any
-	if typeof(value) == "Instance" then return encodeInstanceRef(value, options) end
-	ensureRbxDom()
-
-	local called, ok, encoded = pcall(EncodedValue.encodeNaive, value)
-	if called and ok then return encoded end
-	return nil
-end
-
---[=[
-	Deserializes a value produced by serializeValue or by a Rojo project file,
+	Deserializes a value in pod form, from a snapshot or a Rojo project file,
 	falling back to the pack version 1 decoder for legacy records.
 	@param value any - The value to deserialize
 	@param options table? - Optional instance resolvers

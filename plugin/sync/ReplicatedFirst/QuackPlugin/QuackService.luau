@@ -113,33 +113,18 @@ end
 	Each ancestor's full name is the one below it with ".<child name>" cut off the end, so a name
 	that holds a dot is cut whole and GetFullName runs once per instance, not once per ancestor.
 ]=]
-function QuackService.isUnderExcluded(instance: Instance, fullName: string, entries: { string }): boolean
-	if #entries == 0 then return false end
-	if entries == Config.EXCLUDED_PARENTS then
-		syncExcludeSets()
-		if not hasExcludedNames and not hasExcludedPaths then return false end
-		local current: Instance? = instance
-		local path = fullName
-		while current and current ~= game do
-			if (hasExcludedNames and excludedNameSet[current.Name]) or (hasExcludedPaths and excludedPathSet[path]) then
-				return true
-			end
-			if hasExcludedPaths then
-				path = string.sub(path, 1, #path - #current.Name - 1)
-			end
-			current = current.Parent
-		end
-		return false
-	end
+function QuackService.isUnderExcluded(instance: Instance, fullName: string): boolean
+	syncExcludeSets()
+	if not hasExcludedNames and not hasExcludedPaths then return false end
 	local current: Instance? = instance
 	local path = fullName
 	while current and current ~= game do
-		for _, entry in entries do
-			if entry ~= "" and (if string.find(entry, ".", 1, true) then path == entry else current.Name == entry) then
-				return true
-			end
+		if (hasExcludedNames and excludedNameSet[current.Name]) or (hasExcludedPaths and excludedPathSet[path]) then
+			return true
 		end
-		path = string.sub(path, 1, #path - #current.Name - 1)
+		if hasExcludedPaths then
+			path = string.sub(path, 1, #path - #current.Name - 1)
+		end
 		current = current.Parent
 	end
 	return false
@@ -152,7 +137,7 @@ function QuackService.isExcluded(instance: Instance, serviceSet: { [string]: boo
 
 	if hasExcludedNames or hasExcludedPaths then
 		local fullName = if hasExcludedPaths then instance:GetFullName() else ""
-		if QuackService.isUnderExcluded(instance, fullName, Config.EXCLUDED_PARENTS) then return true end
+		if QuackService.isUnderExcluded(instance, fullName) then return true end
 	end
 
 	-- Walk up to the service
@@ -836,7 +821,6 @@ function QuackService.applySnapshotInstances(
 			if item.className == "MeshPart" then
 				local meshData = getMeshData(item.properties)
 				if meshData then
-					local content = Content.fromUri(meshData.meshId)
 					local okMesh, meshResult = pcall(
 						function()
 							return InsertService:CreateMeshPartAsync(
@@ -1027,15 +1011,6 @@ function QuackService.readPushConfig(pushConfigPath: { string }): ({ [string]: a
 	}
 
 	return configPayload, nil
-end
-
-function QuackService.parseCommaSeparatedList(str: string): { string }
-	local result = {}
-	for segment in str:gmatch("([^,]+)") do
-		local trimmed = segment:match("^%s*(.-)%s*$")
-		if trimmed and trimmed ~= "" then table.insert(result, trimmed) end
-	end
-	return result
 end
 
 return QuackService

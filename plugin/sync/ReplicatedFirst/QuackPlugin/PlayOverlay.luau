@@ -88,18 +88,16 @@ function PlayOverlay.run(message: any, guidMap: { [string]: Instance }): Result
 	-- whether a tab was ever edited, so every open tab of a swapped script is closed first; a tab's
 	-- text is the script's own, so closing loses nothing
 	local closedTabs: { string } = {}
-	if message.keepTabs ~= true then
-		local okService, editor = pcall(function() return game:GetService("ScriptEditorService") end)
-		if okService then
-			for _, patch in message.patches or {} do
-				local instance = guidMap[patch.guid]
-				if instance and instance:IsA("LuaSourceContainer") then
-					local okDoc, doc = pcall(function() return (editor :: any):FindScriptDocument(instance) end)
-					if okDoc and doc and not doc:IsCommandBar() then
-						-- CloseAsync answers false and why when Studio keeps the tab, with no error
-						local okClose, closed = pcall(function() return doc:CloseAsync() end)
-						if okClose and closed ~= false then table.insert(closedTabs, instance:GetFullName()) end
-					end
+	local okService, editor = pcall(function() return game:GetService("ScriptEditorService") end)
+	if okService then
+		for _, patch in message.patches or {} do
+			local instance = guidMap[patch.guid]
+			if instance and instance:IsA("LuaSourceContainer") then
+				local okDoc, doc = pcall(function() return (editor :: any):FindScriptDocument(instance) end)
+				if okDoc and doc and not doc:IsCommandBar() then
+					-- CloseAsync answers false and why when Studio keeps the tab, with no error
+					local okClose, closed = pcall(function() return doc:CloseAsync() end)
+					if okClose and closed ~= false then table.insert(closedTabs, instance:GetFullName()) end
 				end
 			end
 		end

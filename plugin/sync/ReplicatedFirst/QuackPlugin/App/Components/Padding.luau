@@ -13,7 +13,6 @@ type Scope = Fusion.Scope<typeof(Fusion)>
 
 local COMPONENT_ONLY_PROPS = {
 	"Padding",
-	"Horizontal",
 	"Vertical",
 	"Left",
 	"Right",
@@ -24,7 +23,6 @@ local COMPONENT_ONLY_PROPS = {
 type Props = {
 	-- Mode 1
 	Padding: number?,
-	Horizontal: boolean?,
 	Vertical: boolean?,
 	-- Mode 2
 	Left: number?,
@@ -47,11 +45,10 @@ return function(scope: Scope, props: Props): Instance
 		bottom = UDim.new(0, props.Bottom or padding)
 	else
 		local padding = UDim.new(0, props.Padding or Theme.Padding)
-		local horizontal = default(props.Horizontal, true)
 		local vertical = default(props.Vertical, true)
 
-		left = horizontal and padding or nil
-		right = horizontal and padding or nil
+		left = padding
+		right = padding
 		top = vertical and padding or nil
 		bottom = vertical and padding or nil
 	end

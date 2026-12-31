@@ -19,7 +19,6 @@ local Notifications = require("./Components/Notifications")
 local Components = {
 	Border = require("./Components/Border"),
 	Box = require("./Components/Box"),
-	Checkbox = require("./Components/Checkbox"),
 	Collapsible = require("./Components/Collapsible"),
 	Container = require("./Components/Container"),
 	Image = require("./Components/Image"),
@@ -29,7 +28,6 @@ local Components = {
 	OptionSelector = require("./Components/OptionSelector"),
 	Padding = require("./Components/Padding"),
 	ScrollingContainer = require("./Components/ScrollingContainer"),
-	Slider = require("./Components/Slider"),
 	Switch = require("./Components/Switch"),
 	Text = require("./Components/Text"),
 	TextButton = require("./Components/TextButton"),
@@ -47,7 +45,6 @@ type Scope = fusion.Scope<typeof(fusion) & typeof(Components)>
 UI.__index = UI
 
 export type HelperFunctions = {
-	rebuildServiceSet: () -> (),
 	openPlaceConfig: () -> (),
 	isPlaceIgnored: () -> boolean,
 }
@@ -55,9 +52,6 @@ export type HelperFunctions = {
 export type CallbackFunctions = {
 	onStartSync: () -> (),
 	onStopSync: () -> (),
-	onAutoConnectChanged: (boolean) -> ()?,
-	onDebugModeChanged: (boolean) -> ()?,
-	onSilentModeChanged: (boolean) -> ()?,
 	onConfigChanged: (string, any) -> (),
 	onSettingsScopeChanged: (string) -> (),
 	onSourcemapReload: () -> (),
@@ -70,7 +64,6 @@ export type CallbackFunctions = {
 export type TrashRow = { id: number, title: string, detail: string }
 
 type QuackUI = {
-	plugin: Plugin,
 	-- Owns every state object and instance the UI creates; cleaned up on unload
 	scope: Scope,
 	config: { any },
@@ -78,12 +71,9 @@ type QuackUI = {
 	LOGO: string,
 	LOGO_SYNCED: string,
 	settingsScope: string,
-	rebuildServiceSet: () -> (),
 
-	isSyncEnabled: boolean,
 	_unloading: boolean,
 
-	quackWidget: DockWidgetPluginGui,
 	notify: Notifications.Notify,
 	connectButton: PluginToolbarButton,
 
@@ -108,23 +98,12 @@ type QuackUI = {
 	lastNotice: fusion.Value<string>,
 	placeEnabled: fusion.Value<boolean>,
 	placeName: fusion.Value<string>,
-	heartbeat: fusion.Value<number>,
-	batchIdleRef: fusion.Value<TextBox?>,
-	scriptDebounceRef: fusion.Value<TextBox?>,
 
-	maxHandshakes: fusion.Value<number>,
-	maxReconnections: fusion.Value<number>,
-	reconnectionInterval: fusion.Value<number>,
-
-	serviceListRef: fusion.Value<TextBox?>,
 	serviceList: fusion.Value<{ string }>,
 	excludedParents: fusion.Value<{ string }>,
 	ignoredClasses: fusion.Value<{ string }>,
-	excludedParentsRef: fusion.Value<TextBox?>,
-	ignoredClassesRef: fusion.Value<TextBox?>,
 	trashRows: fusion.Value<{ TrashRow }>,
 
-	GetSyncState: (QuackUI) -> boolean,
 	UpdateTrash: (QuackUI, { TrashRow }) -> (),
 	UpdateSyncState: (QuackUI, boolean) -> (),
 	UpdateHandshakeState: (QuackUI, boolean) -> (),
@@ -143,24 +122,16 @@ UI.logo = "rbxassetid://79454901305076"
 UI.syncedLogo = "rbxassetid://101555384706119"
 -- The name as the logo's lockup (Figma "Quack - Logo", "quack-lockup-ouro"): the plain mark
 -- (plugin/assets/logo-mark.png, decal 84440383015365, 23/10/26) and the word's gradient, top to
--- bottom; build-rbxmx.mjs swaps both for Dev's green (app/ui/style.css --word-*)
+-- bottom; build-rbxmx.mjs swaps both for Dev's green
 UI.mark = "rbxassetid://137540661809005"
 UI.wordGradient = { "fff6c8", "ffcc1f", "b87400" }
-
-local function debugPrint(...)
-	if not Config.DEBUG_MODE then return end
-	print(`[🐛 Quack::{script}]: `, ...)
-end
 
 local function labeledInput(scope: Scope, label: string, ref: fusion.Value<TextBox?>, props: { [string]: any })
 	local input = scope:Input {
 		Text = props.Text or "",
-		PlaceholderText = props.Placeholder or "",
-		TextWrapped = props.TextWrapped or false,
-		MultiLine = props.MultiLine or false,
+		PlaceholderText = "",
 		ClearTextOnFocus = false,
 		Size = UDim2.fromScale(1, 1),
-		Changed = props.Changed,
 		Finished = props.Finished,
 	}
 	ref:set(input)
@@ -179,7 +150,7 @@ local function labeledInput(scope: Scope, label: string, ref: fusion.Value<TextB
 				AutomaticSize = Enum.AutomaticSize.XY,
 			},
 			scope:Box {
-				Size = props.BoxSize or UDim2.new(1, 0, 0, Theme.CompSizeY.Medium),
+				Size = UDim2.new(1, 0, 0, Theme.CompSizeY.Medium),
 				AutomaticSize = Enum.AutomaticSize.None,
 				[Children] = {
 					scope:Padding {
@@ -192,9 +163,6 @@ local function labeledInput(scope: Scope, label: string, ref: fusion.Value<TextB
 		},
 	}
 end
-
---- The reconnection slider's minimum (0) stands for infinite attempts, stored in config as -1.
-local function toReconnectionSlider(value: number): number return if value == -1 then 0 else value end
 
 --[[
 	Quack layout. The earlier one was a logo, a button and seven sections of ~25 controls; with the
@@ -677,12 +645,11 @@ local function buildContent(self, scope: Scope, helpers)
 			else use(Theme.Colors.TextDimmed)
 	end)
 
-	local function switch(value, key: string, onChanged: ((boolean) -> ())?)
+	local function switch(value, key: string)
 		return scope:Switch {
 			Value = value,
 			Changed = function(newValue)
 				Config[key] = newValue
-				if onChanged then onChanged(newValue) end
 				self.callbacks.onConfigChanged(key, newValue)
 			end,
 		}
@@ -800,9 +767,7 @@ local function buildContent(self, scope: Scope, helpers)
 
 	local quick = rowGroup(scope, {
 		settingRow(scope, "Sync this place", "Off: this place never connects and shows no Quack pop-ups.", placeSwitch),
-		settingRow(scope, "Connect on its own", "When Studio opens a registered place.", switch(self.autoConnect, "AUTO_CONNECT", function(v)
-			if self.callbacks.onAutoConnectChanged then self.callbacks.onAutoConnectChanged(v) end
-		end)),
+		settingRow(scope, "Connect on its own", "When Studio opens a registered place.", switch(self.autoConnect, "AUTO_CONNECT")),
 		settingRow(scope, "Playtest output", "Shown in the Quack app's Playtest tab.", switch(self.streamSoloOutput, "STREAM_SOLO_OUTPUT")),
 		settingRow(scope, "Quack log in Output", "The app's log also in Studio's Output.", switch(self.daemonOutput, "DAEMON_OUTPUT")),
 		settingRow(scope, "Notifications", "Pop-ups for connects, refusals and merges.", switch(self.notifications, "NOTIFICATIONS")),
@@ -825,12 +790,8 @@ local function buildContent(self, scope: Scope, helpers)
 				settingRow(scope, "Notification sounds", nil, switch(self.notificationSounds, "NOTIFICATION_SOUNDS")),
 				settingRow(scope, "Open this window at start", nil, switch(self.autoOpenModal, "AUTO_OPEN_MODAL")),
 				settingRow(scope, "Sync reminders", nil, switch(self.syncReminders, "SYNC_REMINDERS")),
-				settingRow(scope, "Debug logging", nil, switch(self.debugMode, "DEBUG_MODE", function(v)
-					if self.callbacks.onDebugModeChanged then self.callbacks.onDebugModeChanged(v) end
-				end)),
-				settingRow(scope, "Silent", "Only errors in the Output window.", switch(self.silentMode, "SILENT_MODE", function(v)
-					if self.callbacks.onSilentModeChanged then self.callbacks.onSilentModeChanged(v) end
-				end)),
+				settingRow(scope, "Debug logging", nil, switch(self.debugMode, "DEBUG_MODE")),
+				settingRow(scope, "Silent", "Only errors in the Output window.", switch(self.silentMode, "SILENT_MODE")),
 			}),
 			smallLabel(scope, "Settings saved for"),
 			scope:OptionSelector {
@@ -992,15 +953,11 @@ function UI.new(plugin, callbacks, settingsScope, helpers): QuackUI
 	setmetatable(self, UI)
 
 	-- Store references
-	self.plugin = plugin
 	self.callbacks = callbacks
 	self.LOGO = UI.logo
 	self.LOGO_SYNCED = UI.syncedLogo
 	self.settingsScope = settingsScope
-	self.rebuildServiceSet = helpers.rebuildServiceSet
 
-	-- Track sync enabled state locally
-	self.isSyncEnabled = false
 	self._unloading = false
 
 	local scope = fusion.scoped(fusion, Components)
@@ -1034,20 +991,10 @@ function UI.new(plugin, callbacks, settingsScope, helpers): QuackUI
 	self.placeName = scope:Value(
 		if game.PlaceId == 0 then `{game.Name} (not saved to Roblox)` else `{game.Name} · {game.PlaceId}`
 	)
-	self.heartbeat = scope:Value(Config.HEARTBEAT_INTERVAL)
-	self.batchIdleRef = scope:Value(nil)
-	self.scriptDebounceRef = scope:Value(nil)
 
-	self.maxHandshakes = scope:Value(Config.MAX_HANDSHAKES)
-	self.maxReconnections = scope:Value(toReconnectionSlider(Config.MAX_RECONNECTIONS))
-	self.reconnectionInterval = scope:Value(Config.RECONNECTION_INTERVAL)
-
-	self.serviceListRef = scope:Value(nil)
 	self.serviceList = scope:Value(table.clone(Config.SERVICE_LIST))
 	self.excludedParents = scope:Value(table.clone(Config.EXCLUDED_PARENTS))
 	self.ignoredClasses = scope:Value(table.clone(Config.IGNORED_CLASSES))
-	self.excludedParentsRef = scope:Value(nil)
-	self.ignoredClassesRef = scope:Value(nil)
 	self.trashRows = scope:Value({})
 
 	self.connectButton = scope:ToolbarButton {
@@ -1084,8 +1031,6 @@ function UI.new(plugin, callbacks, settingsScope, helpers): QuackUI
 		},
 	}
 
-	self.quackWidget = widget
-
 	self.notify = scope:Notifications {
 		Logo = self.icon,
 		SoundParent = widget,
@@ -1098,15 +1043,12 @@ function UI.new(plugin, callbacks, settingsScope, helpers): QuackUI
 	return self
 end
 
-function UI:GetSyncState() return self.isSyncEnabled end
-
 function UI:UpdateTrash(rows: { TrashRow })
 	if self._unloading then return end
 	self.trashRows:set(rows)
 end
 
 function UI:UpdateSyncState(enabled: boolean)
-	self.isSyncEnabled = enabled
 	if self._unloading then return end
 	self.syncEnabled:set(enabled)
 	self.icon:set(if enabled then self.LOGO_SYNCED else self.LOGO)
@@ -1173,30 +1115,9 @@ function UI:UpdateConfig()
 	if wsUrlInput then wsUrlInput.Text = Config.WS_URL end
 	self.wsUrlValue:set(Config.WS_URL)
 
-	self.heartbeat:set(Config.HEARTBEAT_INTERVAL)
-
-	local batchIdleInput = peek(self.batchIdleRef)
-	if batchIdleInput then batchIdleInput.Text = tostring(Config.BATCH_IDLE_WINDOW) end
-
-	local scriptDebounceInput = peek(self.scriptDebounceRef)
-	if scriptDebounceInput then scriptDebounceInput.Text = tostring(Config.SCRIPT_CHANGE_DEBOUNCE) end
-
-	self.maxHandshakes:set(Config.MAX_HANDSHAKES)
-	self.maxReconnections:set(toReconnectionSlider(Config.MAX_RECONNECTIONS))
-	self.reconnectionInterval:set(Config.RECONNECTION_INTERVAL)
-
 	self.serviceList:set(table.clone(Config.SERVICE_LIST))
 	self.excludedParents:set(table.clone(Config.EXCLUDED_PARENTS))
 	self.ignoredClasses:set(table.clone(Config.IGNORED_CLASSES))
-
-	local serviceListInput = peek(self.serviceListRef)
-	if serviceListInput then serviceListInput.Text = table.concat(Config.SERVICE_LIST, ", ") end
-
-	local excludedParentsInput = peek(self.excludedParentsRef)
-	if excludedParentsInput then excludedParentsInput.Text = table.concat(Config.EXCLUDED_PARENTS, ", ") end
-
-	local ignoredClassesInput = peek(self.ignoredClassesRef)
-	if ignoredClassesInput then ignoredClassesInput.Text = table.concat(Config.IGNORED_CLASSES, ", ") end
 end
 
 return UI

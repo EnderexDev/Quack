@@ -119,7 +119,7 @@ test("the plugin keeps the debug id's scope in every guid", async () => {
     if (!name.endsWith(".luau")) continue;
     for (const match of fs.readFileSync(path.join(dir, name), "utf8").matchAll(/GetDebugId\(([^)]*)\)/g)) calls.push(`${name}: ${match[0]}`);
   }
-  assert.ok(calls.length >= 7, `found ${calls.length} calls`);
+  assert.ok(calls.length >= 6, `found ${calls.length} calls`);
   assert.deepEqual(calls.filter((call) => !call.endsWith("GetDebugId(16)")), []);
 });
 

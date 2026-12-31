@@ -52,7 +52,6 @@ export type SyncSession = {
 	pendingDeletes: { [string]: boolean },
 	batchingEnabled: boolean,
 	batchFlushToken: number,
-	batchAccumulator: number,
 	serviceSet: { [string]: boolean },
 	listenerAttachedInstances: { [Instance]: boolean },
 	handshakeComplete: boolean,
@@ -282,7 +281,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 	self.batchingEnabled = false
 	self.batchFlushToken = 0
-	self.batchAccumulator = 0
 	self.serviceSet = {}
 	self.listenerAttachedInstances = {}
 	self.handshakeComplete = false
@@ -617,7 +615,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 	local outboundSupressDepth = 0
 	--- Function to set the outbound suppression state. This is used to prevent sending outbound messages during certain operations.
 	local function setOutboundSuppressed(suppressed: boolean)
-		self.suppressOutbound = suppressed
 		if suppressed then
 			outboundSupressDepth += 1
 		else
@@ -825,8 +822,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		end
 
 		local guid = self.trackedInstances[instance]
-		if not guid then guid = instance:GetDebugId(16) end
-		if not guid then return end
 
 		self.trackedInstances[instance] = nil
 		detachListeners(instance)
@@ -1277,7 +1272,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 			self.batchingEnabled = true
 			self.batchFlushToken += 1
-			self.batchAccumulator = 0
 		end
 	end
 
@@ -2079,10 +2073,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			debugMode = self.config.DEBUG_MODE,
 			silentMode = self.config.SILENT_MODE,
 		})
-		if not client then
-			warn("[Quack]: Failed to create WebSocket client")
-			return false
-		end
 		self.wsClient = client
 
 		client:on("connect", function()
@@ -2309,7 +2299,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		self.trackedInstances = {}
 		self.guidMap = {}
 		self.trackedScripts = {}
-		self.batchAccumulator = 0
 		table.clear(self.listenerAttachedInstances)
 		for _, conns in pairs(self.instanceConnections) do
 			for _, conn in ipairs(conns) do

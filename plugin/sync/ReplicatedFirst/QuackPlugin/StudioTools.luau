@@ -1848,9 +1848,7 @@ local function parseValue(raw: any, current: any, label: string): any
 		return UDim2.new(n[1], n[2], n[3], n[4])
 	end
 	if kind == "CFrame" then return parseValue({ CFrame = raw }, current, label) end
-	if kind == "Instance" or (current == nil and type(raw) == "string" and string.find(raw, ".", 1, true)) then
-		if kind == "Instance" then return resolvePath(tostring(raw)) end
-	end
+	if kind == "Instance" then return resolvePath(tostring(raw)) end
 	return raw
 end
 
