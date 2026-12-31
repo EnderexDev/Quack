@@ -358,6 +358,42 @@ test("a place left out: a worktree nested in the synced checkout, a git hook's G
     const dumps = await run(["crash-dumps", "--json"], outside, pair, { roblox } as Partial<ControlContext>);
     assert.equal(dumps.code, 0, dumps.text);
     assert.match(JSON.parse(dumps.text).via, /place 111, the place this git worktree's repository syncs/);
+
+    // A live read in a worktree another hub syncs (its own stamped sourcemap.json): that stamp, not the repository's place here
+    const stampAt = (dir: string, id: number) => {
+      fs.mkdirSync(path.join(dir, "sync"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "sourcemap.json"), JSON.stringify({ _quack: { placeId: id } }));
+    };
+    const askedUniverse: string[] = [];
+    const tracing = { ...roblox, fetch: (async (url: string) => (askedUniverse.push(String(url).match(/places\/(\d+)/)?.[1] ?? ""), Response.json({ universeId: 777 }))) as unknown as typeof fetch };
+    const stampedTree = path.join(root, "stamped");
+    git(game, "worktree", "add", "-q", "--detach", stampedTree, "HEAD");
+    stampAt(stampedTree, 555);
+    const stamped = await run(["crash-dumps", "--json"], stampedTree, [devAndProd[0]], { roblox: tracing } as Partial<ControlContext>);
+    assert.equal(stamped.code, 0, stamped.text);
+    assert.deepEqual(askedUniverse.splice(0), ["555"]);
+    assert.match(JSON.parse(stamped.text).via, /place 555, this folder's place \(from its sourcemap\.json/);
+    // ...but the stamp of the checkout a worktree is nested in (no sync/ of its own) is not the worktree's
+    stampAt(game, 111);
+    const nestedRead = await run(["crash-dumps", "--json"], nested, devAndProd, { roblox: tracing } as Partial<ControlContext>);
+    assert.equal(nestedRead.code, 1, nestedRead.text);
+    assert.match(nestedRead.text, /More than one place syncs this repository/);
+    assert.deepEqual(askedUniverse, [], "no experience asked");
+
+    // The only place is not taken for another game's synced folder, nor where git is missing but a .git is above
+    const otherGame = path.join(root, "Other Game");
+    stampAt(otherGame, 333);
+    const lonelyGame = await run(["merges"], otherGame, [devAndProd[1]]);
+    assert.equal(lonelyGame.code, 1, `another game's folder picked ${lonelyGame.asked}`);
+    const savedPath = process.env.PATH;
+    process.env.PATH = "";
+    try {
+      const noGit = await run(["merges"], other, [devAndProd[1]]);
+      assert.equal(noGit.code, 1, `with no git, another repository picked ${noGit.asked}`);
+      assert.match(noGit.text, /Which place\?/);
+    } finally {
+      process.env.PATH = savedPath;
+    }
   } finally {
     await removeDir(root);
   }

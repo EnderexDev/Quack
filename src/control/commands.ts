@@ -1534,24 +1534,39 @@ function nestedCheckout(folder: string, cwd: string): boolean {
  * What the cwd says about the place left out: the place whose folder holds it ("folder"), else the
  * one place whose repository a git worktree in the cwd belongs to ("worktree"), or the several that
  * share it. A worktree nested inside a synced checkout (.claude/worktrees/...) is a worktree, not
- * that checkout's folder. `inRepo`: the cwd is inside some git repository.
+ * that checkout's folder. `elsewhere`: the cwd is inside some git checkout (git asked, or a .git on
+ * the way up when git cannot answer) or some synced project (a sync/ folder or a project file), so
+ * the only place registered is not taken for it.
  */
-async function placeOfCwd(ctx: ControlContext, places: Place[]): Promise<{ place?: Place; how?: "folder" | "worktree"; several?: Place[]; inRepo: boolean }> {
+async function placeOfCwd(ctx: ControlContext, places: Place[]): Promise<{ place?: Place; how?: "folder" | "worktree"; several?: Place[]; elsewhere: boolean }> {
   const here = placeHoldingCwd(ctx, places);
-  if (here && !nestedCheckout(here.folder, ctx.cwd)) return { place: here, how: "folder", inRepo: true };
+  if (here && !nestedCheckout(here.folder, ctx.cwd)) return { place: here, how: "folder", elsewhere: false };
   const mine = await placesOfRepository(ctx.cwd, places, true);
-  if (mine?.length === 1) return { place: mine[0], how: here && mine[0] === here ? "folder" : "worktree", inRepo: true };
-  if (mine && mine.length > 1) return { several: mine, inRepo: true };
+  if (mine?.length === 1) return { place: mine[0], how: here && mine[0] === here ? "folder" : "worktree", elsewhere: false };
+  if (mine && mine.length > 1) return { several: mine, elsewhere: true };
   // A checkout inside the folder that is no worktree of a place (a submodule, a nested repository): still the folder's
-  if (here) return { place: here, how: "folder", inRepo: true };
-  return { inRepo: mine !== undefined };
+  if (here) return { place: here, how: "folder", elsewhere: false };
+  return { elsewhere: mine !== undefined || checkoutAbove(ctx.cwd) || projectRoot(ctx.cwd) !== null };
 }
 
-/** The place left out when the cwd named none: the only one registered, unless the cwd is in another git repository */
-function placeLeftOut(ctx: ControlContext, places: Place[], pick: { several?: Place[]; inRepo: boolean }): Place {
+/** Whether the cwd or a folder above it holds a .git (a checkout), with no git needed */
+function checkoutAbove(cwd: string): boolean {
+  for (let dir = path.resolve(cwd); ; ) {
+    if (fs.existsSync(path.join(dir, ".git"))) return true;
+    const up = path.dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+}
+
+/**
+ * The place left out when the cwd named none: the only one registered, and only from a folder that
+ * belongs to nothing else (no git checkout, no other synced project)
+ */
+function placeLeftOut(ctx: ControlContext, places: Place[], pick: { several?: Place[]; elsewhere: boolean }): Place {
   if (places.length === 0) throw new UsageError(`No place is registered with ${ctx.info.appName}.`);
   if (pick.several) throw new UsageError(`More than one place syncs this repository; name one:\n${pick.several.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
-  if (places.length === 1 && !pick.inRepo) return places[0];
+  if (places.length === 1 && !pick.elsewhere) return places[0];
   throw new UsageError(`Which place? Name one, or run this inside its folder:\n${places.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
 }
 
@@ -3642,10 +3657,17 @@ async function targetPlace(ctx: ControlContext, query: string | undefined, stamp
   }
   const state = await ctx.client.get("/api/state");
   const places: Place[] = state.places ?? [];
+  // A registered folder holding the cwd first, then the cwd's own stamp (a folder another hub syncs,
+  // even a worktree of a repository this hub syncs too), and only then the repository. A stamp found
+  // above a checkout nested in between (.claude/worktrees/...) is the outer checkout's, not the cwd's.
+  const here = placeHoldingCwd(ctx, places);
+  if (here && !nestedCheckout(here.folder, ctx.cwd)) return { placeId: here.placeId, place: here, how: "folder" };
+  if (stamp) {
+    const stamped = folderPlaceStamp(ctx.cwd);
+    if (stamped.placeId !== undefined && !(stamped.root && nestedCheckout(stamped.root, ctx.cwd))) return { placeId: String(stamped.placeId), how: "stamp" };
+  }
   const pick = await placeOfCwd(ctx, places);
   if (pick.place) return { placeId: pick.place.placeId, place: pick.place, how: pick.how ?? "folder" };
-  const stamped = stamp ? folderPlaceStamp(ctx.cwd).placeId : undefined;
-  if (stamped !== undefined) return { placeId: String(stamped), how: "stamp" };
   const only = placeLeftOut(ctx, places, pick);
   return { placeId: only.placeId, place: only, how: "only" };
 }
