@@ -312,3 +312,196 @@ return {
   assert.equal(report.stats.passed, 7, reportText(report));
   assert.equal(report.stats.notRun, 0, reportText(report));
 });
+
+test("tag signals: a handler joining late gets nothing from before it, and handlers that tag or untag fire each change once", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const root = project(
+    {},
+    {
+      "TagSignalOrderSpec.luau": `
+local qt = require("@quack/test")
+local expect = qt.expect
+local cs = game:GetService("CollectionService")
+return {
+  ["a second handler connected before the next look, then GetTagged, sees the model once"] = function()
+    local first, second = 0, 0
+    local model = Instance.new("Model")
+    cs:GetInstanceAddedSignal("Critter"):Connect(function(x)
+      if x == model then first += 1 end
+    end)
+    model:AddTag("Critter")
+    model.Parent = workspace
+    local function attach(x)
+      if x == model then second += 1 end
+    end
+    cs:GetInstanceAddedSignal("Critter"):Connect(attach)
+    for _, x in cs:GetTagged("Critter") do attach(x) end
+    task.wait(0.3)
+    assert(first == 1 and second == 1, ("first=%d second=%d"):format(first, second))
+  end,
+  ["an added handler tagging another instance"] = function()
+    local events = {}
+    local m1, m2 = Instance.new("Model"), Instance.new("Model")
+    m1.Name, m2.Name = "M1", "M2"
+    m2.Parent = workspace
+    cs:GetInstanceAddedSignal("Pet"):Connect(function(x)
+      table.insert(events, "add:" .. x.Name)
+      if x == m1 then cs:AddTag(m2, "Pet") end
+    end)
+    cs:GetInstanceRemovedSignal("Pet"):Connect(function(x)
+      table.insert(events, "rem:" .. x.Name)
+    end)
+    cs:AddTag(m1, "Pet")
+    m1.Parent = workspace
+    task.wait(0.4)
+    assert(table.concat(events, ",") == "add:M1,add:M2", table.concat(events, ","))
+  end,
+  ["a removed handler untagging another instance"] = function()
+    local events = {}
+    local m1, m2 = Instance.new("Model"), Instance.new("Model")
+    m1.Name, m2.Name = "R1", "R2"
+    m1.Parent, m2.Parent = workspace, workspace
+    cs:AddTag(m1, "Enemy")
+    cs:AddTag(m2, "Enemy")
+    cs:GetInstanceRemovedSignal("Enemy"):Connect(function(x)
+      table.insert(events, "rem:" .. x.Name)
+      if x == m1 then cs:RemoveTag(m2, "Enemy") end
+    end)
+    m1.Parent = nil
+    task.wait(0.4)
+    assert(table.concat(events, ",") == "rem:R1,rem:R2", table.concat(events, ","))
+  end,
+  ["a handler untagging an instance whose entry is still queued"] = function()
+    local events = {}
+    local m1, m2 = Instance.new("Model"), Instance.new("Model")
+    m1.Name, m2.Name = "Q1", "Q2"
+    cs:GetInstanceAddedSignal("Queued"):Connect(function(x)
+      table.insert(events, "add:" .. x.Name)
+      if x == m1 then cs:RemoveTag(m2, "Queued") end
+    end)
+    cs:GetInstanceRemovedSignal("Queued"):Connect(function(x) table.insert(events, "rem:" .. x.Name) end)
+    m1:AddTag("Queued")
+    m2:AddTag("Queued")
+    m1.Parent, m2.Parent = workspace, workspace
+    task.wait(0.4)
+    -- Q2 is heard either not at all (its entry dropped) or entering then leaving, never leaving
+    -- first nor entering after it left
+    local joined = table.concat(events, ",")
+    local entered = table.find(events, "add:Q2")
+    local left = table.find(events, "rem:Q2")
+    assert((entered == nil and left == nil) or (entered ~= nil and left ~= nil and entered < left), joined)
+    expect(table.find(events, "add:Q1") ~= nil).toBe(true)
+    expect(m2:HasTag("Queued")).toBe(false)
+  end,
+  ["a handler moving out an instance whose entry is still queued"] = function()
+    local events = {}
+    local m1, m2 = Instance.new("Model"), Instance.new("Model")
+    m1.Name, m2.Name = "P1", "P2"
+    cs:GetInstanceAddedSignal("Moved"):Connect(function(x)
+      table.insert(events, "add:" .. x.Name)
+      if x == m1 then m2.Parent = nil end
+    end)
+    cs:GetInstanceRemovedSignal("Moved"):Connect(function(x) table.insert(events, "rem:" .. x.Name) end)
+    m1:AddTag("Moved")
+    m2:AddTag("Moved")
+    m1.Parent, m2.Parent = workspace, workspace
+    task.wait(0.4)
+    local joined = table.concat(events, ",")
+    local entered = table.find(events, "add:P2")
+    local left = table.find(events, "rem:P2")
+    assert((entered == nil and left == nil) or (entered ~= nil and left ~= nil and entered < left), joined)
+  end,
+  ["a removed handler connected per instance inside the added handler hears each one once"] = function()
+    local removed = {}
+    cs:GetInstanceAddedSignal("Each"):Connect(function(x)
+      local c
+      c = cs:GetInstanceRemovedSignal("Each"):Connect(function(y)
+        if y == x then
+          removed[x.Name] = (removed[x.Name] or 0) + 1
+          c:Disconnect()
+        end
+      end)
+    end)
+    local parts = {}
+    for i = 1, 5 do
+      local p = Instance.new("Part")
+      p.Name = "E" .. i
+      p.Parent = workspace
+      cs:AddTag(p, "Each")
+      parts[i] = p
+    end
+    task.wait(0.2)
+    for _, p in parts do
+      cs:RemoveTag(p, "Each")
+    end
+    task.wait(0.2)
+    for i = 1, 5 do
+      expect(removed["E" .. i]).toBe(1)
+    end
+  end,
+  ["a handler of another tag connecting to this one still gets nothing from before it"] = function()
+    local model = Instance.new("Model")
+    local late = 0
+    local early = 0
+    cs:GetInstanceAddedSignal("Later"):Connect(function(x) if x == model then early += 1 end end)
+    model:AddTag("Later")
+    model.Parent = workspace
+    local trigger = Instance.new("Part")
+    cs:GetInstanceAddedSignal("Trigger"):Connect(function()
+      cs:GetInstanceAddedSignal("Later"):Connect(function(x) if x == model then late += 1 end end)
+    end)
+    trigger.Parent = workspace
+    cs:AddTag(trigger, "Trigger")
+    task.wait(0.3)
+    expect(early).toBe(1)
+    expect(late).toBe(0)
+  end,
+  ["a handler connecting to a tag whose entries are queued in the same look"] = function()
+    local m = Instance.new("Model")
+    local late = 0
+    cs:GetInstanceAddedSignal("First"):Connect(function() end)
+    cs:GetInstanceAddedSignal("Second"):Connect(function() end)
+    task.wait(0.1)
+    local trigger = Instance.new("Part")
+    trigger:AddTag("First")
+    m:AddTag("Second")
+    cs:GetInstanceAddedSignal("First"):Connect(function()
+      cs:GetInstanceAddedSignal("Second"):Connect(function(x) if x == m then late += 1 end end)
+    end)
+    trigger.Parent = workspace
+    m.Parent = workspace
+    task.wait(0.3)
+    expect(late).toBe(0)
+  end,
+  ["handlers adding a second listened tag"] = function()
+    local events = {}
+    local m1, m2 = Instance.new("Model"), Instance.new("Model")
+    m1.Name, m2.Name = "A1", "B1"
+    cs:GetInstanceAddedSignal("TagA"):Connect(function(x)
+      table.insert(events, "addA:" .. x.Name)
+      if x == m1 then cs:AddTag(m1, "TagB") end
+    end)
+    cs:GetInstanceRemovedSignal("TagA"):Connect(function(x) table.insert(events, "remA:" .. x.Name) end)
+    cs:GetInstanceAddedSignal("TagB"):Connect(function(x)
+      table.insert(events, "addB:" .. x.Name)
+      if x == m2 then cs:AddTag(m2, "TagA") end
+    end)
+    cs:GetInstanceRemovedSignal("TagB"):Connect(function(x) table.insert(events, "remB:" .. x.Name) end)
+    cs:AddTag(m1, "TagA")
+    m1.Parent = workspace
+    cs:AddTag(m2, "TagB")
+    m2.Parent = workspace
+    task.wait(0.4)
+    local joined = table.concat(events, ",")
+    assert(not string.find(joined, "rem", 1, true), "spurious remove: " .. joined)
+    assert(#events == 4, "expected 4 add events: " .. joined)
+  end,
+}
+`,
+    },
+    [],
+  );
+  const report = await executeTests({ root, testTimeout: 5 });
+  assert.equal(report.error, undefined, report.error);
+  assert.equal(report.stats.passed, 9, reportText(report));
+});
