@@ -30,7 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sleep } from "./capture.mjs";
-import { clearOwner, desktopHelper, takeTurn, writeOwner } from "./desktop.mjs";
+import { clearOwner, desktopHelper, removeProfile, takeTurn, writeOwner } from "./desktop.mjs";
 import { foregroundSampler, freePorts, processesNaming } from "./real-window.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -153,12 +153,7 @@ try {
   await sleep(500);
   report.stillRunning = processesNaming(profile, failures).map((p) => `${p.pid} ${p.name}`);
   sampler.child.kill();
-  try {
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  } catch (error) {
-    report.removeError = error.message;
-  }
-  report.profileRemoved = !fs.existsSync(profile);
+  removeProfile(profile, report);
 }
 if (watchMs) report.watchPace = report.watchRounds ? Number(report.watchRounds) / (watchMs / 50) : 0;
 console.log(JSON.stringify(report, null, 2));

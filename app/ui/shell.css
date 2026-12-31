@@ -4,14 +4,11 @@
    Reuse the kit (kit.css: its header lists the pieces) and controls.css before making a control
    here; this file holds only what Quack needs on top of them.
 
-   The layout (04/12/26, the new layout's spec; Quackify's src/styles/components/shell.css is the
-   model): loose panels with the kit's gap between them on the page, the kit's icon rail on the
-   left (the game's six screens, Settings on the gear at its foot), the games panel beside it, and
-   the page. No footer and no third column: Quack has no player and no side queue.
+   The layout, one column of loose panels (fita.css overrides the grid below and shows .side only
+   in projects and Settings). No footer and no third column: Quack has no player and no side queue.
 
-     .app (grid)  .topbar      the title bar, the whole width: logo, path, window buttons
-                  .rail        .kit-rail, from under the bar to the bottom
-                  .stage       .notices (loose one-line panels) over .body (.side | .main)
+     .app (grid)  .topbar      the title bar, the whole width: logo, tabs, .rail (icons), window buttons
+                  .stage       .notices (loose one-line panels) over .body (.side over .main)
 
    Kit classes the shell uses: .kit-rail, .kit-rail-item (.on), .kit-rail-fill, .kit-panel (rail,
    games panel, notices, banners and the empty pages), .kit-card (each number, the log;

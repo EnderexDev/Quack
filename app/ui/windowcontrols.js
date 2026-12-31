@@ -17,7 +17,7 @@ const win = window.__TAURI__.window.getCurrentWindow();
 const SVG = "http://www.w3.org/2000/svg";
 
 /** An SVG element with its attributes and children (h() makes HTML elements only) */
-function s(tag, attrs, ...children) {
+export function s(tag, attrs, ...children) {
   const node = document.createElementNS(SVG, tag);
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
   node.append(...children);

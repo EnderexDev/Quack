@@ -12,14 +12,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sleep } from "./capture.mjs";
-import { clearOwner, desktopHelper, takeTurn, writeOwner } from "./desktop.mjs";
+import { clearOwner, desktopHelper, removeProfile, takeTurn, writeOwner } from "./desktop.mjs";
 import { foregroundSampler, freePorts, processesNaming } from "./real-window.mjs";
+import { arg } from "./serve.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const arg = (name) => {
-  const i = process.argv.indexOf(name);
-  return i > 0 ? process.argv[i + 1] : undefined;
-};
 const exe = path.resolve(arg("--exe") ?? path.join(here, "..", "src-tauri", "target", "debug", "quack-app.exe"));
 const ms = Number(arg("--ms") ?? 6000);
 if (!Number.isFinite(ms) || ms <= 0) throw new Error(`--ms takes a number of milliseconds above 0, not ${arg("--ms")}`);
@@ -96,12 +93,7 @@ try {
   sampler.child.kill();
   await sleep(1000);
   report.stillNamingProfile = processesNaming(profile, report.failures).map((p) => `${p.pid} ${p.name}`);
-  try {
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  } catch (error) {
-    report.removeError = error.message;
-  }
-  report.profileRemoved = !fs.existsSync(profile);
+  removeProfile(profile, report);
 }
 const out = arg("--out");
 if (out) fs.writeFileSync(out, JSON.stringify(report, null, 2));

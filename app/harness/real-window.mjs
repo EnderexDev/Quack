@@ -36,17 +36,14 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cdp, sleep, TITLEBAR_PROBE, waitFor } from "./capture.mjs";
-import { clearOwner, desktopHelper, takeTurn, writeOwner } from "./desktop.mjs";
+import { openPage, sleep, TITLEBAR_PROBE, waitFor } from "./capture.mjs";
+import { clearOwner, desktopHelper, removeProfile, takeTurn, writeOwner } from "./desktop.mjs";
+import { arg } from "./serve.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..");
 const tauriDir = path.join(repo, "app", "src-tauri");
 const targetDir = path.join(tauriDir, "target");
-const arg = (name) => {
-  const i = process.argv.indexOf(name);
-  return i > 0 ? process.argv[i + 1] : undefined;
-};
 const flag = (name) => process.argv.includes(name);
 
 /** The arguments both windows carry (tauri.conf.json), the debugging port, and no occlusion: an
@@ -559,15 +556,6 @@ async function shoot(page, events, out, name, shot) {
   return { name, file, problems, facts };
 }
 
-async function openPage(target) {
-  const events = [];
-  const page = await cdp(target.webSocketDebuggerUrl, (m) => events.push(m));
-  await page.send("Page.enable");
-  await page.send("Runtime.enable");
-  await page.send("Log.enable");
-  return { page, events };
-}
-
 /**
  * Every 200 ms until stopped: the run's top-level windows on each desktop (helper `windows`) and
  * whether the app still runs. A window of the run on the owner's desktop, the test desktop read as
@@ -793,12 +781,7 @@ export async function realWindow({ out, exe, build, examplePlace = false, waitMi
         report.watchExpected = Math.floor(((report.quitAt ?? Date.now()) - started - report.timings.pageMs) / 50);
       }
       report.profileFiles = listFiles(profile);
-      try {
-        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-      } catch (error) {
-        report.removeError = error.message;
-      }
-      report.profileRemoved = !fs.existsSync(profile);
+      removeProfile(profile, report);
     }
     report.installedAfter = installedApps(failures);
   }

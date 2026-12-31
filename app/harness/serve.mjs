@@ -13,6 +13,12 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 const csp = JSON.parse(fs.readFileSync(path.join(here, "..", "src-tauri", "tauri.conf.json"), "utf8")).app.security.csp;
 const STUB = '<script src="/__harness/fixtures.js"></script><script src="/__harness/stub.js"></script>';
 
+/** The value after `name` on the command line */
+export const arg = (name) => {
+  const i = process.argv.indexOf(name);
+  return i > 0 ? process.argv[i + 1] : undefined;
+};
+
 /** Starts the server; resolves to { url, close } */
 export function serve({ ui = path.join(here, "..", "ui"), port = 0 } = {}) {
   const root = path.resolve(ui);
@@ -74,10 +80,6 @@ export function serve({ ui = path.join(here, "..", "ui"), port = 0 } = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const arg = (name) => {
-    const i = process.argv.indexOf(name);
-    return i > 0 ? process.argv[i + 1] : undefined;
-  };
   const { url } = await serve({ ui: arg("--ui"), port: Number(arg("--port") ?? 0) });
   console.log(url);
 }

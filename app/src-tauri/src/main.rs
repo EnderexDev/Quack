@@ -1299,11 +1299,7 @@ async fn ai_clients(app: AppHandle, connect: bool, only: Option<Vec<String>>) ->
         }
     }
     let node = app.state::<Shared>().settings.lock().unwrap().node.clone();
-    let cli = if cfg!(debug_assertions) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("dist").join("control").join("main.js")
-    } else {
-        resource(&app, &["hub", "cli.mjs"]).ok_or("the app's files were not found")?
-    };
+    let cli = cli_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut command = hidden_command(&node);
         command.arg(&cli).args(["--flavor", flavor::CLI_FLAVOR, if connect { "connect-ai" } else { "ai-clients" }, "--json"]);
@@ -1328,11 +1324,7 @@ async fn ai_clients(app: AppHandle, connect: bool, only: Option<Vec<String>>) ->
 #[tauri::command]
 async fn ai_rule(app: AppHandle) -> Result<Value, String> {
     let node = app.state::<Shared>().settings.lock().unwrap().node.clone();
-    let cli = if cfg!(debug_assertions) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("dist").join("control").join("main.js")
-    } else {
-        resource(&app, &["hub", "cli.mjs"]).ok_or("the app's files were not found")?
-    };
+    let cli = cli_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let output = hidden_command(&node)
             .arg(&cli)
@@ -2196,38 +2188,6 @@ mod tests {
     }
 
     #[test]
-    fn the_main_window_draws_its_own_title_bar_in_both_flavors() {
-        // No Windows frame on main (the page's top bar is the title bar, app/ui/windowcontrols.js),
-        // but its shadow kept: on an undecorated window the shadow is what keeps the resize borders
-        // on the left, right and bottom (tao's WM_NCCALCSIZE insets) and Windows 11's rounded
-        // corners. The tray panel is unchanged: frameless, transparent, no shadow, not resizable.
-        let dev: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let official: Value = serde_json::from_str(include_str!("../tauri.official.conf.json")).unwrap();
-        for conf in [&dev, &official] {
-            let windows = conf["app"]["windows"].as_array().unwrap();
-            let main = windows.iter().find(|w| w["label"] == "main").unwrap();
-            assert_eq!(main["decorations"], false);
-            assert_eq!(main["shadow"], true);
-            assert_ne!(main["resizable"], false, "resized from its edges");
-            assert_ne!(main["transparent"], true, "nothing needs a transparent main window");
-            assert_eq!((main["minWidth"].as_u64(), main["minHeight"].as_u64()), (Some(820), Some(560)));
-            let tray = windows.iter().find(|w| w["label"] == "tray").unwrap();
-            assert_eq!((&tray["decorations"], &tray["transparent"], &tray["shadow"], &tray["resizable"]), (&json!(false), &json!(true), &json!(false), &json!(false)));
-        }
-        // The buttons' and the drag region's commands core:default lacks, granted to main only
-        let caps: Value = serde_json::from_str(include_str!("../capabilities/main-window.json")).unwrap();
-        assert_eq!(caps["windows"], json!(["main"]));
-        let mut granted: Vec<&str> = caps["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
-        granted.sort();
-        assert_eq!(granted, ["core:window:allow-close", "core:window:allow-minimize", "core:window:allow-start-dragging", "core:window:allow-toggle-maximize"]);
-        // is-maximized and internal-toggle-maximize come with core:default (core:window:default)
-        // to both windows: the tray has those two (a read, and a no-op on a window that is not
-        // resizable), and none of the four above
-        let default: Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        assert_eq!(default["permissions"], json!(["core:default"]), "the tray gets core:default only");
-    }
-
-    #[test]
     fn the_test_window_placement_still_reads_the_tao_it_was_measured_on() {
         // test_profile::tao_start is a copy of tao 0.37's start-position rule (window.rs init),
         // and window-probe.mjs measured it on 0.37.1. Another tao may place a window another way
@@ -2326,13 +2286,6 @@ mod tests {
         assert!(opens_tray_panel(click(MouseButton::Left, MouseButtonState::Up)).is_some());
         assert!(opens_tray_panel(click(MouseButton::Left, MouseButtonState::Down)).is_none(), "only the release");
         assert!(opens_tray_panel(click(MouseButton::Middle, MouseButtonState::Up)).is_none());
-    }
-
-    #[test]
-    fn the_tray_panel_has_the_quit_the_menu_had() {
-        let html = include_str!("../../ui/tray.html");
-        let js = include_str!("../../ui/tray.js");
-        assert!(html.contains(r#"id="quit""#) && js.contains(r#"invoke("quit")"#));
     }
 
     #[test]

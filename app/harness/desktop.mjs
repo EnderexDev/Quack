@@ -101,6 +101,16 @@ export function clearOwner() {
   if (readOwner()?.harnessPid === process.pid) fs.rmSync(OWNER_FILE, { force: true });
 }
 
+/** Removes a run's profile; the report says whether it is gone, and why not */
+export function removeProfile(profile, report) {
+  try {
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  } catch (error) {
+    report.removeError = error.message;
+  }
+  report.profileRemoved = !fs.existsSync(profile);
+}
+
 /**
  * The turn: waits for the lock up to `waitMs`, printing who holds it every 15 s, then checks the
  * app a killed run may have left (the owner file). Nothing ends it here: every app of a run lives

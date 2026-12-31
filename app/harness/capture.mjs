@@ -10,13 +10,9 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { serve } from "./serve.mjs";
+import { arg, serve } from "./serve.mjs";
 
 const EDGE = ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"].find((p) => fs.existsSync(p));
-const arg = (name) => {
-  const i = process.argv.indexOf(name);
-  return i > 0 ? process.argv[i + 1] : undefined;
-};
 
 /** The window's own size (tauri.conf.json: 1120 x 740) and a big screen */
 const WINDOW = { width: 1120, height: 740 };
@@ -50,9 +46,6 @@ export const SHOTS = [
   { name: "official-2560", query: "update=1.0.41", size: HUGE, ready: WAIT_LOG },
   { name: "official-820", query: "update=1.0.41", size: SMALL, ready: WAIT_LOG },
   { name: "official-pt-820", query: "lang=pt&update=1.0.41&rule=1", size: SMALL, ready: WAIT_LOG },
-  // A view full of shared controls, on a big screen: the controls grow with the window too
-  { name: "settings-1920", query: "view=settings", size: BIG, ready: "document.querySelectorAll('.card').length > 5" },
-  { name: "notices", query: "rule=1&hubOld=1", size: WINDOW, ready: WAIT_LOG },
   { name: "playtest", query: "view=playtest", size: WINDOW, ready: WAIT_LOG },
   // The log's Live pill only with a daemon (the owner's call, 04/12/26): Anime Astral Copy has a
   // session, Quack Lab none ("No daemon running" in the head); one log card read in each
@@ -116,7 +109,6 @@ export const SHOTS = [
     check: "[...document.querySelectorAll('.field')].filter((f) => f.textContent.includes('Quack Test')).length === 2" },
   { name: "queue", query: "view=queue", size: WINDOW, ready: "document.querySelectorAll('.queue .qcard').length > 3", check: stageCheck(5, 6, 6) },
   { name: "folder", query: "view=folder", size: WINDOW, ready: "document.querySelector('.place')", check: stageCheck(1, 0, 0) },
-  { name: "settings", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5" },
   // Cloud writes (Settings): the default per kind of write, the games with their own choices, the writes run with no Accept
   { name: "cloud-writes", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.cp-defaults .cp-row').length > 5",
     then: "document.getElementById('set-cloudWrites').scrollIntoView({ block: 'start' })",
@@ -134,11 +126,8 @@ export const SHOTS = [
   { name: "cloud-writes-end-pt", query: "view=settings&lang=pt", size: WINDOW, ready: "document.querySelectorAll('.cp-game').length === 2",
     then: "document.querySelector('#set-cloudWrites .cp-write') && (document.querySelector('#set-cloudWrites .cp-write').open = true); document.getElementById('set-cloudWrites').scrollIntoView({ block: 'end' })",
     check: "document.querySelectorAll('#set-cloudWrites .cp-write').length === 2" },
-  { name: "offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')" },
   { name: "menu", query: "", size: WINDOW, ready: WAIT_LOG, then: "document.querySelector('#openCode .more').click()", settle: "document.querySelector('.menu')" },
   { name: "banners", query: "paused=1&aiChoose=1&refused=1", size: WINDOW, ready: "document.querySelectorAll('.top > .card').length === 2" },
-  { name: "no-session", query: "place=98112345678901", size: WINDOW, ready: "document.querySelector('.head h1')?.textContent === 'Quack Lab'" },
-  { name: "no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')" },
   // The connect checklist (Spec "App: primeira abertura...", section 2; app/ui/connect.js): a
   // fresh install (no plugin, no Studio), a Studio of an unregistered place still on the old
   // plugin (the reopen step amber, the button adds that place), and the same Studio reopened
@@ -175,7 +164,6 @@ export const SHOTS = [
     check: "!document.querySelector('#pluginReopen').classList.contains('hidden') && document.querySelector('#pluginReopen').textContent.includes('Reabre o place')" },
   { name: "reopen-notice-current", query: "", size: WINDOW, ready: WAIT_LOG,
     check: "document.querySelector('#pluginReopen').classList.contains('hidden')" },
-  { name: "approval", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')" },
   // Shown without the focus: body.idle pauses every animation, and a dialog must still be visible
   { name: "approval-unfocused", query: "approval=1&unfocused=1", size: WINDOW, ready: "document.body.classList.contains('idle') && document.querySelector('#approval textarea')",
     check: "[...document.querySelectorAll('#approval, #approval *')].every((n) => getComputedStyle(n).opacity === '1')" },
@@ -184,9 +172,6 @@ export const SHOTS = [
     then: "document.querySelector('#approval .btn.yellow').click(); new Promise((r) => setTimeout(r, 600))", settle: "!document.querySelector('#approval') && document.querySelector('.toast')" },
   { name: "choice-folder", query: "choice=folder&unfocused=1", size: WINDOW, ready: "document.querySelector('#choice .parties')",
     check: "[...document.querySelectorAll('#choice, #choice *')].every((n) => getComputedStyle(n).opacity === '1')" },
-  { name: "choice-setup", query: "choice=setup", size: WINDOW, ready: "document.querySelector('#choice .setup-option')" },
-  { name: "connect-ai", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.card').length > 5",
-    then: "[...document.querySelectorAll('button')].find((b) => b.textContent === 'Connect to AI').click()", settle: "document.querySelectorAll('#aiConnect .ai-option').length > 2" },
   // Every shared control (app/ui/controls.css) in its states, at the window's width (taller, so all of it shows; 1rem is still 14.4 px) and on a big screen
   { name: "controls", page: "__harness/controls.html", query: "", size: { width: 1120, height: 1400 }, ready: "document.readyState === 'complete' && document.fonts.status === 'loaded'" },
   { name: "controls-1920", page: "__harness/controls.html", query: "", size: { width: 1920, height: 1300 }, ready: "document.readyState === 'complete' && document.fonts.status === 'loaded'" },
@@ -605,14 +590,11 @@ SHOTS.push(
   }))),
   // The index is the shell's panel beside the rail (04/12/26), shown at the minimum too
   { name: "set-820", query: "view=settings", size: SMALL, ready: SET_READY, check: `!!document.querySelector('.side .set-index') && getComputedStyle(document.querySelector('.set-index')).display !== 'none' && ${SET_NO_BRAND}` },
-  { name: "set-pt-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY },
   { name: "set-820-queue", query: "view=settings", size: SMALL, ready: SET_READY,
     then: "(() => { const l = document.querySelector('.set-list'); l.scrollTop += document.getElementById('set-queue').getBoundingClientRect().top - l.getBoundingClientRect().top; })()", settle: setStill("true") },
   { name: "set-pt-820-cloud", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY,
     then: "(() => { const l = document.querySelector('.set-list'); l.scrollTop += document.getElementById('set-cloud').getBoundingClientRect().top - l.getBoundingClientRect().top; })()", settle: setStill("true") },
-  { name: "set-1920", query: "view=settings", size: BIG, ready: SET_READY, check: SET_NO_BRAND },
   { name: "set-pt-1920-connect", query: "view=settings&lang=pt", size: BIG, ready: SET_READY, then: setClick("connect"), settle: setStill("true"), check: setAt("connect") },
-  { name: "set-dev", query: "view=settings&flavor=dev", size: WINDOW, ready: SET_READY, check: SET_NO_BRAND },
   { name: "set-dev-connect", query: "view=settings&flavor=dev", size: WINDOW, ready: SET_READY, then: setClick("connect"), settle: setStill("true"), check: `${setAt("connect")} && ${SET_NO_BRAND}` },
   // The long note behind a section's info button
   { name: "set-info", query: "view=settings", size: WINDOW, ready: SET_READY,
@@ -999,9 +981,6 @@ SHOTS.push(
   // Minimise and close call the window's own (close is the frame's: main.rs hides it to the tray)
   { name: "titlebar-min-close", query: "", size: WINDOW, ready: WAIT_LOG, then: `${winBtn(0)}.click(); ${winBtn(2)}.click()`,
     settle: "window.__harness.windowCalls.join() === 'minimize,close'", check: "!window.__harness.calls.some((c) => ['quit', 'hide_window'].includes(c.command))" },
-  // Every state of the window draws the bar: no hub, no games
-  { name: "titlebar-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: titlebar() },
-  { name: "titlebar-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')", check: titlebar() },
   // A dialog's dim covers the bar: the buttons stay above it and clickable, the band above the
   // dialog drags the window, the tabs under the dim cannot be reached, and the dialog keeps out of
   // the band and clear of the buttons. At the minimum with a long write too
@@ -1177,9 +1156,6 @@ SHOTS.push(
   { name: "b-state-offline", query: "offline=1", size: WINDOW, ready: "document.querySelector('.offline')", check: `${shell("s.view === 'offline'")} && ${titlebar()} && document.querySelectorAll('.rail .navlink:disabled').length === 6` },
   { name: "b-state-no-games", query: "noGames=1", size: WINDOW, ready: "document.querySelector('.connect .btn')", check: `${shell("s.view === 'none'")} && ${titlebar()}` },
   { name: "b-state-setup", query: "choice=setup", size: WINDOW, ready: "document.querySelector('#choice .setup-option')", check: titlebar("p.dialog") },
-  { name: "b-state-choice", query: "choice=folder", size: WINDOW, ready: "document.querySelector('#choice .parties')", check: titlebar("p.dialog") },
-  { name: "b-state-dialog", query: "approval=1", size: WINDOW, ready: "document.querySelector('#approval textarea')", check: titlebar("p.dialog && p.layerExact") },
-  { name: "b-state-dialog-820", query: "approval=1&approvalLong=1", size: SMALL, ready: "document.querySelector('#approval textarea')", check: titlebar("p.dialog && p.layerExact") },
   // Settings from the gear: its index is the panel beside the rail, the page the whole width
   { name: "b-settings", query: "view=settings", size: WINDOW, ready: SET_READY,
     check: "document.querySelector('.side .set-index') && !document.querySelector('.side-title') && document.querySelector('.rail .gear.on') && document.querySelector('.set-list').getBoundingClientRect().width > document.querySelector('.set-view').getBoundingClientRect().width * 0.9" },
@@ -1247,7 +1223,7 @@ SHOTS.push(
   { name: "c3-settings-dev", query: "view=settings&flavor=dev", size: WINDOW, ready: `${SET_READY} && document.documentElement.classList.contains('dev')`, check: `${setOk(3)} && ${SET_NO_BRAND}` },
   { name: "c3-settings-820", query: "view=settings", size: SMALL, ready: SET_READY, check: `${setOk(3)} && ${titlebar()}` },
   { name: "c3-settings-pt-820", query: "view=settings&lang=pt", size: SMALL, ready: SET_READY, check: setOk(3, "t.segs.map((x) => x.on).join() === 'Português,Usuário,Toda falha'") },
-  { name: "c3-settings-1920", query: "view=settings", size: BIG, ready: SET_READY, check: setOk(3) },
+  { name: "c3-settings-1920", query: "view=settings", size: BIG, ready: SET_READY, check: `${setOk(3)} && ${SET_NO_BRAND}` },
   { name: "c3-settings-2560", query: "view=settings", size: HUGE, ready: SET_READY, check: setOk(3) },
   // Under an app update's notice: the cards keep their edge under the notice panel
   { name: "c3-settings-notice", query: "view=settings&update=1.0.41", size: WINDOW, ready: SET_READY, check: setOk(3, "true", 1) },
@@ -1389,6 +1365,15 @@ export function cdp(wsUrl, onEvent) {
   });
 }
 
+export async function openPage(target) {
+  const events = [];
+  const page = await cdp(target.webSocketDebuggerUrl, (m) => events.push(m));
+  await page.send("Page.enable");
+  await page.send("Runtime.enable");
+  await page.send("Log.enable");
+  return { page, events };
+}
+
 export async function waitFor(page, expression, ms = 8000) {
   const start = Date.now();
   while (Date.now() - start < ms) {
@@ -1412,11 +1397,7 @@ export async function capture({ ui, out, only, prefix = "" }) {
     const { port } = browser;
     const list = await edgeJson(port, "list");
     const target = list.find((t) => t.type === "page");
-    let events = [];
-    const page = await cdp(target.webSocketDebuggerUrl, (msg) => events.push(msg));
-    await page.send("Page.enable");
-    await page.send("Runtime.enable");
-    await page.send("Log.enable");
+    const { page, events } = await openPage(target);
     // A first load, thrown away: the first shot of a run read its log scrolled 1 px off the
     // second run's (fonts and caches still cold), which broke before/after comparisons
     await page.send("Emulation.setDeviceMetricsOverride", { ...WINDOW, deviceScaleFactor: 1, mobile: false });
@@ -1425,7 +1406,7 @@ export async function capture({ ui, out, only, prefix = "" }) {
     if (!(await waitFor(page, `${WAIT_LOG} && document.fonts.status === "loaded"`))) throw new Error("the warm-up page never loaded its log and fonts in 8 s");
     await sleep(400);
     for (const shot of SHOTS.filter((s) => !only || only.includes(s.name))) {
-      events = [];
+      events.length = 0;
       await page.send("Emulation.setDeviceMetricsOverride", { width: shot.size.width, height: shot.size.height, deviceScaleFactor: 1, mobile: false });
       await page.send("Emulation.setDefaultBackgroundColorOverride", shot.background ? { color: shot.background } : {});
       // Page.navigate answers before the new page loads: the old one is marked, and the waits

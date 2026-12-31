@@ -1,7 +1,6 @@
-// The main window: games on the left, the chosen game's output, playtest, merges and folder
-// on the right, plus the conflict view and settings.
+// The main window: the games, the chosen game's screens, the conflict view and settings.
 import { api, h, invoke, listen, nameOf, popIn, shortPath, start, toast } from "./common.js";
-import { relabelWindowControls, windowControls, windowLayer } from "./windowcontrols.js";
+import { relabelWindowControls, s, windowControls, windowLayer } from "./windowcontrols.js";
 import { applyStatic, duration, getLanguage, t, tn } from "./i18n.js";
 import { every } from "./idle.js";
 import { connectOutcome, modelChoice, modelLabel, modelPill } from "./aiview.js";
@@ -402,16 +401,7 @@ function header(place) {
 }
 
 /** The arrow of a card's corner button (↗), in the rail icons' stroke */
-function CORNER_ICON() {
-  const SVG = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 12 12");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute("d", "M3.5 8.5l5-5M4.5 3.5h4v4");
-  svg.append(path);
-  return svg;
-}
+const CORNER_ICON = () => s("svg", { viewBox: "0 0 12 12", "aria-hidden": "true" }, s("path", { d: "M3.5 8.5l5-5M4.5 3.5h4v4" }));
 
 function stats(place) {
   const session = sessionOf(place.placeId);
@@ -441,7 +431,6 @@ function stopContent() {
   generation++;
 }
 
-/** Header and numbers redraw on every state tick; the content below only when it changes */
 /**
  * A hub left running by an older install keeps its old code until it restarts. Restarting is a
  * click with a confirmation: every Studio drops for a few seconds and reconnects on its own.
@@ -561,16 +550,7 @@ function renderAppUpdate() {
 // ---------- First run: the connect checklist and the reopen notice ----------
 
 /** The check of a step done, in the rail icons' stroke */
-function CHECK_ICON() {
-  const SVG = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 12 12");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute("d", "M2.75 6.25l2.25 2.25 4.25-4.75");
-  svg.append(path);
-  return svg;
-}
+const CHECK_ICON = () => s("svg", { viewBox: "0 0 12 12", "aria-hidden": "true" }, s("path", { d: "M2.75 6.25l2.25 2.25 4.25-4.75" }));
 
 /**
  * The empty screen (no game open): the steps from a fresh install to a synced game, each ticking
@@ -813,15 +793,7 @@ function renderLog(target) {
     h("div", { class: "panel-top" }, h("span", { class: "label" }, playtest ? t("playtest") : t("daemon")), h("span", { class: "grow" }), h("span", { class: "pill live", id: "logLive" }, t("live"))),
     box));
   liveSign();
-  const lines = (logs.get(ui.placeId)?.lines ?? []).filter((l) => l.play === playtest);
-  if (lines.length) {
-    const frag = document.createDocumentFragment();
-    for (const line of lines) frag.append(lineNode(line));
-    box.append(frag);
-  } else {
-    box.append(h("div", { class: "empty" }, t(playtest ? "noPlaytest" : "noLog")));
-  }
-  box.scrollTop = box.scrollHeight;
+  appendLog(logs.get(ui.placeId)?.lines ?? [], true);
   readLog(ui.placeId);
 }
 
@@ -1727,17 +1699,13 @@ function diffPanes(current, saved) {
   const a = current.split("\n");
   const b = saved.split("\n");
   const ops = diffLines(a, b);
-  if (!ops) {
-    a.forEach((line, i) => left.append(codeLine(i + 1, line)));
-    b.forEach((line, i) => right.append(codeLine(i + 1, line)));
-    return [left, right, t("tooBig")];
-  }
-  const changed = ops.map((op) => op[0] !== "=");
+  const changed = ops?.map((op) => op[0] !== "=");
   // Nothing differs any more: both whole, so the choice is still made over the text it keeps
-  if (!changed.some(Boolean)) {
+  const whole = !ops ? t("tooBig") : changed.some(Boolean) ? null : t("sameText");
+  if (whole) {
     a.forEach((line, i) => left.append(codeLine(i + 1, line)));
     b.forEach((line, i) => right.append(codeLine(i + 1, line)));
-    return [left, right, t("sameText")];
+    return [left, right, whole];
   }
   const near = ops.map((_, k) => {
     for (let d = -CONTEXT_LINES; d <= CONTEXT_LINES; d++) if (changed[k + d]) return true;
@@ -2978,7 +2946,7 @@ function renderOnboarding(entrance = false) {
       h("li", {}, h("span", { class: "ob-num", "aria-hidden": "true" }, String(i + 1)), h("span", {}, t(key))))));
   }
   if (step.tabs) {
-    // The rail's own icons, so the list looks like what the reader sees on the left
+    // The rail's own icons, so the list looks like what the reader sees in the title bar
     parts.push(h("ul", { class: "ob-tabs" }, step.tabs.map((view) =>
       h("li", {},
         h("span", { class: "ob-icon", "aria-hidden": "true" }, document.querySelector(`.rail .navlink[data-view="${view}"] svg`)?.cloneNode(true)),
