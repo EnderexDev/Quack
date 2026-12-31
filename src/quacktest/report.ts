@@ -32,8 +32,16 @@ export function classify(failure: RawFailure): { status: "failed" | "notRun"; re
   if (service) return { status: "notRun", reason: `the service ${service[1]} does not exist outside Studio` };
   const className = /'(\w+)' is not a valid class name/.exec(m);
   if (className) return { status: "notRun", reason: `Instance.new("${className[1]}"): a class Lune does not know` };
-  if (/to `Instance\.(AddTag|HasTag|RemoveTag|GetTags)`/.test(m)) {
-    return { status: "notRun", reason: "CollectionService's tag methods with an instance argument do not exist outside Studio (instance:AddTag(tag) does)" };
+  if (/to `Instance\.(AddTag|HasTag|RemoveTag)`: error converting Lua userdata/.test(m)) {
+    // `CollectionService:AddTag(instance, tag)` and `instance:AddTag(tag)` are rewritten to run and
+    // check as in Roblox; what still reaches Lune's own instance:AddTag(tag) with an object as the
+    // tag is the dotted call or a stored reference, or a receiver the rewrite leaves alone
+    // (`list[i]:AddTag(x)`) given a wrong tag
+    return {
+      status: "notRun",
+      reason:
+        "Lune's instance:AddTag(tag) got an object as the tag: CollectionService.AddTag(service, instance, tag) or a stored reference to it does not run outside Studio (call it as CollectionService:AddTag(instance, tag)), or the tag passed is not a string",
+    };
   }
   return { status: "failed" };
 }
