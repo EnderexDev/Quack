@@ -19,7 +19,7 @@ reopen the place to run a new build. Check the Luau first with `luau-lsp analyze
 - `sync/ReplicatedFirst/QuackPlugin/`: the session (`SyncSession.luau`), the instance walker and
   serializer (`QuackService.luau`, `Serializer.luau`), settings, and the UI under `App/`
 - `Packages/` (Fusion) and `Vendor/` (rbx-dom) are third-party code, kept as published.
-  `npm run vendor:rbx-dom-lua` refreshes rbx-dom with `quack push`.
+  `npm run vendor:rbx-dom-lua` writes rbx-dom's files over the ones in `Vendor/`.
 
 ## Using it
 
