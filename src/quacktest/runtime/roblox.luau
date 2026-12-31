@@ -706,68 +706,6 @@ return function(ctx)
 		return w.added:HasConnections() or w.removed:HasConnections()
 	end
 
-	-- Who carries each of `tags` now against who did at the last look. Every difference is found
-	-- and every tag's state written before any handler runs: a handler that tags or untags
-	-- (ctx.tagChanged) then meets the new state, never a half-written one
-	local function compareTags(tags)
-		local sets = taggedSets(tags)
-		local events = {}
-		for tag in tags do
-			local w = tagWatch[tag]
-			local now = sets[tag]
-			local before = w.last
-			if before then
-				for inst in now do
-					if not before[inst] then
-						table.insert(events, { w = w, tag = tag, added = true, inst = inst, last = now })
-					end
-				end
-				for inst in before do
-					if not now[inst] then
-						table.insert(events, { w = w, tag = tag, added = false, inst = inst, last = now })
-					end
-				end
-			end
-			w.last = now
-		end
-		-- queued until fired: a handler that undoes one first cancels it (ctx.tagChanged), and one
-		-- that moves the instance makes it false, which the check before firing sees
-		for _, event in events do
-			event.w.pending[event.inst] = event
-			-- heard only by who listened when it was found, never by a handler connecting later
-			event.to = table.clone((if event.added then event.w.added else event.w.removed)._connections)
-		end
-		-- while these handlers run, the tags compared were just read: a handler connecting to one
-		-- of them needs no new look
-		for tag in tags do
-			tagWatch[tag].fresh += 1
-		end
-		for _, event in events do
-			local w, inst = event.w, event.inst
-			if w.pending[inst] == event then
-				w.pending[inst] = nil
-			end
-			-- not when a handler cancelled it, nor when the state was read afresh since (every
-			-- handler disconnected and one connected again)
-			if not event.cancelled and w.last == event.last then
-				local carries = inst:IsDescendantOf(game) and inst:HasTag(event.tag)
-				if carries == event.added then
-					for _, connection in event.to do
-						if connection.Connected then
-							realm.spawnIn(connection._realm, connection._fn, inst)
-						end
-					end
-				else
-					-- no longer true: not fired, and the state says what is
-					w.last[inst] = if carries then true else nil
-				end
-			end
-		end
-		for tag in tags do
-			tagWatch[tag].fresh -= 1
-		end
-	end
-
 	local function startTagPolling()
 		if tagPolling then
 			return
@@ -790,7 +728,16 @@ return function(ctx)
 			if next(live) == nil then
 				return
 			end
-			compareTags(live)
+			local sets = taggedSets(live)
+			for tag in live do
+				local w = tagWatch[tag]
+				local now = sets[tag]
+				if w.last then
+					changes(w.added, now, w.last)
+					changes(w.removed, w.last, now)
+				end
+				w.last = now
+			end
 		end)
 		ctx.startFrames()
 	end
@@ -798,15 +745,11 @@ return function(ctx)
 	local function tagEntry(tag: string)
 		local w = tagWatch[tag]
 		if not w then
-			w = { added = Signal.new(), removed = Signal.new(), pending = setmetatable({}, { __mode = "k" }), fresh = 0 }
+			w = { added = Signal.new(), removed = Signal.new() }
 			-- the first handler after none (at the start, or after every one disconnected) reads
 			-- who has the tag now: they do not fire, as in Roblox, and a change made while nobody
-			-- listened is not fired late. A handler joining others first lets them hear what changed
-			-- since the last look, so the newcomer does not get what came before it
+			-- listened is not fired late
 			local function connect(self, fn)
-				if listened(w) and w.last and w.fresh == 0 then
-					compareTags({ [tag] = true })
-				end
 				local fresh = not listened(w)
 				local connection = Signal.Connect(self, fn)
 				if fresh then
@@ -829,21 +772,13 @@ return function(ctx)
 		if not w or not w.last or not listened(w) or not inst:IsDescendantOf(game) then
 			return
 		end
-		local queued = w.pending[inst]
-		if queued and queued.added ~= added and not queued.cancelled and queued.last == w.last then
-			-- undoes a change not announced yet: neither fires
-			queued.cancelled = true
-			w.pending[inst] = nil
-			w.last[inst] = if added then true else nil
-			return
+		if added and not w.last[inst] then
+			w.last[inst] = true
+			w.added:Fire(inst)
+		elseif not added and w.last[inst] then
+			w.last[inst] = nil
+			w.removed:Fire(inst)
 		end
-		if (w.last[inst] == true) == added then
-			return
-		end
-		w.last[inst] = if added then true else nil
-		w.fresh += 1
-		;(if added then w.added else w.removed):Fire(inst)
-		w.fresh -= 1
 	end
 
 	implementMethod("CollectionService", "GetInstanceAddedSignal", function(_, tag)
