@@ -1,10 +1,10 @@
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gitCommonDir, projectRoot } from "../analyze/locator.js";
 import type { Finding } from "../analyze/analyze.js";
 import { fileKey } from "../analyze/tree.js";
 import type { RegisteredPlace } from "../hub/registry.js";
+import { writeAtomic } from "../util/files.js";
 import type { AnalysisService } from "./service.js";
 import { hooksRepository, setPrecommitHook, type HookStatus, type PrecommitEntry } from "./precommitHook.js";
 import { autoEnabled, readAutoSettings, writeAutoSettings, type AutoFeature, type AutoPatch, type AutoSettings } from "./settings.js";
@@ -331,15 +331,7 @@ export class HubAutomation {
     const file = this.options.hooksFile;
     if (!file) return;
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      try {
-        fs.writeFileSync(temp, `${JSON.stringify({ folders: Object.fromEntries(this.hookFolders), stale: [...this.staleHooks] }, null, 2)}\n`);
-        fs.renameSync(temp, file);
-      } catch (err) {
-        fs.rmSync(temp, { force: true });
-        throw err;
-      }
+      writeAtomic(file, `${JSON.stringify({ folders: Object.fromEntries(this.hookFolders), stale: [...this.staleHooks] }, null, 2)}\n`);
     } catch (error) {
       this.options.log(`Could not save ${file} (${(error as Error).message})`);
     }

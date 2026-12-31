@@ -99,22 +99,7 @@ export class PushCommand {
         },
       ];
 
-      await new Promise<void>((resolve) => {
-        const sendSnapshot = () => {
-          log.info("Handshake complete. Sending Rojo compatibility push...");
-          this.ipc.send({ type: "pushSnapshot", mappings: snapshotMappings });
-          setTimeout(async () => {
-            await this.ipc.close();
-            resolve();
-          }, 200);
-        };
-
-        this.ipc.onConnection(() => {
-          log.info("Studio connected. Waiting for handshake...");
-        });
-
-        this.ipc.onHandshake(sendSnapshot);
-      });
+      await this.sendPushSnapshot(snapshotMappings, "Rojo compatibility push");
       return true;
     }
 
@@ -275,10 +260,16 @@ export class PushCommand {
       return false;
     }
 
-    await new Promise<void>((resolve) => {
+    await this.sendPushSnapshot(snapshotMappings, "push snapshot");
+    return true;
+  }
+
+  /** Waits for Studio's handshake, sends it the mappings and closes */
+  private sendPushSnapshot(mappings: PushSnapshotMapping[], what: string): Promise<void> {
+    return new Promise<void>((resolve) => {
       const sendSnapshot = () => {
-        log.info("Handshake complete. Sending push snapshot...");
-        this.ipc.send({ type: "pushSnapshot", mappings: snapshotMappings });
+        log.info(`Handshake complete. Sending ${what}...`);
+        this.ipc.send({ type: "pushSnapshot", mappings });
         setTimeout(async () => {
           await this.ipc.close();
           resolve();
@@ -291,7 +282,6 @@ export class PushCommand {
 
       this.ipc.onHandshake(sendSnapshot);
     });
-    return true;
   }
 
   /**
@@ -680,20 +670,6 @@ export class PushCommand {
       .filter(Boolean);
   }
 
-  /**
-   * Builds instances for a push mapping using a specified sourcemap as the source of truth.
-   * @param sourceDir
-   * @param destSegments
-   * @param sourcemapPath
-   * @returns
-   */
-  /**
-   * Builds a push subtree from a sourcemap. `probePath` is the filesystem path
-   * whose basename matches the subtree root's instance name; `scriptFile`, when
-   * present, pins that root exactly via the sourcemap's filePaths and makes the
-   * root itself part of the push (it carries the class and source a plain
-   * destination folder would lose).
-   */
   private getSourcemapInstances(
     sourcemapPath: string,
   ): { all: InstanceData[]; byGuid: Map<string, InstanceData> } | null {
@@ -712,6 +688,13 @@ export class PushCommand {
     return entry;
   }
 
+  /**
+   * Builds a push subtree from a sourcemap. `probePath` is the filesystem path
+   * whose basename matches the subtree root's instance name; `scriptFile`, when
+   * present, pins that root exactly via the sourcemap's filePaths and makes the
+   * root itself part of the push (it carries the class and source a plain
+   * destination folder would lose).
+   */
   private buildPushInstancesFromSourcemap(
     probePath: string,
     containerPath: string[],

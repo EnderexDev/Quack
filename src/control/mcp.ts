@@ -1958,40 +1958,41 @@ for (const tool of TOOLS) {
   };
 }
 
-/** The devices command's --json answer: which device is where, and the picture as an image block */
-function devicesAnswer(body: string, code: number): object[] {
+/**
+ * A --json answer that names a picture: `summaryOf`'s text, and the PNG in `image` as an image block.
+ * `needs` is the field an answer that worked has; `unread` starts the note when the PNG cannot be read back
+ */
+function imageAnswer(body: string, code: number, needs: string, image: string, unread: string, summaryOf: (result: any) => string): object[] {
   let result: any;
   try {
     result = JSON.parse(body);
   } catch {
     return [{ type: "text", text: body || "(no output)" }];
   }
-  if (code !== 0 || typeof result?.sheet !== "string") return [{ type: "text", text: typeof result?.error === "string" ? result.error : body }];
-  const order = result.shots.map((s: any) => `${s.device === "none" ? "no simulation" : s.device} (${s.width}x${s.height})`).join(", ");
-  const summary = `${result.shots.length} devices, left to right then down: ${order}. Each screenshot: ${result.shots.map((s: any) => s.file).join(" ")}. ${result.ms} ms.${errorsAfter(result)}`;
+  // --json says a refusal as { error }
+  if (code !== 0 || typeof result?.[needs] !== "string") return [{ type: "text", text: typeof result?.error === "string" ? result.error : body }];
+  const summary = summaryOf(result);
   try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(result.sheet).toString("base64"), mimeType: "image/png" }];
+    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(result[image]).toString("base64"), mimeType: "image/png" }];
   } catch (error) {
-    return [{ type: "text", text: `${summary} The picture could not be read back: ${(error as Error).message}` }];
+    return [{ type: "text", text: `${summary}${unread} could not be read back: ${(error as Error).message}` }];
   }
+}
+
+/** The devices command's --json answer: which device is where, and the picture as an image block */
+function devicesAnswer(body: string, code: number): object[] {
+  return imageAnswer(body, code, "sheet", "sheet", " The picture", (result) => {
+    const order = result.shots.map((s: any) => `${s.device === "none" ? "no simulation" : s.device} (${s.width}x${s.height})`).join(", ");
+    return `${result.shots.length} devices, left to right then down: ${order}. Each screenshot: ${result.shots.map((s: any) => s.file).join(" ")}. ${result.ms} ms.${errorsAfter(result)}`;
+  });
 }
 
 /** The record command's --json answer: one line, and the contact sheet as an image block */
 function recordAnswer(body: string, code: number): object[] {
-  let rec: any;
-  try {
-    rec = JSON.parse(body);
-  } catch {
-    return [{ type: "text", text: body || "(no output)" }];
-  }
-  if (code !== 0 || typeof rec?.file !== "string") return [{ type: "text", text: typeof rec?.error === "string" ? rec.error : body }];
-  const times = Array.isArray(rec.sheetAt) ? ` The sheet shows the frames at ${rec.sheetAt.map((ms: number) => `${(ms / 1000).toFixed(1)}`).join(", ")} s.` : "";
-  const summary = `${recordSummary(rec)} GIF: ${rec.file} Sheet: ${rec.sheet}.${times}${errorsAfter(rec)}`;
-  try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(rec.sheet).toString("base64"), mimeType: "image/png" }];
-  } catch (error) {
-    return [{ type: "text", text: `${summary} The sheet could not be read back: ${(error as Error).message}` }];
-  }
+  return imageAnswer(body, code, "file", "sheet", " The sheet", (rec) => {
+    const times = Array.isArray(rec.sheetAt) ? ` The sheet shows the frames at ${rec.sheetAt.map((ms: number) => `${(ms / 1000).toFixed(1)}`).join(", ")} s.` : "";
+    return `${recordSummary(rec)} GIF: ${rec.file} Sheet: ${rec.sheet}.${times}${errorsAfter(rec)}`;
+  });
 }
 
 /** A --json answer's play errors since the last call, as the text commands print them */
@@ -2002,38 +2003,15 @@ function errorsAfter(result: any): string {
 
 /** The asset thumbnail command's --json answer: where it was saved, and the PNG as an image block */
 function thumbnailAnswer(body: string, code: number): object[] {
-  let result: any;
-  try {
-    result = JSON.parse(body);
-  } catch {
-    return [{ type: "text", text: body || "(no output)" }];
-  }
-  if (code !== 0 || typeof result?.file !== "string") return [{ type: "text", text: typeof result?.error === "string" ? result.error : body }];
-  const summary = `Thumbnail of asset ${result.assetId} (${result.size}), saved at ${result.file}`;
-  try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(result.file).toString("base64"), mimeType: "image/png" }];
-  } catch (error) {
-    return [{ type: "text", text: `${summary}, but it could not be read back: ${(error as Error).message}` }];
-  }
+  return imageAnswer(body, code, "file", "file", ", but it", (result) => `Thumbnail of asset ${result.assetId} (${result.size}), saved at ${result.file}`);
 }
 
 /** The screenshot command's --json answer: its text, and the PNG it saved as an image block */
 function screenshotAnswer(body: string, code: number): object[] {
-  let shot: any;
-  try {
-    shot = JSON.parse(body);
-  } catch {
-    return [{ type: "text", text: body || "(no output)" }];
-  }
-  // --json says a refusal as { error }
-  if (code !== 0 || typeof shot?.file !== "string") return [{ type: "text", text: typeof shot?.error === "string" ? shot.error : body }];
-  const scaled = shot.crop ? ` (cropped to ${shot.focus})` : shot.width !== shot.nativeWidth ? ` (scaled down from ${shot.nativeWidth}x${shot.nativeHeight})` : shot.focus ? ` (camera on ${shot.focus})` : "";
-  const summary = `Screenshot of ${shot.peer === "client" ? "the play client" : "Studio in edit mode"}: ${shot.width}x${shot.height}${scaled}, ${shot.ms} ms. Saved at ${shot.file}${errorsAfter(shot)}`;
-  try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(shot.file).toString("base64"), mimeType: "image/png" }];
-  } catch (error) {
-    return [{ type: "text", text: `${summary}, but it could not be read back: ${(error as Error).message}` }];
-  }
+  return imageAnswer(body, code, "file", "file", ", but it", (shot) => {
+    const scaled = shot.crop ? ` (cropped to ${shot.focus})` : shot.width !== shot.nativeWidth ? ` (scaled down from ${shot.nativeWidth}x${shot.nativeHeight})` : shot.focus ? ` (camera on ${shot.focus})` : "";
+    return `Screenshot of ${shot.peer === "client" ? "the play client" : "Studio in edit mode"}: ${shot.width}x${shot.height}${scaled}, ${shot.ms} ms. Saved at ${shot.file}${errorsAfter(shot)}`;
+  });
 }
 
 /** Serves MCP on `input`/`output` until `input` ends */

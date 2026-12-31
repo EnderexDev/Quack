@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { dirname, join, relative, resolve } from "node:path";
 import fs from "node:fs";
-import { SyncDaemon } from "./index.js"; // or refactor to export the class
+import { SyncDaemon } from "./index.js";
 import { config, getUserConfigPath, initializeConfig } from "./config.js";
 import { log } from "./util/log.js";
 import { BuildCommand } from "./build.js";

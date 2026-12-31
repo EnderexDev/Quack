@@ -148,7 +148,7 @@ export function initializeConfig(): void {
   Object.assign(config, userConfig);
 }
 
-function getPlatformConfigRoot(): string {
+export function getPlatformConfigRoot(): string {
   if (process.platform === "win32") {
     return process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
   }

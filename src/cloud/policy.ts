@@ -1,7 +1,7 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 import { RobloxError, type RobloxEnv } from "../control/roblox.js";
+import { writeAtomic } from "../util/files.js";
 import { lookupGame } from "./gameInfo.js";
 
 /**
@@ -325,17 +325,5 @@ function readCapped(file: string, max: number): string | undefined {
     return n > max ? undefined : buffer.subarray(0, n).toString("utf8");
   } finally {
     fs.closeSync(fd);
-  }
-}
-
-function writeAtomic(file: string, text: string): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
-  try {
-    fs.writeFileSync(temp, text, { flag: "wx" });
-    fs.renameSync(temp, file);
-  } catch (error) {
-    fs.rmSync(temp, { force: true });
-    throw error;
   }
 }

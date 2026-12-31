@@ -5,18 +5,13 @@ import { promisify } from "node:util";
 import { projectRoot } from "../analyze/locator.js";
 import { fileKey } from "../analyze/tree.js";
 import { loadRegistry } from "../hub/registry.js";
-import { FINDINGS_EXIT } from "./precommitHook.js";
+import { FINDINGS_EXIT, git } from "./precommitHook.js";
 import { ResidentAnalysis } from "./resident.js";
 import { autoEnabled, flavorFile, readAutoSettings } from "./settings.js";
 
 export { FINDINGS_EXIT, hookScript, hooksRepository, setPrecommitHook, type HookStatus, type PrecommitEntry } from "./precommitHook.js";
 
 const run = promisify(execFile);
-
-async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await run("git", ["-C", cwd, ...args], { windowsHide: true, timeout: 15_000 });
-  return stdout.trim();
-}
 
 export interface PrecommitContext {
   cwd: string;

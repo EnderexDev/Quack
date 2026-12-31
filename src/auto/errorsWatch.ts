@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { productionErrorAt } from "../analyze/probe.js";
 import { loadTree, type GameTree } from "../analyze/tree.js";
+import { writeAtomic } from "../util/files.js";
 import { errorCounts, errorDetails, type ProductionError } from "../cloud/analytics.js";
 import { OBSERVABILITY_OPS, searchSessionLogs, searchTextOf, SESSION_SAMPLE_MAX, windowStartHours, type ObservabilityCall, type PlaySession } from "../cloud/observability.js";
 import type { CloudContext } from "../cloud/ops.js";
@@ -209,10 +210,7 @@ export class ErrorsWatch {
 
   private save(): void {
     try {
-      fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
-      const temp = `${this.options.file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, `${JSON.stringify(this.data, null, 2)}\n`);
-      fs.renameSync(temp, this.options.file);
+      writeAtomic(this.options.file, `${JSON.stringify(this.data, null, 2)}\n`);
     } catch (error) {
       this.options.log(`Production errors: could not save ${this.options.file} (${(error as Error).message})`);
     }

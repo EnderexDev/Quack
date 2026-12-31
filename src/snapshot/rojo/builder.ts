@@ -650,17 +650,7 @@ export class RojoSnapshotBuilder {
           results.push(...modelInstances);
         }
 
-        for (const [childName, childValue] of Object.entries(node)) {
-          if (childName.startsWith("$")) continue;
-          if (typeof childValue !== "object" || childValue === null) continue;
-          await this.emitNode(
-            childName,
-            childValue,
-            [...pathSegments, childName],
-            projectDir,
-            results,
-          );
-        }
+        await this.walkTree(node, pathSegments, projectDir, results, true);
         return;
       } else if (this.isJsonModuleFile(fileName)) {
         const source = await this.readJsonModuleSource(absPath);
@@ -766,17 +756,7 @@ export class RojoSnapshotBuilder {
     }
 
     // Recurse into children defined in JSON
-    for (const [childName, childValue] of Object.entries(node)) {
-      if (childName.startsWith("$")) continue;
-      if (typeof childValue !== "object" || childValue === null) continue;
-      await this.emitNode(
-        childName,
-        childValue,
-        [...pathSegments, childName],
-        projectDir,
-        results,
-      );
-    }
+    await this.walkTree(node, pathSegments, projectDir, results, true);
 
     // Walk filesystem for $path mappings
     if (absPath && pathKind === "dir") {

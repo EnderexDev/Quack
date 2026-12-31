@@ -1533,6 +1533,20 @@ async function aiClients(ctx: ControlContext, options: Options, connect: boolean
   return found.some((c) => c.problem) ? EXIT.error : EXIT.ok;
 }
 
+/** A command's answer: its JSON with --json, else its text */
+function printResult(ctx: ControlContext, options: Options, result: any, text: (result: any) => string): number {
+  ctx.out(options.json ? JSON.stringify(result, null, 2) : text(result));
+  return EXIT.ok;
+}
+
+/** --out: the picture an answer names copied where the user asked, and the answer names the copy */
+function copyOut(ctx: ControlContext, out: string, result: any): void {
+  const target = path.resolve(ctx.cwd, out);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.copyFileSync(result.file, target);
+  result.file = target;
+}
+
 function need(value: string | undefined, usage: string): string {
   if (!value) throw new UsageError(`usage: ${usage}`);
   return value;
@@ -2376,12 +2390,7 @@ async function output(ctx: ControlContext, options: Options, query: string | und
 async function screenshot(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
   const place = await resolvePlace(ctx, query);
   const result = await studio(ctx, place, "screenshot", { focus: options.focus, width: positiveInt(options.width, "width") }, 40_000);
-  if (options.out) {
-    const target = path.resolve(ctx.cwd, options.out);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(result.file, target);
-    result.file = target;
-  }
+  if (options.out) copyOut(ctx, options.out, result);
   if (options.json) {
     ctx.out(JSON.stringify(result, null, 2));
     return EXIT.ok;
@@ -2439,12 +2448,7 @@ async function click(ctx: ControlContext, options: Options, args: string[]): Pro
   if (options.method !== undefined && !["auto", "input", "select"].includes(options.method)) throw new UsageError("--method must be auto, input or select");
   const place = await resolvePlace(ctx, args[1]);
   const result = await studio(ctx, place, "click", { path: target, method: options.method }, 20_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(clickSummary(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, clickSummary);
 }
 
 /**
@@ -2595,12 +2599,7 @@ async function gui(ctx: ControlContext, options: Options, args: string[]): Promi
   const target = options.path ?? positional;
   const place = await resolvePlace(ctx, positional === undefined ? args[0] : args[1]);
   const result = await studio(ctx, place, "gui", { path: target, depth: wholeOption(options.depth, "depth"), limit: positiveInt(options.limit, "limit"), hidden: options.hidden }, 20_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(guiText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, guiText);
 }
 
 function wholeOption(value: string | undefined, name: string): number | undefined {
@@ -2632,12 +2631,7 @@ async function mouse(ctx: ControlContext, options: Options, args: string[]): Pro
   if (options.space !== undefined && options.space !== "screen" && options.space !== "screenshot") throw new UsageError("--space must be screenshot or screen");
   const place = await resolvePlace(ctx, rest[0]);
   const result = await studio(ctx, place, "mouse", { x, y, path: options.path, action: options.action, button: options.button, space: options.space }, 15_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(mouseSummary(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, mouseSummary);
 }
 
 /** verify's answer: a line per script that differs, then the count */
@@ -2774,12 +2768,7 @@ async function perf(ctx: ControlContext, options: Options, query: string | undef
   if (options.peer !== undefined && options.peer !== "server" && options.peer !== "client") throw new UsageError("--peer must be server or client");
   const place = await resolvePlace(ctx, query);
   const result = await studio(ctx, place, "perf", { seconds, peer: options.peer }, seconds * 1000 + 20_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(perfText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, perfText);
 }
 
 async function logpoint(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
@@ -2830,12 +2819,7 @@ async function importRbxm(ctx: ControlContext, options: Options, args: string[])
   const paths = options.paths === undefined ? undefined : options.paths.split(",").map((p) => p.trim()).filter(Boolean);
   if (paths && !paths.length) throw new UsageError("--paths takes paths in the file, comma-separated: Workspace.MapA,StarterGui.Shop");
   const result = await studio(ctx, place, "importRbxm", { file, parent: options.parent, paths, scripts: options.scripts || undefined, list: options.list || undefined }, 130_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(importText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, importText);
 }
 
 /** import's answer: what landed, what the file kept back, its scripts (or, with --list, the file read) */
@@ -2885,9 +2869,7 @@ async function inspectInstance(ctx: ControlContext, options: Options, args: stri
   const target = need(args[0], "inspect <path> [place]");
   const place = await resolvePlace(ctx, args[1]);
   const result = await studio(ctx, place, "inspect", { path: target, peer: options.peer, all: options.all, hidden: options.hidden }, 20_000);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(inspectText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, inspectText);
 }
 
 async function setProperties(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
@@ -3002,8 +2984,7 @@ async function findInstances(ctx: ControlContext, options: Options, query: strin
     name: options.name, className: options.class, under: options.under, ...(limit ? { limit } : {}),
     peer: options.peer, ...attribute, tag: options.tag, ...(options.exact ? { exact: true } : {}),
   }, 30_000);
-  ctx.out(options.json ? JSON.stringify(result, null, 2) : findText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, findText);
 }
 
 /** find's answer: one line an instance, then how many and where they were looked for */
@@ -3033,8 +3014,7 @@ async function move(ctx: ControlContext, options: Options, args: string[]): Prom
     ...(position ? { position } : { path: target }),
     mode: options.mode, peer: options.peer, timeoutMs, radius: numberOption(options.radius, "radius"),
   }, timeoutMs + 30_000);
-  ctx.out(options.json ? JSON.stringify(result, null, 2) : moveText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, moveText);
 }
 
 export function moveText(r: any): string {
@@ -3109,12 +3089,7 @@ async function record(ctx: ControlContext, options: Options, query: string | und
   // The frames are read after the capture: ~0.1 s each in PA, more in a big place
   const timeoutMs = span * 1000 + 180_000;
   const result = await studio(ctx, place, "record", { seconds: span, fps, ...(width ? { width } : {}), timeoutMs }, timeoutMs);
-  if (options.out) {
-    const target = path.resolve(ctx.cwd, options.out);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(result.file, target);
-    result.file = target;
-  }
+  if (options.out) copyOut(ctx, options.out, result);
   if (options.json) {
     ctx.out(JSON.stringify(result, null, 2));
     return EXIT.ok;
@@ -4418,10 +4393,7 @@ async function asset(ctx: ControlContext, options: Options, args: string[]): Pro
       const result: Record<string, unknown> = await assetThumbnail(rbx(ctx), { id: need(args[1], "asset thumbnail <id> [--size 150x150|420x420|768x432] [--out <file.png>]"), size: options.size });
       if (options.out) {
         if (!/\.png$/i.test(options.out)) throw new UsageError("--out must be a .png file");
-        const target = path.resolve(ctx.cwd, options.out);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.copyFileSync(String(result.file), target);
-        result.file = target;
+        copyOut(ctx, options.out, result);
       }
       print(result, () => `Thumbnail of asset ${result.assetId} (${result.size}), ${Math.round(Number(result.bytes) / 1024)} KB PNG:\n${result.file}`);
       return EXIT.ok;
@@ -4532,9 +4504,7 @@ async function memory(ctx: ControlContext, options: Options, query: string | und
   const place = await resolvePlace(ctx, query);
   const tags = options.tags === undefined ? undefined : options.tags.split(",").map((t) => t.trim()).filter(Boolean);
   const result = await studio(ctx, place, "memory", { peer: options.peer, ...(tags?.length ? { tags } : {}) }, 20_000);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(memoryText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, memoryText);
 }
 
 export function memoryText(result: any): string {
@@ -4563,9 +4533,7 @@ async function profiler(ctx: ControlContext, options: Options, query: string | u
     filter: options.filter, includeNative: options.native, includePlugin: options.plugin, ...(options.out ? { out: path.resolve(ctx.cwd, options.out) } : {}),
     timeoutMs: durationMs + 30_000,
   }, durationMs + 30_000);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(profilerText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, profilerText);
 }
 
 export function profilerText(r: any): string {
@@ -4837,9 +4805,7 @@ async function generate(ctx: ControlContext, options: Options, args: string[]): 
     groups: options.groups?.split(",").map((g) => g.trim()).filter(Boolean),
     timeoutMs,
   }, timeoutMs);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(generateText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, generateText);
 }
 
 export function generateText(r: any): string {
@@ -4862,9 +4828,7 @@ async function micro(ctx: ControlContext, options: Options, query: string | unde
     focus: options.mode, sort: options.sort, filter: options.filter, includeGpu: options.gpu, includeIdle: options.includeIdle, keep: options.keep,
     ...(options.out ? { out: path.resolve(ctx.cwd, options.out) } : {}), timeoutMs,
   }, timeoutMs);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(microText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, microText);
 }
 
 export function microText(r: any): string {

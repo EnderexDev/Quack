@@ -38,22 +38,18 @@ export function hookScript(entry: PrecommitEntry): string {
   ].join("\n");
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await run("git", ["-C", cwd, ...args], { windowsHide: true, timeout: 15_000 });
   return stdout.trim();
 }
 
 /** The repository's hooks folder, or why there is none Quack may write */
 async function hooksDir(folder: string): Promise<{ dir?: string; status?: HookStatus }> {
-  try {
-    await git(folder, ["rev-parse", "--git-dir"]);
-  } catch {
-    return { status: "not a git repository" };
-  }
+  const common = await hooksRepository(folder);
+  if (common === undefined) return { status: "not a git repository" };
   // a hooks folder of the project's own (husky, .githooks) is committed: Quack does not write there
   const hooksPath = await git(folder, ["config", "--get", "core.hooksPath"]).catch(() => "");
   if (hooksPath) return { status: "core.hooksPath is set" };
-  const common = await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   return { dir: path.join(common, "hooks") };
 }
 

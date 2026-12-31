@@ -5,6 +5,7 @@ import { FileWriter } from "./fs/fileWriter.js";
 import type { TreeNode } from "./fs/treeManager.js";
 import { config } from "./config.js";
 import { log } from "./util/log.js";
+import type { SourcemapNode } from "./sourcemap/propertyLoader.js";
 import type {
   FullSnapshotMessage,
   InstanceData,
@@ -15,17 +16,6 @@ import type {
 interface PackOptions {
   outputPath?: string;
   scriptsAndDescendantsOnly?: boolean;
-}
-
-interface SourcemapNode {
-  name: string;
-  className: string;
-  guid?: string;
-  filePaths?: string[];
-  children?: SourcemapNode[];
-  properties?: Record<string, unknown>;
-  attributes?: Record<string, unknown>;
-  tags?: string[];
 }
 
 interface SourcemapRoot {

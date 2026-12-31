@@ -78,6 +78,23 @@ function globRegExp(pattern: string): RegExp {
   return new RegExp(`^${body}$`, "i");
 }
 
+/** A tool call's number from min to max (whole unless `whole` is false), `fallback` when left out */
+function numberArg<T extends number | undefined>(args: Record<string, any>, key: string, fallback: T, min: number, max: number, whole = true): number | T {
+  if (args[key] === undefined || args[key] === null) return fallback;
+  const n = Number(args[key]);
+  if (!Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) throw new ToolError(`${key} must be ${whole ? "a whole number " : ""}from ${min} to ${max}`);
+  return n;
+}
+
+/** A tool call's position or size: a list of three numbers, or { x, y, z } */
+function vectorArg(args: Record<string, any>, key: string): number[] | undefined {
+  const v = args[key];
+  if (v === undefined || v === null) return undefined;
+  const list = Array.isArray(v) ? v.map(Number) : [Number(v?.x), Number(v?.y), Number(v?.z)];
+  if (list.length !== 3 || !list.every(Number.isFinite)) throw new ToolError(`${key} must be x, y and z (studs)`);
+  return list;
+}
+
 export interface LogEntry {
   seq: number;
   t: number;
@@ -402,7 +419,7 @@ export class StudioTools {
 
   /**
    * The play's errors after the caller's cursor, grouped by their first line (a loop's error
-   * once, with its count), at most 5 groups; the cursor moves to now. A caller's first call
+   * once, with its count), at most `groupsMax` groups; the cursor moves to now. A caller's first call
    * reads from the start of the current play.
    */
   public newErrors(caller: string, groupsMax = 5): { source: string; message: string; count: number; at?: string }[] {
@@ -1054,15 +1071,9 @@ export class StudioTools {
    * animated GIF (frame times as captured) and a contact sheet PNG of up to 12 frames.
    */
   private async record(args: Record<string, any>) {
-    const number = (key: string, fallback: number, min: number, max: number, integer = false) => {
-      if (args[key] === undefined || args[key] === null) return fallback;
-      const n = Number(args[key]);
-      if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) throw new ToolError(`${key} must be ${integer ? "a whole number " : ""}from ${min} to ${max}`);
-      return n;
-    };
-    const seconds = number("seconds", 3, 0.5, 15);
-    const fps = number("fps", 5, 1, 10);
-    const width = number("width", 640, 64, 1920, true);
+    const seconds = numberArg(args, "seconds", 3, 0.5, 15, false);
+    const fps = numberArg(args, "fps", 5, 1, 10, false);
+    const width = numberArg(args, "width", 640, 64, 1920);
     let peer: PeerRole;
     if (this.missing("client") === undefined) {
       this.refuseMultiplayerCapture("a recording");
@@ -1158,14 +1169,8 @@ export class StudioTools {
       if (why) throw new ToolError(why);
       peer = "edit";
     }
-    const bounded = (key: string, min: number, max: number) => {
-      if (args[key] === undefined || args[key] === null) return undefined;
-      const n = Number(args[key]);
-      if (!Number.isInteger(n) || n < min || n > max) throw new ToolError(`${key} must be a whole number from ${min} to ${max}`);
-      return n;
-    };
     const started = this.now();
-    const result = await this.request(peer, "gui", { path: path || undefined, depth: bounded("depth", 0, 20), limit: bounded("limit", 1, 2000), hidden: args.hidden === true }, 15_000);
+    const result = await this.request(peer, "gui", { path: path || undefined, depth: numberArg(args, "depth", undefined, 0, 20), limit: numberArg(args, "limit", undefined, 1, 2000), hidden: args.hidden === true }, 15_000);
     return { peer, ...result, ms: this.now() - started };
   }
 
@@ -1852,12 +1857,7 @@ export class StudioTools {
    */
   private async assetInsert(args: Record<string, any>) {
     const assetId = StudioTools.assetId(args);
-    let position: number[] | undefined;
-    if (args.position !== undefined && args.position !== null) {
-      const p = args.position;
-      position = Array.isArray(p) ? p.map(Number) : [Number(p?.x), Number(p?.y), Number(p?.z)];
-      if (position.length !== 3 || !position.every(Number.isFinite)) throw new ToolError("position must be x, y and z (studs)");
-    }
+    const position = vectorArg(args, "position");
     const parent = typeof args.parent === "string" && args.parent.trim() ? args.parent.trim() : undefined;
     const started = this.now();
     const result = await this.request("edit", "assetInsert", { assetId, ...(parent ? { parent } : {}), ...(position ? { position } : {}) }, StudioTools.timeout(args, 60_000));
@@ -1906,15 +1906,9 @@ export class StudioTools {
   private async profiler(args: Record<string, any>) {
     const peer: PlayRole = args.peer === undefined || args.peer === null ? "server" : args.peer;
     if (peer !== "server" && peer !== "client") throw new ToolError("peer must be server or client");
-    const whole = (key: string, fallback: number, min: number, max: number) => {
-      if (args[key] === undefined || args[key] === null) return fallback;
-      const n = Number(args[key]);
-      if (!Number.isInteger(n) || n < min || n > max) throw new ToolError(`${key} must be a whole number from ${min} to ${max}`);
-      return n;
-    };
-    const durationMs = whole("durationMs", 1000, 100, 15_000);
-    const frequency = whole("frequency", 1000, 1, 10_000);
-    const maxFunctions = whole("maxFunctions", 20, 1, 100);
+    const durationMs = numberArg(args, "durationMs", 1000, 100, 15_000);
+    const frequency = numberArg(args, "frequency", 1000, 1, 10_000);
+    const maxFunctions = numberArg(args, "maxFunctions", 20, 1, 100);
     const filter = typeof args.filter === "string" && args.filter ? args.filter : undefined;
     const save = args.save === true || (typeof args.out === "string" && args.out !== "");
     if (typeof args.out === "string" && args.out && !path.isAbsolute(args.out)) throw new ToolError("out must be an absolute path");
@@ -1996,16 +1990,9 @@ export class StudioTools {
       if (!Number.isSafeInteger(imageAssetId) || imageAssetId <= 0) throw new ToolError("imageAssetId must be an image asset id");
     }
     if (!prompt && !imageAssetId) throw new ToolError("give a prompt, an image, or both");
-    const vector = (key: string): number[] | undefined => {
-      const v = args[key];
-      if (v === undefined || v === null) return undefined;
-      const list = Array.isArray(v) ? v.map(Number) : [Number(v?.x), Number(v?.y), Number(v?.z)];
-      if (list.length !== 3 || !list.every(Number.isFinite)) throw new ToolError(`${key} must be x, y and z (studs)`);
-      return list;
-    };
-    const size = vector("size");
+    const size = vectorArg(args, "size");
     if (size && size.some((n) => n <= 0)) throw new ToolError("size must be above 0 on each axis");
-    const position = vector("position");
+    const position = vectorArg(args, "position");
     if (args.maxTriangles !== undefined && (!Number.isInteger(args.maxTriangles) || args.maxTriangles < 1)) throw new ToolError("maxTriangles must be a whole number above 0");
     if (args.schema !== undefined && !["Body1", "Car5"].includes(args.schema)) throw new ToolError("schema must be Body1 (one mesh) or Car5 (a car's five parts)");
     if (args.groups !== undefined && (!Array.isArray(args.groups) || !args.groups.length || args.groups.some((g: unknown) => typeof g !== "string" || !g))) throw new ToolError("groups must be a list of part names");
@@ -2032,16 +2019,10 @@ export class StudioTools {
   private async micro(args: Record<string, any>) {
     if (args.peer !== undefined && args.peer !== null && !["edit", "server", "client"].includes(args.peer)) throw new ToolError("peer must be edit, server or client");
     const peer: PeerRole = args.peer ?? (this.link.playPeers().server === "ready" ? "server" : "edit");
-    const whole = (key: string, fallback: number, min: number, max: number) => {
-      if (args[key] === undefined || args[key] === null) return fallback;
-      const n = Number(args[key]);
-      if (!Number.isInteger(n) || n < min || n > max) throw new ToolError(`${key} must be a whole number from ${min} to ${max}`);
-      return n;
-    };
-    const durationMs = whole("durationMs", 1000, 100, 5000);
+    const durationMs = numberArg(args, "durationMs", 1000, 100, 5000);
     // Left out: the frames that cover durationMs, back from the last one
-    const frames = args.frames === undefined || args.frames === null ? undefined : whole("frames", 256, 1, 256);
-    const maxTimers = whole("maxTimers", 20, 1, 100);
+    const frames = numberArg(args, "frames", undefined, 1, 256);
+    const maxTimers = numberArg(args, "maxTimers", 20, 1, 100);
     const focus = args.focus ?? "all";
     if (!StudioTools.MICRO_FOCUS.includes(focus)) throw new ToolError(`focus must be one of ${StudioTools.MICRO_FOCUS.join(", ")}`);
     if (args.sort !== undefined && args.sort !== "self" && args.sort !== "inclusive") throw new ToolError("sort must be self or inclusive");

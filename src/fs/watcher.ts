@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { log } from "../util/log.js";
 import { config } from "../config.js";
-import { diskText } from "../util/scriptFile.js";
+import { diskText, isScriptFileName } from "../util/scriptFile.js";
 import { loadBackstop, type BackstopSubscription } from "./backstopWatcher.js";
 
 export type FileEventType =
@@ -505,7 +505,7 @@ export class FileWatcher {
 
     // For file events, only process script files
     if (event === "change" || event === "add" || event === "unlink") {
-      if (!this.isScriptFile(filePath)) {
+      if (!isScriptFileName(filePath)) {
         return;
       }
     }
@@ -636,13 +636,6 @@ export class FileWatcher {
     if (this.eventHandler) {
       this.eventHandler(event, normalizedPath, source);
     }
-  }
-
-  /**
-   * Check if a file is a script file
-   */
-  private isScriptFile(filePath: string): boolean {
-    return filePath.endsWith(".lua") || filePath.endsWith(".luau");
   }
 
   /**

@@ -1,5 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
+import { writeAtomic } from "../util/files.js";
+import { readForWrite, statStamp } from "./settings.js";
 
 /**
  * The games a registered game shows production errors of besides its own (Spec "App: primeira
@@ -22,28 +22,6 @@ export interface LinkedGame {
 export const LINKED_MAX = 10;
 /** A game's name is cut here: it goes into a tab and a notification */
 const NAME_MAX = 100;
-
-/**
- * The file for a write: a missing file is empty, but one that exists and cannot be read or parsed
- * stops the write, so the features and other keys in it are never replaced by an empty object
- */
-function readForWrite(file: string): Record<string, any> {
-  let text: string;
-  try {
-    text = fs.readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw new Error(`${file} could not be read (${(error as Error).message}); the linked games were not saved`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error(`${file} is not valid JSON; the linked games were not saved, so nothing else in it is lost`);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file} is not a JSON object; the linked games were not saved`);
-  return parsed as Record<string, any>;
-}
 
 function clean(value: unknown): LinkedGame[] {
   if (!Array.isArray(value)) return [];
@@ -74,27 +52,18 @@ function listsOf(raw: Record<string, any>): Record<string, LinkedGame[]> {
 
 const cache = new Map<string, { stamp: string; value: Record<string, LinkedGame[]> }>();
 
-function stampOf(file: string): string {
-  try {
-    const stat = fs.statSync(file);
-    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
-  } catch {
-    return "missing";
-  }
-}
-
 /**
  * Every place's linked games, by place id, for reading (each hub tick asks: cached by the file's
  * stamp). A file that cannot be read or parsed answers none and is not cached, so the next call
  * reads it again; a write never starts from this answer (updateLinkedGames reads the file itself)
  */
 export function readLinkedGames(file: string): Record<string, LinkedGame[]> {
-  const stamp = stampOf(file);
+  const stamp = statStamp(file);
   const kept = cache.get(file);
   if (kept && kept.stamp === stamp) return kept.value;
   let value: Record<string, LinkedGame[]>;
   try {
-    value = listsOf(readForWrite(file));
+    value = listsOf(readForWrite(file, "the linked games"));
   } catch {
     return {};
   }
@@ -112,7 +81,7 @@ export function readLinkedGames(file: string): Record<string, LinkedGame[]> {
  */
 export function updateLinkedGames(file: string, placeId: string, change: (current: LinkedGame[]) => LinkedGame[]): LinkedGame[] {
   if (!/^\d+$/.test(placeId)) throw new Error("placeId must be a place id");
-  const raw = readForWrite(file);
+  const raw = readForWrite(file, "the linked games");
   const places = raw.places && typeof raw.places === "object" && !Array.isArray(raw.places) ? raw.places : {};
   const own = { ...(places[placeId] && typeof places[placeId] === "object" ? places[placeId] : {}) };
   const next = clean(change(clean(own.linkedErrors)));
@@ -121,14 +90,8 @@ export function updateLinkedGames(file: string, placeId: string, change: (curren
   if (Object.keys(own).length) places[placeId] = own;
   else delete places[placeId];
   raw.places = places;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.linked.tmp`;
   try {
-    fs.writeFileSync(temp, `${JSON.stringify(raw, null, 2)}\n`);
-    fs.renameSync(temp, file);
-  } catch (error) {
-    fs.rmSync(temp, { force: true });
-    throw error;
+    writeAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
   } finally {
     cache.delete(file);
   }

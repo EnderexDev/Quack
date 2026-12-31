@@ -8,7 +8,7 @@ import {
 } from "../util/scriptFile.js";
 import type { InstanceData } from "../ipc/messages.js";
 
-interface SourcemapNode {
+export interface SourcemapNode {
   name: string;
   className: string;
   guid?: string;
@@ -35,6 +35,9 @@ export interface SourcemapPropertyIndex {
 const pathClassKey = (segments: string[], className: string): string =>
   `${segments.join("\u0001")}::${className}`;
 
+const fileKey = (p: string) =>
+  process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
+
 const normalizeNodeName = (node: SourcemapNode): string =>
   isScriptClassName(node.className)
     ? stripScriptDisambiguationSuffix(node.name)
@@ -59,8 +62,6 @@ export function loadSourcemapPropertyIndex(
   }
 
   const sourcemapDir = path.dirname(resolved);
-  const fileKey = (p: string) =>
-    process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p);
 
   const byGuid = new Map<string, SourcemapNode>();
   const byPathClass = new Map<string, SourcemapNode[]>();
@@ -241,10 +242,5 @@ export function findNodeForFilepath(
 ): SourcemapNode | null {
   if (!index) return null;
 
-  const resolvedPath = path.resolve(filepath);
-  return (
-    index.byFilePath.get(
-      process.platform === "win32" ? resolvedPath.toLowerCase() : resolvedPath,
-    ) ?? null
-  );
+  return index.byFilePath.get(fileKey(filepath)) ?? null;
 }

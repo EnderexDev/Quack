@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { getPlatformConfigRoot } from "../config.js";
 
 /**
  * Quack hub registry: which folder serves which place.
@@ -19,13 +19,7 @@ export interface Registry {
 const registryCache = new Map<string, { stamp: string; places: Record<string, RegisteredPlace> }>();
 
 export function defaultRegistryPath(): string {
-  const root =
-    process.platform === "win32"
-      ? (process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"))
-      : process.platform === "darwin"
-        ? path.join(os.homedir(), "Library", "Application Support")
-        : (process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"));
-  return path.join(root, "quack", "hub.json");
+  return path.join(getPlatformConfigRoot(), "quack", "hub.json");
 }
 
 function clonePlaces(places: Record<string, RegisteredPlace>): Record<string, RegisteredPlace> {

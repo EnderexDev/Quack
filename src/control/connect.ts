@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { findOnPath, run } from "../merge/cli.js";
 import { AI_CLIENTS_FILE, PROFILE_VAR, testProfile, type TestProfile } from "../testProfile.js";
+import { readJson } from "../util/files.js";
 import { GUARD_MATCHER } from "./guard.js";
 import { CODEX_REVIEW_MATCHER, REVIEW_MATCHER } from "./review.js";
 import { markers, rule } from "./rule.js";
@@ -120,14 +121,6 @@ const sameDir = (a: string, b: string) => {
   const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
   return norm(a) === norm(b);
 };
-
-function readJson(file: string): any {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
 
 /** T3 Code's providers that run in their own folder: [driver, folder, name] */
 function t3Homes(env: ClientsEnv): { driver: string; dir: string; name: string }[] {
@@ -343,8 +336,7 @@ async function connectOne(target: Target, info: FlavorInfo, server: ServerComman
     const servers = (config.mcpServers && typeof config.mcpServers === "object" ? config.mcpServers : {}) as Record<string, unknown>;
     // Every other server and key stays as it was
     const next = { ...config, mcpServers: { ...servers, [name]: { command: server.command, args: server.args } } };
-    fs.mkdirSync(path.dirname(cursorFile(env)), { recursive: true });
-    fs.writeFileSync(cursorFile(env), `${JSON.stringify(next, null, 2)}\n`);
+    writeJson(cursorFile(env), next);
     if (server.review) installReview(target, env, name, server.review);
     return;
   }
@@ -559,17 +551,7 @@ export function installRule(dir: string, client: ClientKind, info: FlavorInfo): 
     fs.writeFileSync(file, `${AGY_RULE_HEAD}${block}\n`);
     return;
   }
-  const file = instructionsFile(dir, client);
-  let before = "";
-  try {
-    before = readText(file);
-  } catch (error) {
-    if (!missing(error)) throw error;
-  }
-  const newline = before.includes("\r\n") ? "\r\n" : "\n";
-  const gap = !before ? "" : before.endsWith(newline + newline) ? "" : before.endsWith(newline) ? newline : newline + newline;
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(file, before + gap + block.replace(/\r?\n/g, newline) + newline);
+  putRule(instructionsFile(dir, client), info);
 }
 
 /** The Claude Code folder's settings.json (its hooks live there) */
@@ -628,8 +610,7 @@ export function installGuard(file: string, name: string, guard: { command: strin
     ...settings,
     hooks: { ...hooks, PreToolUse: [...before, { matcher: GUARD_MATCHER, hooks: [{ type: "command", command, timeout: 10 }] }] },
   };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+  writeJson(file, next);
 }
 
 /** A path cmd.exe reads as one word with no quotes: letters, digits and path signs, no space or & ^ | < > ( ) % ! */
@@ -725,8 +706,7 @@ function installReview(target: Target, env: ClientsEnv, name: string, review: { 
     ? { command, timeout: 30 }
     : { matcher: target.client === "claude" ? REVIEW_MATCHER : CODEX_REVIEW_MATCHER, hooks: [{ type: "command", command, timeout: 30 }] };
   const next = { ...(target.client === "cursor" && settings.version === undefined ? { version: 1 } : {}), ...settings, hooks: { ...hooks, [event]: [...before, entry] } };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+  writeJson(file, next);
 }
 
 /** Muse's config root: $XDG_CONFIG_HOME/muse, else ~/.config/muse (its own docs, also on Windows) */

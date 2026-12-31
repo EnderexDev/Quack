@@ -1,5 +1,6 @@
 import { RobloxError, type RobloxEnv } from "../control/roblox.js";
 import { cloudRequest, networkFailure, rateLimitHeaders, RobloxHttpError } from "./http.js";
+import { pageTokenArg } from "./live-http.js";
 import type { CloudOp } from "./ops.js";
 
 /**
@@ -299,11 +300,7 @@ function logArgs(args: Record<string, any>) {
   const limit = args.limit === undefined ? 200 : args.limit;
   if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > LOG_PAGE_MAX * LOG_PAGES_MAX) throw new RobloxError(`limit must be a whole number from 1 to ${LOG_PAGE_MAX * LOG_PAGES_MAX}`);
   const orderBy = args.orderBy === undefined ? "message_timestamp desc" : oneOf(args.orderBy, LOG_ORDERS, "orderBy");
-  let pageToken: string | undefined;
-  if (args.pageToken !== undefined && args.pageToken !== null && args.pageToken !== "") {
-    if (typeof args.pageToken !== "string" || args.pageToken.length > 2000 || /[\s\u0000-\u001f]/.test(args.pageToken)) throw new RobloxError("pageToken must be the nextPageToken a page gave");
-    pageToken = args.pageToken;
-  }
+  const pageToken = pageTokenArg(args.pageToken);
   return { severities: severitiesArg(args.severities), search: searchArg(args.search), limit, orderBy, pageToken };
 }
 

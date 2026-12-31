@@ -136,7 +136,7 @@ export async function lookupGame(env: { fetch: Fetch }, placeId: string): Promis
 const PLACEHOLDERS = new Set(["[TITLE UNAVAILABLE]", "[UNKNOWN]", "[DESCRIPTION UNAVAILABLE]"]);
 
 /** A name worth showing: text, not empty, not one of Roblox's stand-ins */
-function usable(value: unknown): value is string {
+export function usable(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !PLACEHOLDERS.has(value.trim());
 }
 
