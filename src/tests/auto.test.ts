@@ -761,6 +761,17 @@ test("pre-commit: the hook goes in and out with the setting, keeps the project's
 
   assert.equal(await setPrecommitHook(repo, false, entry), "not installed");
   assert.match(fs.readFileSync(path.join(hooks, "pre-commit"), "utf8"), /own-ran/, "taken out, the project's own hook is back in place");
+  // Another tool writes its hook over Quack's while the project's own is set aside: neither is lost
+  assert.equal(await setPrecommitHook(repo, true, entry), "installed");
+  fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\n# second\nexit 0\n", { mode: 0o755 });
+  assert.equal(await setPrecommitHook(repo, true, entry), "installed");
+  const kept = fs.readdirSync(hooks).filter((f) => f.startsWith("pre-commit.before-quack")).map((f) => fs.readFileSync(path.join(hooks, f), "utf8"));
+  assert.equal(kept.length, 2);
+  assert.ok(kept.some((text) => text.includes("own-ran")), "the first hook still has a copy");
+  assert.match(fs.readFileSync(path.join(hooks, "pre-commit.before-quack"), "utf8"), /# second/, "the one that was active is the one chained");
+  assert.equal(await setPrecommitHook(repo, false, entry), "not installed");
+  assert.match(fs.readFileSync(path.join(hooks, "pre-commit"), "utf8"), /# second/);
+
   git("config", "core.hooksPath", ".husky");
   assert.equal(await setPrecommitHook(repo, true, entry), "core.hooksPath is set", "a hooks folder of the project's own is not written");
   git("config", "--unset", "core.hooksPath");

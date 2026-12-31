@@ -90,8 +90,16 @@ export async function setPrecommitHook(folder: string, on: boolean, entry: Preco
   const script = hookScript(entry);
   if (ours && current === script) return "installed";
   fs.mkdirSync(where.dir, { recursive: true });
-  // the project's own hook keeps running, first
-  if (current !== null && !ours) fs.renameSync(file, chained);
+  // the project's own hook keeps running, first; one set aside before it (another tool wrote over
+  // Quack's hook since) keeps a copy under a number
+  if (current !== null && !ours) {
+    if (fs.existsSync(chained) && fs.readFileSync(chained, "utf8") !== current) {
+      let n = 1;
+      while (fs.existsSync(`${chained}.${n}`)) n++;
+      fs.renameSync(chained, `${chained}.${n}`);
+    }
+    fs.renameSync(file, chained);
+  }
   fs.writeFileSync(file, script, { mode: 0o755 });
   return "installed";
 }

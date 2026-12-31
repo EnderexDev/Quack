@@ -1065,6 +1065,12 @@ test("a save keeps the attributes and user ids it does not change; a write while
       assert.equal(sent[0]["roblox-entry-attributes"], "{\"tier\":\"gold\"}", "the attributes there are sent again, not cleared");
       assert.equal(sent[0]["roblox-entry-userids"], "[5]");
 
+      // A header takes bytes: what is past ASCII goes escaped, and reads back the same
+      const note = "R$ 5 € é 🎁";
+      assert.equal((await call("dsSet", { universeId: 77, store: "S", key: "P", value: { Coins: 2 }, attributes: { note } })).error, undefined);
+      assert.match(sent[1]["roblox-entry-attributes"], /^[\x20-\x7e]+$/);
+      assert.deepEqual(JSON.parse(sent[1]["roblox-entry-attributes"]), { note });
+
       busy = true;
       const readsBefore = reads;
       assert.match((await call("dsSet", { universeId: 77, store: "S", key: "P", value: { Coins: 3 } })).error, /another write is waiting for the user's answer/);
@@ -2464,6 +2470,63 @@ test("Wave 3 cloud fixes: loc TOCTOU keeps approved snapshot, datastore set avoi
         return true;
       },
     );
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a cloud Luau run waits out a rate limit and a dropped answer: the script already runs, so a failed read never reads as a failed run", { timeout: 30000 }, async () => {
+  const dataDir = scratch();
+  try {
+    let created = 0;
+    let polls = 0;
+    let logReads = 0;
+    let logsDown = false;
+    let denied = false;
+    const task = "/cloud/v2/universes/77/places/88/luau-execution-sessions/s1/tasks/t1";
+    const web = fakeWeb(async (url, init) => {
+      if (init.method === "POST") {
+        created++;
+        polls = 0;
+        return json({ path: task.slice("/cloud/v2/".length), state: "QUEUED" });
+      }
+      if (url.pathname === task) {
+        polls++;
+        if (denied) return json({}, 403);
+        if (polls === 1) return json({}, 429, { "retry-after": "1" });
+        if (polls === 2) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+        return json({ state: "COMPLETE", output: { results: [2] } });
+      }
+      if (url.pathname === `${task}/logs`) {
+        if (logsDown || ++logReads === 1) return json({}, 429);
+        return json({ luauExecutionSessionTaskLogs: [{ messages: ["hi"] }] });
+      }
+      return json({}, 404);
+    });
+    await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
+      const run = (script: string) => new HubClient(port).post("/api/cloud", { op: "luauRun", args: { universeId: 77, placeId: 88, script } });
+      const first = await run("return 2");
+      assert.equal(first.error, undefined);
+      assert.deepEqual([first.result?.state ?? first.state, first.result?.output ?? first.output], ["COMPLETE", ["hi"]]);
+      assert.equal(created, 1);
+
+      // The logs never come: the run's answer still does, and says they were not read
+      logsDown = true;
+      const second = await run("return 2");
+      assert.equal(second.error, undefined);
+      assert.match(JSON.stringify(second), /the output was not read/);
+
+      // Any other refusal ends the wait, and names the task that goes on
+      denied = true;
+      assert.match((await run("return 2")).error, /tasks\/t1.*started/);
+
+      // 40 lines and the line break a file ends in: what gameServerRun takes too
+      denied = false;
+      logsDown = false;
+      const forty = Array.from({ length: 40 }, (_, i) => `print(${i})`).join("\n");
+      assert.equal((await run(`${forty}\n`)).error, undefined);
+      assert.match((await run(`${forty}\nprint(41)`)).error, /41 lines/);
+    }, async () => true);
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }

@@ -9,7 +9,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { PassThrough } from "node:stream";
-import { afterPlay, helpText, runControl, type ControlContext } from "../control/commands.js";
+import { afterPlay, helpText, runControl, spawnCommand, type ControlContext } from "../control/commands.js";
 import { serveMcp } from "../control/mcp.js";
 import { instructions, rule } from "../control/rule.js";
 import { agyCall, checkTool, guardAnswer } from "../control/guard.js";
@@ -2357,4 +2357,16 @@ test("Wave 3 CLI & MCP fixes: microText warnings, afterPlay abort, test_profile 
   // 5. generate_model with image-only and place passes --text= so place is never read as the prompt
   const genArgv = toolOf("generate_model").argv({ image: "12345", place: "Alpha" });
   assert.ok(genArgv.includes("--text="), `expected empty --text= in ${JSON.stringify(genArgv)}`);
+});
+
+test("queue publish runs a .cmd in a folder with a space, whatever its arguments hold", { skip: process.platform !== "win32", timeout: 30000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quack my tools "));
+  try {
+    const file = path.join(dir, "publish it.cmd");
+    fs.writeFileSync(file, '@echo off\r\nif "%~1"=="release notes" if "%~2"=="a&b" if "%~3"=="plain" exit /b 7\r\nexit /b 3\r\n');
+    assert.equal(await spawnCommand([file, "release notes", "a&b", "plain"], {}).exit, 7);
+    assert.equal(await spawnCommand([file, "other"], {}).exit, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

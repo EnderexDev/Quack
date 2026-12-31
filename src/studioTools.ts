@@ -1,3 +1,4 @@
+import { parseLuau } from "./analyze/luau/parser.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -937,11 +938,22 @@ export class StudioTools {
   /**
    * The code as one wait_for try: its first value comes back as a real boolean ahead of the
    * values themselves (an eval's values are text, where nil, false and "false" look alike). Code
-   * with no `return` is an expression and gets one. The code's line 1 stays line 1, so Luau's
-   * errors name the caller's lines.
+   * with no `return` is an expression and gets one, and so is code whose only `return` is inside a
+   * callback, a string or a comment (it reads as one expression). The code's line 1 stays line 1,
+   * so Luau's errors name the caller's lines.
    */
   static truthyCode(code: string): string {
-    const body = /\breturn\b/.test(code) ? code : `return ${code}`;
+    const asExpression = `return ${code}`;
+    let expression = !/\breturn\b/.test(code);
+    if (!expression) {
+      try {
+        parseLuau(asExpression);
+        expression = true;
+      } catch {
+        // statements with a return of their own
+      }
+    }
+    const body = expression ? asExpression : code;
     return `local __quack_w = table.pack((function() ${body}\nend)()) return __quack_w[1] ~= nil and __quack_w[1] ~= false, table.unpack(__quack_w, 1, __quack_w.n)`;
   }
 

@@ -153,7 +153,9 @@ export async function liveCommand(deps: LiveDeps, options: LiveOptions, command:
   const print = (value: unknown, text: () => string) => deps.out(deps.json ? JSON.stringify(value, null, 2) : text());
   const usage = LIVE_USAGE[command as (typeof LIVE_COMMANDS)[number]];
   const q = deps.command;
-  const paging = { limit: intOption(options.limit, "limit", 1, 100), pageToken: options.page };
+  // Roblox gives a hash map's keys without their values, so its list goes to 200
+  const hashList = command === "memory-store" && args[0] === "hash" && args[1] === "list";
+  const paging = { limit: intOption(options.limit, "limit", 1, hashList ? 200 : 100), pageToken: options.page };
 
   if (command === "universe") {
     const action = args[0] === "get" || args[0] === "set" ? args[0] : "get";
@@ -235,9 +237,7 @@ export async function liveCommand(deps: LiveDeps, options: LiveOptions, command:
         }
         let key: { numericSortKey?: number; stringSortKey?: string } = {};
         if (options.numericSortKey !== undefined) {
-          const n = Number(options.numericSortKey);
-          if (!Number.isFinite(n)) throw new LiveUsage("--numeric-sort-key must be a finite number");
-          key = { numericSortKey: n };
+          key = { numericSortKey: numberOption(options.numericSortKey, "numeric-sort-key") };
         } else if (options.stringSortKey !== undefined) {
           key = { stringSortKey: options.stringSortKey };
         } else if (options.sortKey !== undefined) {
@@ -254,7 +254,7 @@ export async function liveCommand(deps: LiveDeps, options: LiveOptions, command:
       const itemLine = (i: any) => `  ${i.id ?? String(i.path ?? "").split("/").pop()}  ${i.gone ? "(gone before its value was read)" : i.value === undefined ? "" : JSON.stringify(i.value)}${i.expireTime ? `  expires ${when(i.expireTime)}` : ""}`;
       if (action === "list") {
         const universeId = await universeOf(deps, options, args[3]);
-        const r = await deps.cloudCall("hashMapList", { universeId, map, limit: intOption(options.limit, "limit", 1, 200), pageToken: options.page, values: !options.noValues });
+        const r = await deps.cloudCall("hashMapList", { universeId, map, ...paging, values: !options.noValues });
         print(r, () => [r.items.length ? `Hash map "${map}" of experience ${universeId} (${r.items.length} key${r.items.length === 1 ? "" : "s"}, ${r.pagesRead} page${r.pagesRead === 1 ? "" : "s"} read):` : `Hash map "${map}" of experience ${universeId}: no key in ${r.pagesRead} page${r.pagesRead === 1 ? "" : "s"}${r.nextPageToken ? " (Roblox has more pages: an empty page is normal there)" : ""}.`,
           ...r.items.map(itemLine), ...nextPage(r, `${q} memory-store hash list`)].join("\n"));
         return 0;

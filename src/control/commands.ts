@@ -5260,10 +5260,17 @@ async function placeOfFolder(ctx: ControlContext, query: string | undefined, roo
   return inside ?? (await placeOfWorktree(ctx, root));
 }
 
-/** The publish command, as a child with the terminal: a .cmd or .bat needs cmd.exe on Windows */
-function spawnCommand(argv: string[], env: Record<string, string>): { exit: Promise<number>; kill: () => void } {
+/** One argument of a cmd.exe line: quoted when it holds a space or a character cmd reads as its own */
+const cmdQuoted = (arg: string) => (arg !== "" && !/[\s"&|<>^()%!,;=]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`);
+
+/**
+ * The publish command, as a child with the terminal: a .cmd or .bat needs cmd.exe on Windows. The
+ * whole line goes in one more pair of quotes: cmd /s strips that pair, where without it the first
+ * and the last quote of the line went, and a path with a space broke at the space
+ */
+export function spawnCommand(argv: string[], env: Record<string, string>): { exit: Promise<number>; kill: () => void } {
   const viaCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(argv[0]);
-  const child = spawn(viaCmd ? "cmd.exe" : argv[0], viaCmd ? ["/d", "/c", ...argv] : argv.slice(1), { stdio: "inherit", env: { ...process.env, ...env } });
+  const child = spawn(viaCmd ? "cmd.exe" : argv[0], viaCmd ? ["/d", "/s", "/c", `"${argv.map(cmdQuoted).join(" ")}"`] : argv.slice(1), { stdio: "inherit", windowsVerbatimArguments: viaCmd, env: { ...process.env, ...env } });
   const exit = new Promise<number>((resolve) => {
     child.once("error", (error) => {
       process.stderr.write(`could not start ${argv[0]}: ${error.message}\n`);

@@ -671,6 +671,13 @@ test("hash maps, crash dumps and the place's Roblox side (19/12/26): a list page
     const before = web.calls.length;
     assert.match((await run("memory-store", "hash", "list", "scores", ...U, "--limit", "1", "--no-values")).out, /\(1 key, 1 page read\):\n {2}a {2}\nMore: quackdev memory-store hash list \.\.\. --page p2/);
     assert.ok(!web.calls.slice(before).some((c) => c.url.pathname.endsWith(":batchGet")));
+    // The hash list's own ceiling is 200, the other lists' 100
+    assert.equal((await run("memory-store", "hash", "list", "scores", ...U, "--limit", "150", "--no-values")).code, 0);
+    assert.match((await run("memory-store", "hash", "list", "scores", ...U, "--limit", "201")).out, /--limit must be a whole number from 1 to 200/);
+    assert.match((await run("memory-store", "map", "list", "scores", ...U, "--limit", "150")).out, /--limit must be a whole number from 1 to 100/);
+    for (const bad of ["", "0x10", "1e999"]) {
+      assert.match((await run("memory-store", "map", "create", "scores", "i", ...U, "--value=1", "--ttl", "60", `--numeric-sort-key=${bad}`)).out, /--numeric-sort-key must be a number/, JSON.stringify(bad));
+    }
     const batch = await run("memory-store", "hash", "batch-get", "scores", ...U, `--keys=["b","nope","b"]`);
     assert.match(batch.out, /: 1 found, not found or expired: nope\.\n {2}b {2}\{"x":2\}/);
     assert.deepEqual(web.calls.at(-1)!.body, { keys: ["b", "nope"] }, "each key once");

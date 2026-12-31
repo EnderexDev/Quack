@@ -658,6 +658,13 @@ test("wait_for: code is retried until it turns truthy, errors count as not yet, 
     // An expression gets a return; the code's first line stays line 1
     assert.match(codes[0], /^local __quack_w = table\.pack\(\(function\(\) return workspace:FindFirstChild\('Boss'\)\nend\)\(\)\)/);
     assert.equal(StudioTools.truthyCode("local b = workspace.Boss\nreturn b").split("\n")[1], "return b", "code that returns is left as it is");
+    // A `return` inside a callback or a string is not the code's own: still an expression
+    for (const expression of ["table.find(t, function(x) return x end) ~= nil", 'workspace:FindFirstChild("return")', "any(list, function(v)\n\treturn v.Ready\nend) -- return when ready"]) {
+      assert.ok(StudioTools.truthyCode(expression).includes(`(function() return ${expression}\nend)`), expression);
+    }
+    for (const body of ["if x then return true end return false", "return x", "local function f() return 1 end\nreturn f() == 1"]) {
+      assert.ok(StudioTools.truthyCode(body).includes(`(function() ${body}\nend)`), body);
+    }
 
     // Never truthy: the deadline answers with the last value
     const started = Date.now();
