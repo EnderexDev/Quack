@@ -5,7 +5,7 @@ import type { StandbyPool } from "./pool.js";
 import { findSpecs, markUnreadable, pruneTrees, setupFile, syncFolderTree, treeSource, type SpecFile } from "./project.js";
 import { buildReport, type TestReport } from "./report.js";
 import { LuneProcess, touch, type RawResult } from "./runner.js";
-import { mergeResults, runShares, SPLIT_MIN, splitSpecs } from "./split.js";
+import { againThrough, mergeResults, runShares, SPLIT_MIN, splitSpecs } from "./split.js";
 
 /**
  * Core Quack Test runner without a static import of the Luau analyzer (`reach.ts`), so the hub
@@ -113,6 +113,23 @@ export async function executeTestsCore(o: ExecuteOptions): Promise<TestReport> {
     );
     if ("results" in ran) {
       raw = ran.results.length === 1 ? ran.results[0] : mergeResults(specs, ran.results);
+      const through = o.pool && shares.length > 1 ? againThrough(specs, shares, ran.results, raw) : 0;
+      if (o.pool && through > 0) {
+        // a red past the first block may come from the state the blocks before it leave: the specs
+        // through the last red run again in one process (the reserve), and their answers replace the
+        // split run's. A failure of that run (Lune exits, goes silent, the hub stops) keeps the split
+        // run's rows: real answers, the first block's exact
+        let again: LuneProcess | undefined;
+        try {
+          again = o.pool.take(root, engine, source.tree, 1).procs[0];
+          const second = await again.run(request(source.present, specs.slice(0, through)), idleMs);
+          raw = through === specs.length || second.crashed || (second.setup && !second.setup.ok) ? second : mergeResults(specs, [raw, second]);
+        } catch {
+          // raw stays the split run's
+        } finally {
+          if (again) o.pool.release(again);
+        }
+      }
       touch(source.tree.cache);
       if (source.tree.cache && source.tree.source !== source.tree.cache) touch(source.tree.source);
     } else {

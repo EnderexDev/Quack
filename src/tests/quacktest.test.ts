@@ -807,6 +807,62 @@ test("a big suite splits between two ready processes: the same rows in the same 
   assert.equal(pool.size, 0);
 });
 
+test("a spec of the second block that leans on what the first block left: the split run's answer is still one process's", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  // Spec01 leaves State.ready set; the specs of the second block (06 to 10) need it, as the Anime
+  // Astral's LocalizeUtilSpec needs a BridgeNet2 another spec started
+  const tests: Files = {};
+  const state = `local State = require(game:GetService("ReplicatedStorage").State)`;
+  for (let i = 1; i <= 10; i++) {
+    const n = String(i).padStart(2, "0");
+    tests[`Spec${n}Spec.luau`] =
+      i === 1
+        ? `${state}\nState.ready = true\nreturn { ["sets"] = function() end }`
+        : i >= 6
+          ? `${state}\nreturn { ["needs the state"] = function() assert(State.ready, "State.ready is not set") end${i === 9 ? `, ["real defect"] = function() error("planted defect 9") end` : ""} }`
+          : `return { ["plain"] = function() end }`;
+  }
+  const root = project({ "ReplicatedStorage/State.luau": "return {}" }, tests, [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("State", "sync/ReplicatedStorage/State.luau")] }]);
+  const alone = await executeTests({ root });
+  assert.equal(alone.stats.passed, 10, alone.error);
+  assert.equal(alone.stats.failed, 1, "only the planted defect");
+  const pool = new StandbyPool({ refreshMs: 60_000 });
+  const takes = spyTakes(pool);
+  try {
+    await executeTests({ root, pool });
+    await poolReady(pool);
+    const split = await executeTests({ root, pool });
+    assert.equal(takes[1].length, 2, "the run split");
+    assert.deepEqual(rowsOf(split), rowsOf(alone), "the rows one process gives, the planted defect still red");
+    assert.equal(takes.length, 3, "a red in the second block runs the specs again in one process");
+    assert.equal(takes[2].length, 1);
+    // the second run failing keeps the split run's own rows instead of an error alone
+    await poolReady(pool);
+    const take = pool.take;
+    pool.take = (...args: Parameters<typeof take>) => {
+      if (args[3] === 1) throw new Error("the hub is stopping");
+      return take(...args);
+    };
+    const kept = await executeTests({ root, pool });
+    pool.take = take;
+    assert.equal(kept.error, undefined);
+    assert.equal(kept.rows.length, alone.rows.length);
+    assert.match(kept.rows.find((r) => r.spec === "tests/Spec06Spec.luau")!.message ?? "", /State\.ready is not set/);
+    // a red only in the first block is the same in one process (the first block is its prefix): no second run
+    for (let i = 6; i <= 10; i++) fs.writeFileSync(path.join(root, "tests", `Spec${String(i).padStart(2, "0")}Spec.luau`), `return { ["plain"] = function() end }`);
+    fs.writeFileSync(path.join(root, "tests", "Spec02Spec.luau"), `return { ["plain"] = function() error("planted defect 2") end }`);
+    await poolReady(pool);
+    const before = takes.length;
+    const firstRed = await executeTests({ root, pool });
+    assert.equal(takes.length, before + 1, "one take, of two processes");
+    assert.equal(takes.at(-1)!.length, 2);
+    assert.deepEqual(rowsOf(firstRed), rowsOf(await executeTests({ root })));
+    assert.equal(firstRed.stats.failed, 1);
+  } finally {
+    pool.stop();
+  }
+});
+
 test("a split run whose process dies stops the other one at once and says so; none is left", async (t) => {
   if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
   const root = bigProject(8, () => "task.wait(20)");
@@ -841,7 +897,7 @@ test("a split run whose process dies stops the other one at once and says so; no
 test("a split run whose process shows no progress fails on the silence limit and stops the other", async (t) => {
   const real = engine();
   if (!real) return t.skip("no Lune: node scripts/fetch-lune.mjs");
-  const { runShares, mergeResults, splitSpecs } = await import("../quacktest/split.js");
+  const { runShares, mergeResults, againThrough, splitSpecs } = await import("../quacktest/split.js");
   const fake = (code: string) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-engine-"));
     fs.writeFileSync(path.join(dir, "main.luau"), code);
@@ -868,7 +924,8 @@ test("a split run whose process shows no progress fails on the silence limit and
   const t1 = Date.now();
   const crashed = await runShares([slow, crashing], [{ root, specs: [] }, { root, specs: [] }], 60_000);
   assert.ok("results" in crashed);
-  assert.equal(crashed.results[0].crashed, "the runtime broke");
+  assert.equal(crashed.results[1].crashed, "the runtime broke", "in its share's place");
+  assert.equal(crashed.results[0].crashed, undefined);
   assert.ok(Date.now() - t1 < 5000);
   assert.ok(await gone(slow.pid!), "the other half is stopped");
 
@@ -881,6 +938,22 @@ test("a split run whose process shows no progress fails on the silence limit and
   assert.equal(mergeResults(specs, [answer(["A", "C"]), { specs: [], ms: 1, crashed: "boom" }]).crashed, "boom");
   const setup = { rel: "tests/setup.luau", ok: false, failure: { message: "x" } };
   assert.deepEqual(mergeResults(specs, [answer(["A", "C"]), { specs: [], setup, ms: 1 }]), { specs: [], setup, ms: 5 });
+  // a crash in the first share is one process's too; a later share's runs every spec again; a red
+  // past the first block runs again through it, a red in the first block runs nothing again
+  const shares = [specs.slice(0, 2), specs.slice(2)];
+  const ok = answer(["A", "B"]);
+  const broke = { specs: [], ms: 1, crashed: "x" };
+  const again = (results: any[]) => againThrough(specs, shares, results, mergeResults(specs, results));
+  assert.equal(again([broke, answer(["C"])]), 0);
+  assert.equal(again([ok, broke]), 3);
+  const red = { specs: [{ rel: "tests/CSpec.luau", name: "CSpec", tests: [{ name: "t", ok: false, ms: 1 }] }], ms: 1 };
+  const redFirst = { specs: [{ rel: "tests/ASpec.luau", name: "ASpec", tests: [{ name: "t", ok: false, ms: 1 }] }, { rel: "tests/BSpec.luau", name: "BSpec", tests: [] }], ms: 1 };
+  assert.equal(again([ok, red]), 3);
+  assert.equal(again([redFirst, answer(["C"])]), 0);
+  assert.equal(again([ok, answer(["C"])]), 0);
+  const four = ["A", "B", "C", "D"].map((n) => ({ file: `${n}.luau`, rel: `tests/${n}Spec.luau`, name: `${n}Spec` }));
+  const redC = { specs: [red.specs[0], { rel: "tests/DSpec.luau", name: "DSpec", tests: [] }], ms: 1 };
+  assert.equal(againThrough(four, [four.slice(0, 2), four.slice(2)], [ok, redC], mergeResults(four, [ok, redC])), 3, "through C, not D");
 });
 
 test("the pool: a reserve unused exits sooner, and the processes past each project's first are capped across projects", async (t) => {

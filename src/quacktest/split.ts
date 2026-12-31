@@ -53,14 +53,36 @@ export function mergeResults(specs: SpecFile[], results: RawResult[]): RawResult
 }
 
 /**
+ * How many specs, from the first, a split run runs again in one process: through the last red past
+ * the first block (a spec that did not load, a test that failed or did not run), all of them after
+ * a later share's crash, none otherwise. A later block runs without the state the blocks before it
+ * leave, so its red may be that; run again behind every spec before it, the red spec answers as in
+ * one process. Only a red is checked: a spec that passes split and would fail behind what earlier
+ * specs leave stays green (none in the Anime Astral or the Snap, 31/12/26). The first block runs
+ * after exactly what it runs after in one process, so a red there asks for nothing
+ */
+export function againThrough(specs: SpecFile[], shares: SpecFile[][], results: RawResult[], merged: RawResult): number {
+  if (results.slice(1).some((r) => r.crashed)) return specs.length;
+  if (merged.crashed) return 0;
+  const later = new Set(shares.slice(1).flat().map((s) => s.rel));
+  const red = new Set(list(merged.specs).filter((spec) => later.has(spec.rel) && (!!spec.load || list(spec.tests).some((t) => !t.ok))).map((spec) => spec.rel));
+  let through = 0;
+  specs.forEach((spec, i) => {
+    if (red.has(spec.rel)) through = i + 1;
+  });
+  return through;
+}
+
+/**
  * Runs each share in its process and waits for every answer. The first process that fails (it
  * exits, or shows no progress for idleMs) fails the run with its error, and the others are stopped
  * at once, never left running. A runtime that answers with a crash ends the run the same way: its
- * answer is the run's (one process gives no rows after a crash either)
+ * answer is the run's (one process gives no rows after a crash either), in its share's place, the
+ * others empty
  */
 export async function runShares(procs: LuneProcess[], requests: RunRequest[], idleMs: number): Promise<{ results: RawResult[] } | { error: Error; failed: LuneProcess }> {
   let failure: { error: Error; failed: LuneProcess } | undefined;
-  let crash: RawResult | undefined;
+  let crash: { result: RawResult; at: number } | undefined;
   let answers: RawResult[] = [];
   const stopOthers = (proc: LuneProcess) => {
     for (const other of procs) if (other !== proc) other.kill();
@@ -70,7 +92,7 @@ export async function runShares(procs: LuneProcess[], requests: RunRequest[], id
       proc.run(requests[i], idleMs).then(
         (result) => {
           if (result.crashed && !failure && !crash) {
-            crash = result;
+            crash = { result, at: i };
             stopOthers(proc);
           }
           return result;
@@ -88,7 +110,10 @@ export async function runShares(procs: LuneProcess[], requests: RunRequest[], id
   ).then((results) => {
     if (!failure && !crash) answers = results as RawResult[];
   });
-  if (crash) return { results: [crash] };
+  if (crash) {
+    const { result, at } = crash;
+    return { results: procs.map((_, j) => (j === at ? result : { specs: [], ms: 0 })) };
+  }
   if (failure) return failure;
   return { results: answers };
 }
