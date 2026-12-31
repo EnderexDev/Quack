@@ -121,6 +121,11 @@ export const SHOTS = [
   { name: "cloud-writes", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.cp-defaults .cp-row').length > 5",
     then: "document.getElementById('set-cloudWrites').scrollIntoView({ block: 'start' })",
     check: "document.querySelectorAll('.cp-defaults select').length === 11 && document.querySelectorAll('.cp-game').length === 2 && [...document.querySelectorAll('.cp-defaults .cp-row')].pop().querySelectorAll('option').length === 2" },
+  // A redraw of Settings (here the Notify switch) keeps the game typed in and the policy not saved yet
+  { name: "settings-drafts-kept", query: "view=settings", size: WINDOW, ready: "document.querySelectorAll('.cp-defaults .cp-row').length > 5 && document.querySelector('.set-form')",
+    then: "(() => { const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input')); }; const [id, name] = document.querySelectorAll('.set-form .set-pair input'); type(id, '4242'); type(name, 'My game'); const pick = document.querySelector('.cp-defaults select'); pick.value = 'deny'; pick.dispatchEvent(new Event('change')); window.__form = document.querySelector('.set-form'); window.__TAURI__.core.invoke('set_settings', { notify: false }); })()",
+    settle: "document.querySelector('.set-form') && document.querySelector('.set-form') !== window.__form && document.querySelectorAll('.cp-defaults .cp-row').length > 5",
+    check: "[...document.querySelectorAll('.set-form .set-pair input')].map((i) => i.value).join() === '4242,My game' && document.querySelector('.cp-defaults select').value === 'deny'" },
   { name: "cloud-writes-pt", query: "view=settings&lang=pt", size: WINDOW, ready: "document.querySelectorAll('.cp-defaults .cp-row').length > 5",
     then: "document.getElementById('set-cloudWrites').scrollIntoView({ block: 'start' })" },
   { name: "cloud-writes-game-pt", query: "view=settings&lang=pt", size: WINDOW, ready: "document.querySelectorAll('.cp-game').length === 2",
@@ -1438,8 +1443,11 @@ export async function capture({ ui, out, only, prefix = "" }) {
       // timeline (stub.js: each listen and event, in ms)
       const unready = ready ? "" : (await page.send("Runtime.evaluate", { expression: "JSON.stringify({ view: document.querySelector('.main')?.dataset.view ?? null, timeline: window.__harness?.timeline ?? null })", returnByValue: true }).catch(() => null))?.result?.value ?? "";
       let settled = true;
+      let threw = null;
       if (shot.then) {
-        await page.send("Runtime.evaluate", { expression: shot.then });
+        // A throw in here raises no exceptionThrown event: it comes in the answer
+        const { exceptionDetails } = await page.send("Runtime.evaluate", { expression: shot.then });
+        if (exceptionDetails) threw = exceptionDetails.exception?.description ?? exceptionDetails.text;
         settled = await waitFor(page, shot.settle ?? "true");
       }
       // A pointer over an element (the headless page's own input, no real mouse): its :hover
@@ -1474,6 +1482,7 @@ export async function capture({ ui, out, only, prefix = "" }) {
       if (shot.hover) await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
       const problems = [
         ...(ready ? [] : [navigated ? `never ready: ${shot.ready} (page: ${unready})` : `never navigated: the stub never sent the screen in 20 s (page: ${unready})`]),
+        ...(threw ? [`action failed: ${threw}`] : []),
         ...(settled ? [] : [`never settled after "${shot.then}": ${shot.settle}`]),
         // A title bar check reads one probe: its readings say what failed, not the probe's code
         ...(checked ? [] : [shot.check.includes(TITLEBAR_PROBE) || shot.check.includes(SHELL_PROBE) ? `check failed: ${(await page.send("Runtime.evaluate", { expression: "JSON.stringify({ shell: window.__shell ?? null, titlebar: window.__titlebar ?? null })", returnByValue: true })).result.value}` : `check failed: ${shot.check}`]),

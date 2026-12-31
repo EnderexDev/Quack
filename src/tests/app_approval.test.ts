@@ -54,7 +54,8 @@ test("app approval: the hub gets the token on stdin, the answer carries it from 
   assert.match(answer, /hub_call_with\(port, "POST", "\/api\/approvals\/answer", [^;]*Some\(&token\)\)/);
   assert.equal([...main.matchAll(/hub_call_with\([^)]*approvals/g)].length, 2, "the list and the answer, nothing else");
   const post = between(main, "async fn hub_post(", "\n}");
-  assert.match(post, /path\.starts_with\("\/api\/approvals"\)/, "the windows' relay cannot reach the approvals");
+  // What it refuses is main.rs's own test (a_window_cannot_reach_the_guarded_routes_...)
+  assert.match(post, /if let Some\(why\) = post_refusal\(&path\) \{\s+return Err/, "the windows' relay cannot reach the approvals");
   const handlers = between(main, "generate_handler![", "])");
   assert.match(handlers, /\bapproval_answer,/);
   for (const emit of main.matchAll(/emit(?:_to)?\([^;]*;/g)) assert.doesNotMatch(emit[0], /approval_token|token\b/, `no token in ${emit[0]}`);

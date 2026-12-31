@@ -18,6 +18,7 @@ has release notes with the details and the source commits.
 
 ### Fixed
 
+- Desktop app: a switch or a language change in Settings keeps the game typed in "Add a game" and the unsaved Cloud writes choices; the first-run screen is no longer redrawn (losing the focus) each time an unregistered Studio retries; a merge that failed says so on its conflict page; the windows cannot reach the hub's guarded routes through an encoded path.
 - Plugin: `quack build` and `push` keep two scripts of the same name under one parent, and a Folder beside a script of its name, instead of destroying the first; a normal connect shows its "Synced with Quack" notice again; a resumed connect no longer logs "Unknown message type: pushConfig"; a script tab Studio refused to close is not reported closed; clicking a part outside the view says so instead of "behind the camera".
 - Quack Test: `SetAsync` and `IncrementAsync` take a `DataStoreSetOptions`/`DataStoreIncrementOptions` and keep its metadata; `GetRangeAsync` honours a bound's `sortKey`; a worktree that deletes a script keeps the modules still in its folder.
 - `quack analyze` reads a backtick string with no `{}` as the string it is (no more false "waits forever"), and a name built in one (`` `Wave{n}` ``) matches only names that fit its text instead of silencing every remote with no listener.

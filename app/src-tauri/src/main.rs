@@ -442,12 +442,31 @@ fn hub_timeout(path: &str) -> Duration {
  * A call to the hub. Every one says it is the app (the hub then knows an app is there to ask
  * the user); `token`, the approval token, only on the calls that read or answer approvals.
  */
-fn hub_call_with(port: u16, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, String> {
-    if !path.starts_with("/api/") {
-        return Err("not a hub API path".into());
-    }
+/**
+ * A path as the hub will read it. The checks on it compare text, and the URL parser on the way
+ * turns %2e%2e into .., a backslash into a slash and drops tabs and line breaks: a path that is
+ * not already plain is refused, so what was checked is what arrives. The query is free.
+ */
+fn plain_hub_path(path: &str) -> Option<&str> {
     let clean = path.split(['?', '#']).next().unwrap_or(path);
-    if clean.split('/').any(|s| s == "..") {
+    let plain = clean.starts_with("/api/")
+        && clean.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
+        && clean.split('/').skip(1).all(|s| !s.is_empty() && s != "." && s != "..");
+    plain.then_some(clean)
+}
+
+/** Why a window may not post this path itself, if it may not */
+fn post_refusal(path: &str) -> Option<&'static str> {
+    match plain_hub_path(path) {
+        None => Some("not a hub API path"),
+        Some("/api/shutdown") => Some("the app stops the hub only when it quits"),
+        Some(clean) if clean.starts_with("/api/approvals") => Some("a write is answered through approval_answer"),
+        Some(_) => None,
+    }
+}
+
+fn hub_call_with(port: u16, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, String> {
+    if plain_hub_path(path).is_none() {
         return Err("not a hub API path".into());
     }
     let url = format!("http://127.0.0.1:{port}{path}");
@@ -492,18 +511,8 @@ async fn hub_get(app: AppHandle, path: String) -> Result<Value, String> {
 
 #[tauri::command]
 async fn hub_post(app: AppHandle, path: String, body: Value) -> Result<Value, String> {
-    if path == "/api/shutdown" {
-        return Err("the app stops the hub only when it quits".into());
-    }
-    if path.starts_with("/api/approvals") {
-        return Err("a write is answered through approval_answer".into());
-    }
-    let clean = path.split(['?', '#']).next().unwrap_or(&path);
-    if clean == "/api/shutdown" || clean.split('/').any(|s| s == "..") {
-        return Err("the app stops the hub only when it quits".into());
-    }
-    if clean.starts_with("/api/approvals") {
-        return Err("a write is answered through approval_answer".into());
+    if let Some(why) = post_refusal(&path) {
+        return Err(why.into());
     }
     let port = port_of(&app);
     let wake = app.state::<Shared>().poll_wake.clone();
@@ -2229,6 +2238,17 @@ fn tray_position(icon: (f64, f64, f64, f64), panel: (f64, f64), area: (f64, f64,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_window_cannot_reach_the_guarded_routes_by_writing_them_another_way() {
+        for path in ["/api/shutdown", "/api/shutdown?x=1", "/api/approvals/answer", "/api/x/../shutdown", "/api/x/%2e%2e/shutdown", "/api/x/%2E./shutdown",
+            "/api/x\\..\\shutdown", "/api/shut\tdown", "/api/shut\ndown", "/api/%73hutdown", "/api//shutdown", "/api/./shutdown", "/api/shutdown ", "/other", "/api/"] {
+            assert!(super::post_refusal(path).is_some(), "{path:?}");
+        }
+        for path in ["/api/registry", "/api/conflict/resolve", "/api/queue/submit?placeId=1&id=a%20b", "/api/cloud-policy"] {
+            assert_eq!(super::post_refusal(path), None, "{path:?}");
+        }
+    }
+
     #[test]
     fn ai_targets_take_every_kind_connect_ai_knows() {
         let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();

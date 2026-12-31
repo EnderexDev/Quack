@@ -358,3 +358,13 @@ test("fresh install: the poll loop clears the reopen ask on the window's rule, s
   assert.match(clear, /save_settings\(app, &settings\)/, "saved and sent to the windows");
   assert.doesNotMatch(clear, /is_visible|is_minimized/);
 });
+
+// The hub writes `at` again on every retry of auto-connect: a checklist that carried it was drawn
+// again each time, under the pointer and with the focus lost
+test("a refused Studio retrying leaves the checklist as it was", async () => {
+  const { connectChecklist } = await import(pathToFileURL(path.join(app, "ui", "connect.js")).href);
+  const now = Date.now();
+  const at = (ms: number) => connectChecklist({ places: [], sessions: [], refused: [{ placeId: "123", placeName: "Game", at: now - ms }] }, { installed: true }, now, null);
+  assert.equal(at(4000).unregistered.placeId, "123");
+  assert.equal(JSON.stringify(at(4000)), JSON.stringify(at(0)));
+});

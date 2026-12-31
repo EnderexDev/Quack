@@ -1800,7 +1800,7 @@ async function renderConflict(target) {
     }
   };
   // A conflict older than the merge history has no entry: no time and no method to show
-  const method = entry ? (entry.method === "ai" ? t("methodAi") : t("methodText")) : "";
+  const method = entry ? t(entry.method === "ai" ? "methodAi" : entry.method === "error" ? "methodError" : "methodText") : "";
   const [dir] = splitPath(view.file);
   /** One side, a kit card: its name and how many lines only it has, its code, and the button that makes it win */
   const side = (label, pane, only, cls, choice) => h("div", { class: "cf-side kit-card" },
@@ -2161,6 +2161,9 @@ function cloudCard(mine) {
  * this app (cloud_policy_save adds the approval token). Below, the writes the policy let through.
  */
 const CLOUD_MODES = ["allow", "ask", "deny"];
+/** The Cloud writes choices changed and not saved yet: a redraw of Settings keeps them, leaving Settings drops them */
+let policyDraft = null;
+
 function cloudPolicyCard(mine) {
   const card = h("div", { class: "card set-group" }, setHead(t("cpCard")), setNote(t("cpNoteShort"), t("cpNote")));
   if (hubLacks(state(), CLOUD_POLICY)) {
@@ -2184,13 +2187,17 @@ function cloudPolicyCard(mine) {
     return el;
   };
   const kindLabel = (kind) => h("span", { class: "grow", title: kind.ops.join(", ") }, t(`cpKind_${kind.id}`), kind.permanent ? h("span", { class: "muted" }, ` ${t("cpPermanent")}`) : "");
+  const changed = () => {
+    policyDraft = draft;
+    paint();
+  };
   const paint = () => {
     if (mine !== generation) return;
     // The default: one choice per kind, for every game with nothing of its own
     const defaults = h("div", { class: "cp-rules cp-defaults" });
     for (const kind of view.kinds) {
       defaults.append(h("div", { class: "field cp-row" }, kindLabel(kind),
-        modeSelect(kind, draft.defaults[kind.id] ?? "ask", `${t(`cpKind_${kind.id}`)}: ${t("cpDefaults")}`, (m) => { draft.defaults[kind.id] = m ?? "ask"; paint(); })));
+        modeSelect(kind, draft.defaults[kind.id] ?? "ask", `${t(`cpKind_${kind.id}`)}: ${t("cpDefaults")}`, (m) => { draft.defaults[kind.id] = m ?? "ask"; changed(); })));
     }
     // The games with their own choices
     const games = h("div", { class: "cp-games" });
@@ -2202,7 +2209,7 @@ function cloudPolicyCard(mine) {
           modeSelect(kind, game.rules[kind.id], `${t(`cpKind_${kind.id}`)}: ${game.name ?? game.placeId ?? game.universeId}`, (m) => {
             if (m) game.rules[kind.id] = m;
             else delete game.rules[kind.id];
-            paint();
+            changed();
           }, draft.defaults[kind.id] ?? "ask")));
       }
       const block = h("details", { class: "cp-game" },
@@ -2212,7 +2219,7 @@ function cloudPolicyCard(mine) {
           h("span", { class: "pill cp-count" }, own ? t("cpOwnCount", { n: own }) : t("cpAllDefault"))),
         rows,
         h("div", { class: "field" }, h("span", { class: "grow" }),
-          h("button", { class: "btn ghost sm press", onclick: () => { draft.games = draft.games.filter((g) => g !== game); paint(); } }, t("cpRemoveGame"))));
+          h("button", { class: "btn ghost sm press", onclick: () => { draft.games = draft.games.filter((g) => g !== game); changed(); } }, t("cpRemoveGame"))));
       block.open = open.has(gameKey(game));
       block.addEventListener("toggle", () => (block.open ? open.add(gameKey(game)) : open.delete(gameKey(game))));
       games.append(block);
@@ -2224,7 +2231,7 @@ function cloudPolicyCard(mine) {
       const game = { placeId, ...(name ? { name } : {}), rules: {} };
       draft.games.push(game);
       open.add(gameKey(game));
-      paint();
+      changed();
     };
     const placeInput = h("input", { class: "field-input mono set-id", placeholder: t("cpPlacePlaceholder"), "aria-label": t("cpAddGame") });
     const add = h("button", { class: "btn press" }, t("cpAddGame"));
@@ -2242,6 +2249,7 @@ function cloudPolicyCard(mine) {
       save.disabled = true;
       try {
         const answer = await invoke("cloud_policy_save", { policy: draft });
+        policyDraft = null;
         if (mine !== generation) return;
         load(answer);
         toast(t("cpSaved"));
@@ -2272,7 +2280,7 @@ function cloudPolicyCard(mine) {
   };
   const load = (answer) => {
     view = answer;
-    draft = JSON.parse(JSON.stringify(answer.policy));
+    draft = policyDraft ?? JSON.parse(JSON.stringify(answer.policy));
     for (const g of draft.games) g.rules ??= {};
     paint();
   };
@@ -2514,6 +2522,7 @@ async function renderSettings(target) {
   const aiRefresh = ui.aiRefresh;
   ui.aiRefresh = false;
   const adding = ui.registerOpen === true;
+  if (!target.querySelector(".set-list")) policyDraft = null;
   ui.registerOpen = false;
   const [autostart, daemon, ai, queueSettings, pluginVersion, automation] = await Promise.all([
     invoke("get_autostart").catch(() => false),
@@ -2562,13 +2571,19 @@ async function renderSettings(target) {
 
   const placeInput = h("input", { class: "field-input mono", placeholder: t("placeIdOrLink"), value: ui.register?.placeId ?? "", "aria-label": t("placeIdOrLink") });
   const nameInput = h("input", { class: "field-input", placeholder: t("name"), value: ui.register?.placeName ?? "", "aria-label": t("name") });
-  let folder = null;
-  const folderLabel = h("span", { class: "mono muted grow set-folder" }, t("noFolder"));
+  let folder = ui.register?.folder ?? null;
+  const folderLabel = h("span", { class: "mono muted grow set-folder", title: folder ?? "" }, folder ?? t("noFolder"));
+  // A redraw (a switch, the language) builds the form again: what was typed and picked waits in
+  // ui.register. A name the game card filled in is not kept: the card fills it again
+  const keep = (field) => { ui.register = { ...ui.register, ...field }; };
+  placeInput.addEventListener("input", () => keep({ placeId: placeInput.value }));
+  nameInput.addEventListener("input", () => keep({ placeName: nameInput.value }));
   const choose = h("button", { class: "btn press" }, t("chooseFolder"));
   choose.addEventListener("click", async () => {
     const picked = await invoke("pick_folder");
     if (picked) {
       folder = picked;
+      keep({ folder });
       folderLabel.textContent = picked;
       folderLabel.title = picked;
     }

@@ -88,11 +88,13 @@ export function connectChecklist(state, installed, now = Date.now(), fresh = fal
   const hot = behind || waiting;
   // The Studio of a place not registered yet (the hub lists only those): the last step offers to
   // register that one. A place never saved to Roblox has no id to register
-  const unregistered = (state?.refused ?? []).find((r) => now - (r.at ?? 0) < STUDIO_FRESH_MS && /^[1-9]\d*$/.test(String(r.placeId ?? ""))) ?? null;
+  const asking = (state?.refused ?? []).find((r) => now - (r.at ?? 0) < STUDIO_FRESH_MS && /^[1-9]\d*$/.test(String(r.placeId ?? "")));
+  // Without its time: every retry of the Studio writes a new one, and the page draws again on any change here
+  const { at: _at, ...unregistered } = asking ?? {};
   return {
     steps: CONNECT_STEPS.map((step) => ({ ...step, done: done[step.id], hot: step.id === "reopen" && hot,
       ...(step.freshHow && !behind && waiting ? { hotHow: step.freshHow } : {}) })),
-    unregistered,
+    unregistered: asking ? unregistered : null,
   };
 }
 
