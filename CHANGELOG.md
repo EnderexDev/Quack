@@ -12,6 +12,7 @@ has release notes with the details and the source commits.
 
 ### Changed
 
+- Starting a play of a worktree reads the branch with one git process, however many scripts it changed: a branch of 200 scripts held the sync 19 s before the play, now 1 s
 - Building a map in Studio no longer holds the sync: a new, moved or deleted instance rewrites only its own part of `sourcemap.json` (0.9 s to 0.03 s per change in a 347,000-instance place). The file is one instance per line with no indentation (91 MB to 25 MB there), and while only map parts change it is written at most once a second
 
 ### Fixed

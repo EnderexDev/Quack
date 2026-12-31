@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { SyncDaemon } from "../index.js";
 import { config } from "../config.js";
-import { textHash, worktreeOf } from "../play/overlay.js";
+import { computePlayOverlay, textHash, worktreeOf } from "../play/overlay.js";
 
 // `quackdev play`: a playtest of a git worktree's scripts, the place in edit mode untouched
 
@@ -777,6 +777,52 @@ test("splitVerify does not misattribute 'Foo Bar' failure to 'Foo', and monorepo
     });
     assert.equal(overlay.patches.length, 1, "monorepo worktree change must be detected");
     assert.equal(overlay.patches[0].source, "return 2\n");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A git process per changed script held the daemon ~0.1 s each on Windows: 19 s for 200 (31/12/26)
+test("play: a branch of many scripts asks git as many times as a branch of one, and names each conflict", () => {
+  const { root, repo, worktree } = fixture();
+  const trace = path.join(root, "trace.txt");
+  try {
+    const names = Array.from({ length: 24 }, (_, i) => `Script ${i} ação`);
+    const rel = (name: string) => path.join("sync", "ReplicatedStorage", `${name}.luau`);
+    const text = (name: string) => `return "${name}"\nlocal á = 1\n`;
+    for (const name of names) write(path.join(repo, rel(name)), text(name));
+    git(repo, "add", "sync", ".gitignore");
+    git(repo, "commit", "-q", "-m", "place");
+    git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
+    // After the fork the place's folder commits a change to the last script
+    write(path.join(repo, rel(names[23])), "return 'landed'\n");
+    git(repo, "add", "sync");
+    git(repo, "commit", "-q", "-m", "landed");
+
+    const overlayOf = (count: number) => {
+      for (const name of names.slice(0, count)) write(path.join(worktree, rel(name)), `${text(name)}-- branch\n`);
+      const studio = (name: string) => (name === names[3] ? "return 'edited in Studio'\n" : name === names[23] ? "return 'landed'\n" : text(name));
+      fs.rmSync(trace, { force: true });
+      process.env.GIT_TRACE = trace;
+      try {
+        const overlay = computePlayOverlay(repo, worktree, {
+          syncDir: path.join(repo, "sync"),
+          guidByFile: (file) => path.basename(file, ".luau"),
+          node: (guid) => ({ source: studio(guid), path: ["ReplicatedStorage", guid], className: "ModuleScript" }),
+        });
+        return { overlay, gits: fs.readFileSync(trace, "utf8").split("\n").filter((l) => l.includes("trace: built-in: git")).length };
+      } finally {
+        delete process.env.GIT_TRACE;
+      }
+    };
+    const one = overlayOf(1);
+    assert.deepEqual([one.overlay.patches.length, one.overlay.conflicts.length], [1, 0]);
+    const all = overlayOf(24);
+    assert.equal(all.overlay.patches.length, 24);
+    assert.equal(all.overlay.conflicts.length, 2, all.overlay.conflicts.join("\n"));
+    assert.ok(all.overlay.conflicts.some((c) => c.includes("Script 3 ação.luau: changed in Studio and not committed")));
+    assert.ok(all.overlay.conflicts.some((c) => c.includes("Script 23 ação.luau: the place's folder committed a change to it")));
+    assert.ok(all.gits <= one.gits + 1, `${one.gits} git processes for one script, ${all.gits} for 24`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

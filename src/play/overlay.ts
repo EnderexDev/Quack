@@ -93,19 +93,19 @@ const samePath = (a: string, b: string) =>
 
 /** The worktree's root, or why it cannot be played */
 export function worktreeOf(folder: string, registered: string): string {
+  // One git for both answers: each start costs ~0.1 s on Windows, with the daemon waiting
+  const repoOf = (dir: string) => git(dir, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]).split(/\r?\n/);
   let top: string;
   let common: string;
   let registeredTop: string;
   let registeredCommon: string;
   try {
-    top = git(folder, ["rev-parse", "--show-toplevel"]).trim();
-    common = git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
+    [top, common] = repoOf(folder);
   } catch {
     throw new Error(`${folder} is not inside a git repository`);
   }
   try {
-    registeredTop = git(registered, ["rev-parse", "--show-toplevel"]).trim();
-    registeredCommon = git(registered, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
+    [registeredTop, registeredCommon] = repoOf(registered);
   } catch {
     throw new Error(`the place's folder ${registered} is not a git repository, so it has no worktrees`);
   }
@@ -126,13 +126,44 @@ export function worktreeOf(folder: string, registered: string): string {
 export const PLAY_TAB_HINT =
   "a script whose tab is open in the Studio running the play, and was edited there, goes into the play with the tab's text: close that tab and play again";
 
-/** The text git holds for a file at a commit, or undefined when the commit has no such file */
-function blobAt(root: string, commit: string, rel: string): string | undefined {
-  try {
-    return git(root, ["show", `${commit}:${rel.split(path.sep).join("/")}`]);
-  } catch {
-    return undefined;
+/**
+ * The texts git holds for these files at a commit, without the ones the commit does not have. Throws
+ * when git fails: "no text" must not read as "nothing to compare". One
+ * git for all of them: a `git show` each held the daemon 19 s for a branch of 200 scripts (31/12/26).
+ */
+function blobsAt(root: string, commit: string, rels: string[]): Map<string, string> {
+  const texts = new Map<string, string>();
+  // The request is a line per file: a name with a line break in it (never on Windows) is asked alone
+  const asked = rels.filter((rel) => !/[\r\n]/.test(rel));
+  for (const rel of rels) {
+    if (!/[\r\n]/.test(rel)) continue;
+    try {
+      texts.set(rel, git(root, ["show", `${commit}:${rel.split(path.sep).join("/")}`]));
+    } catch {
+      // the commit has no such file
+    }
   }
+  if (asked.length === 0) return texts;
+  const out = execFileSync("git", ["-C", root, "cat-file", "--batch"], {
+    input: asked.map((rel) => `${commit}:${rel.split(path.sep).join("/")}\n`).join(""),
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    timeout: 20_000,
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  // In the order asked: "<id> blob <size>", the bytes and a line break; or "<name> missing"
+  let at = 0;
+  for (const rel of asked) {
+    const end = out.indexOf(10, at);
+    if (end < 0) break;
+    const found = /^[0-9a-f]{40,64} (\w+) (\d+)$/.exec(out.toString("utf8", at, end));
+    at = end + 1;
+    if (!found) continue;
+    const size = Number(found[2]);
+    if (found[1] === "blob") texts.set(rel, out.toString("utf8", at, at + size));
+    at += size + 1;
+  }
+  return texts;
 }
 
 const lfOf = (text: string) => text.replace(/\r\n/g, "\n");
@@ -177,6 +208,8 @@ export function computePlayOverlay(registeredRoot: string, worktreeRoot: string,
   const repoSyncRel = path.relative(onDisk(registeredTop), onDisk(place.syncDir));
   const overlay: PlayOverlay = { patches: [], creates: [], disables: [], skipped: [], conflicts: [], files: [] };
   const { base, registeredHead, changes } = branchChanges(registeredRoot, worktreeRoot, repoSyncRel);
+  /** The scripts the branch replaces or turns off, with Studio's text: compared with git's below */
+  const replaced: { rel: string; repoRel: string; studio: string }[] = [];
 
   for (const repoRel of changes) {
     if (!SCRIPT_FILE.test(repoRel)) continue;
@@ -186,19 +219,8 @@ export function computePlayOverlay(registeredRoot: string, worktreeRoot: string,
     const guid = place.guidByFile(path.join(place.syncDir, rel));
     const node = guid ? place.node(guid) : undefined;
 
-    // Studio holds someone else's text when it differs from the text the branch started from:
-    // a later commit of the place's folder, or an edit made in Studio and not committed. The
-    // branch's text replaces it in the play, and the report names the file
     const conflict = (studio: string | undefined) => {
-      if (studio === undefined) return;
-      const baseText = blobAt(worktreeRoot, base, repoRel);
-      if (baseText === undefined || lfOf(baseText) === lfOf(studio)) return;
-      const headText = registeredHead === base ? undefined : blobAt(registeredRoot, registeredHead, repoRel);
-      overlay.conflicts.push(
-        headText !== undefined && lfOf(headText) === lfOf(studio)
-          ? `${rel}: the place's folder committed a change to it after the branch forked; the play runs the branch's text without that change (rebase the branch to get both)`
-          : `${rel}: changed in Studio and not committed (someone's edit there); the play runs the branch's text without that edit`,
-      );
+      if (studio !== undefined) replaced.push({ rel, repoRel, studio });
     };
 
     // Read whatever git says: it calls a file turned into a folder a deletion too
@@ -246,6 +268,34 @@ export function computePlayOverlay(registeredRoot: string, worktreeRoot: string,
       source: lf,
       hash: textHash(lf),
     });
+  }
+
+  // Studio holds someone else's text when it differs from the text the branch started from:
+  // a later commit of the place's folder, or an edit made in Studio and not committed. The
+  // branch's text replaces it in the play, and the report names the file
+  let changed: typeof replaced = [];
+  let headTexts = new Map<string, string>();
+  try {
+    const baseTexts = blobsAt(worktreeRoot, base, replaced.map((r) => r.repoRel));
+    changed = replaced.filter((r) => {
+      const text = baseTexts.get(r.repoRel);
+      return text !== undefined && lfOf(text) !== lfOf(r.studio);
+    });
+  } catch (error) {
+    overlay.conflicts.push(`git could not say what ${replaced.length} script(s) held when the branch forked, so an edit made to them in Studio would not be named here (${(error as Error).message.split("\n")[0]})`);
+  }
+  try {
+    if (registeredHead !== base) headTexts = blobsAt(registeredRoot, registeredHead, changed.map((r) => r.repoRel));
+  } catch {
+    // The conflicts stand; a change the place's folder committed is then said as an edit in Studio
+  }
+  for (const { rel, repoRel, studio } of changed) {
+    const headText = headTexts.get(repoRel);
+    overlay.conflicts.push(
+      headText !== undefined && lfOf(headText) === lfOf(studio)
+        ? `${rel}: the place's folder committed a change to it after the branch forked; the play runs the branch's text without that change (rebase the branch to get both)`
+        : `${rel}: changed in Studio and not committed (someone's edit there); the play runs the branch's text without that edit`,
+    );
   }
   return overlay;
 }
