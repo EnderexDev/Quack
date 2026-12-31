@@ -77,6 +77,9 @@ export interface PlayWorktreeState {
 
 // Window for coalescing sourcemap writes and empty-directory cleanup
 const COALESCE_DELAY_MS = 150;
+// The least time between two sourcemap writes when no script moved (someone building a map): each
+// one is the whole file, 25 MB in a big place, and every reader reads it again
+const MAP_ONLY_WRITE_EVERY_MS = 1000;
 // A successor's slow work after a takeover (inodes, orphan check, sourcemap) waits this long, so
 // the Studio it is taking over reconnects and resumes first
 const TAKEOVER_BACKGROUND_DELAY_MS = 3000;
@@ -190,6 +193,9 @@ export class SyncDaemon {
   private studioOutputFormatter: StudioOutputFormatter;
   // Pending coalesced sourcemap write; see scheduleSourcemapWrite()
   private sourcemapTimer: NodeJS.Timeout | null = null;
+  /** When the pending write is due, and when the last one with no script in it was (performance.now) */
+  private sourcemapDue = 0;
+  private mapOnlyWriteAt = -Infinity;
   // Pending coalesced directory cleanup; see scheduleCleanup()
   private cleanupTimer: NodeJS.Timeout | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -924,6 +930,7 @@ export class SyncDaemon {
     // that the Studio would otherwise wait for (measured 21/10/26)
     if (fromSeed) {
       if (this.sourcemapTimer) clearTimeout(this.sourcemapTimer);
+      this.sourcemapDue = performance.now() + 1500;
       this.sourcemapTimer = setTimeout(() => this.regenerateSourcemap(), 1500);
     } else {
       this.regenerateSourcemap();
@@ -1246,7 +1253,7 @@ export class SyncDaemon {
       classBefore !== node.className;
 
     if (shouldUpdateSourcemap) {
-      this.scheduleSourcemapWrite();
+      this.scheduleSourcemapWrite(scriptsToUpdate.size > 0 || this.isScriptClass(classBefore ?? ""));
     }
 
     // Keep inode tracking current for newly created/moved instances so a later
@@ -1319,7 +1326,7 @@ export class SyncDaemon {
       }
     }
 
-    this.scheduleSourcemapWrite();
+    this.scheduleSourcemapWrite(scriptsToDelete.length > 0);
 
     if (node.parentGuid) {
       const parentNode = this.tree.getNode(node.parentGuid);
@@ -2267,13 +2274,19 @@ export class SyncDaemon {
   /**
    * Queue a sourcemap regeneration. Every change inside the window lands in a
    * single write, so luau-lsp reindexes once per burst instead of per message.
+   * `scripts`: a script is among what changed, so the write does not wait for the next second.
    */
-  private scheduleSourcemapWrite(): void {
-    if (this.sourcemapTimer) return;
-    this.sourcemapTimer = setTimeout(
-      () => this.regenerateSourcemap(),
-      COALESCE_DELAY_MS,
-    );
+  private scheduleSourcemapWrite(scripts = true): void {
+    const now = performance.now();
+    const soonest = now + COALESCE_DELAY_MS;
+    const due = scripts ? soonest : Math.max(soonest, this.mapOnlyWriteAt + MAP_ONLY_WRITE_EVERY_MS);
+    if (this.sourcemapTimer) {
+      if (this.sourcemapDue <= due) return;
+      clearTimeout(this.sourcemapTimer);
+    }
+    this.sourcemapDue = due;
+    if (!scripts) this.mapOnlyWriteAt = due;
+    this.sourcemapTimer = setTimeout(() => this.regenerateSourcemap(), due - now);
   }
 
   /**

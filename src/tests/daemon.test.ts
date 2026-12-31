@@ -358,8 +358,8 @@ test("deleted removes files and updates sourcemap", async () => {
     await wait(250);
     const sourcemapRaw = fs.readFileSync(config.sourcemapPath, "utf8");
     const sourcemap = JSON.parse(sourcemapRaw);
-    assert.notStrictEqual(sourcemapRaw.includes('"guid": "sdel"'), true);
-    assert.notStrictEqual(sourcemapRaw.includes('"name": "ToDelete"'), true);
+    assert.notStrictEqual(sourcemapRaw.includes('"guid":"sdel"'), true);
+    assert.notStrictEqual(sourcemapRaw.includes('"name":"ToDelete"'), true);
     const hasDeletedPath = (node: any, pathSegments: string[]): boolean => {
       if (!node || !Array.isArray(node.children)) return false;
       for (const child of node.children) {
@@ -1870,8 +1870,8 @@ test("a burst of Studio changes produces one sourcemap write and one directory c
 
     const generator = (daemon as any).sourcemapGenerator;
     let writes = 0;
-    const originalWrite = generator.write.bind(generator);
-    generator.write = (...args: any[]) => {
+    const originalWrite = generator.generateAndWrite.bind(generator);
+    generator.generateAndWrite = (...args: any[]) => {
       writes++;
       return originalWrite(...args);
     };
@@ -3203,6 +3203,53 @@ test("handleInstanceUpdated does not overwrite a newer disk edit made before Stu
     config.syncDir = prevSyncDir;
     config.sourcemapPath = prevSourcemapPath;
     config.port = prevPort;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a map being built writes the sourcemap once a second; a new script does not wait for it", async () => {
+  const tmp = makeTempDir();
+  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
+  let daemon: SyncDaemon | undefined;
+  try {
+    config.syncDir = path.join(tmp, "sync");
+    config.sourcemapPath = path.join(tmp, "sourcemap.json");
+    config.port = 0;
+    daemon = new SyncDaemon();
+    const d = daemon as any;
+    d.ipc.send = () => true;
+    d.handleStudioMessage({
+      type: "fullSnapshot",
+      data: [{ guid: "ws", className: "Workspace", name: "Workspace", path: ["Workspace"], parentGuid: "root" }],
+    });
+    const writes: number[] = [];
+    const write = d.sourcemapGenerator.generateAndWrite.bind(d.sourcemapGenerator);
+    d.sourcemapGenerator.generateAndWrite = (...args: any[]) => {
+      writes.push(performance.now());
+      return write(...args);
+    };
+    const add = (name: string, className = "Part") =>
+      d.handleStudioMessage({ type: "instanceUpdated", data: { guid: name, className, name, path: ["Workspace", name], parentGuid: "ws", ...(className === "Part" ? {} : { source: "return 1" }) } });
+    const began = performance.now();
+    for (let i = 0; performance.now() - began < 1500; i++) {
+      add(`P${i}`);
+      await wait(40);
+    }
+    assert.ok(writes.length >= 1 && writes.length <= 2, `${writes.length} writes in 1.5 s of building`);
+    await wait(2200);
+    const last = writes.length;
+    add("Late");
+    await wait(300);
+    assert.equal(writes.length, last + 1, "after a pause, a Part is written at once");
+    add("Another");
+    add("Code", "ModuleScript");
+    await wait(300);
+    assert.equal(writes.length, last + 2, "a script brings the pending write forward");
+    const map = readSourcemap();
+    assert.ok(findInSourcemap(map, ["Workspace", "Code"]) && findInSourcemap(map, ["Workspace", "Another"]));
+  } finally {
+    await daemon?.stop();
+    Object.assign(config, prev);
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

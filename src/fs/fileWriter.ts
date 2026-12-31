@@ -17,7 +17,7 @@ const pathKey = (filePath: string): string =>
  * between its truncate and its write (caught by an outside reader on 19/10/26).
  * Falls back to a direct write if the rename is refused (a file held open on Windows).
  */
-export function writeFileAtomic(filePath: string, text: string): void {
+export function writeFileAtomic(filePath: string, text: string | Buffer): void {
   // Unpredictable name, created exclusively ("wx" fails on an existing path, a planted
   // symlink included, instead of following it)
   const temp = path.join(
