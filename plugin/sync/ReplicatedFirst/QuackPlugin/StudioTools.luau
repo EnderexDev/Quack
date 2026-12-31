@@ -980,8 +980,10 @@ local function mouse(args: { [string]: any }): { [string]: any }
 				error(`{target:GetFullName()} is a {target.ClassName}: name a GuiObject, a BasePart, a Model or an Attachment`, 0)
 			end
 			local camera = workspace.CurrentCamera
-			local gui, inFront = camera:WorldToScreenPoint(position)
-			if not inFront then error(`{target:GetFullName()} is behind the camera`, 0) end
+			-- The second value says "on the screen"; behind the camera is a depth below 0
+			local gui, onScreen = camera:WorldToScreenPoint(position)
+			if gui.Z < 0 then error(`{target:GetFullName()} is behind the camera`, 0) end
+			if not onScreen then error(`{target:GetFullName()} is outside the camera's view: point the camera at it first`, 0) end
 			point = Vector2.new(gui.X, gui.Y) - origin
 			result.target = target:GetFullName()
 		end
@@ -1985,8 +1987,10 @@ local function scriptTabs(args: { [string]: any }): { [string]: any }
 		local edited = okText and okSource and text ~= source
 		local wanted = (close ~= nil and table.find(close, path) ~= nil) or (closeAll and edited)
 		if wanted then
-			local ok, err = pcall(function() return document:CloseAsync() end)
-			table.insert(closed, { path = path, edited = edited, ok = ok, error = if ok then nil else tostring(err) })
+			-- CloseAsync answers false and why when Studio keeps the tab, with no error
+			local okCall, answer, why = pcall(function() return document:CloseAsync() end)
+			local ok = okCall and answer ~= false
+			table.insert(closed, { path = path, edited = edited, ok = ok, error = if ok then nil else tostring(if okCall then why else answer) })
 		else
 			table.insert(tabs, { path = path, edited = edited, lines = if okText then select(2, string.gsub(text, "\n", "")) + 1 else nil })
 		end

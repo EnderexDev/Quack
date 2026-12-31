@@ -680,9 +680,9 @@ function QuackService.applySnapshotInstances(
 		return adjustedPath, protectedContainerName
 	end
 
-	local siblingOrdinalByPathClass: { [string]: number } = {}
+	-- The instances this snapshot's items already are
+	local claimed: { [Instance]: boolean } = {}
 	local existingInstancesByGuid: { [string]: Instance } = {}
-	local initialStudioGuids: { [string]: boolean } = {}
 	local resolvedInstancesByGuid: { [string]: Instance } = {}
 	local deferredPropertyApplications: { { instance: Instance, properties: { [string]: any }? } } = {}
 	-- Written together after the loop: in Team Create each one yields (setScriptSources)
@@ -711,7 +711,6 @@ function QuackService.applySnapshotInstances(
 		local guid = existing:GetDebugId(16)
 		if type(guid) == "string" and guid ~= "" then
 			existingInstancesByGuid[guid] = existing
-			initialStudioGuids[guid] = true
 		end
 		yieldIfNeeded()
 	end
@@ -773,37 +772,6 @@ function QuackService.applySnapshotInstances(
 		debugPrint(`Determined parent for instance "{item.name}" ({item.className}): {tostring(parent)}`)
 
 		local targetName = adjustedPath[#adjustedPath]
-		if QuackService.isScriptClass(item.className) then
-			local sameNameChildren = {}
-			local hasPreExistingSameNamed = false
-
-			-- Check for same-named children to determine if we need to preserve any due to studio GUID matches
-			for _, child in (parent :: Instance):GetChildren() do
-				if child.Name == targetName and child.ClassName == item.className then
-					table.insert(sameNameChildren, child)
-					local childGuid = child:GetDebugId(16)
-					if type(childGuid) == "string" and childGuid ~= "" and initialStudioGuids[childGuid] then
-						hasPreExistingSameNamed = true
-					end
-				end
-			end
-
-			-- If the target is a script and there's a pre-existing same-named script with a studio GUID, skip destroying it to avoid breaking references in the script editor.
-			-- Instead, we'll treat it as a candidate for reuse and overwrite its source and properties.
-			if not hasPreExistingSameNamed then
-				for _, child in sameNameChildren do
-					if not QuackService.isProtectedRobloxContainer(child) then
-						local childGuid = child:GetDebugId(16)
-						if type(childGuid) == "string" and childGuid ~= "" then
-							existingInstancesByGuid[childGuid] = nil
-							resolvedInstancesByGuid[childGuid] = nil
-						end
-						child:Destroy()
-					end
-				end
-			end
-		end
-
 		local existing: Instance? = nil
 		if type(item.guid) == "string" and item.guid ~= "" then
 			existing = existingInstancesByGuid[item.guid]
@@ -820,17 +788,17 @@ function QuackService.applySnapshotInstances(
 		end
 
 		if not existing then
-			local targetClassName = item.className
-			local occurrenceKey = table.concat(adjustedPath, "\u{1F}") .. "::" .. tostring(targetClassName)
-			local occurrenceOrdinal = (siblingOrdinalByPathClass[occurrenceKey] or 0) + 1
-			siblingOrdinalByPathClass[occurrenceKey] = occurrenceOrdinal
-
-			local sameNameChildren = {}
+			-- The first of this name no other item took: two same-named siblings are two instances. One
+			-- of this class first; one of another class is made over (a placeholder Folder on the way)
 			for _, child in (parent :: Instance):GetChildren() do
-				if child.Name == targetName then table.insert(sameNameChildren, child) end
+				if child.Name == targetName and not claimed[child] then
+					if child.ClassName == item.className then
+						existing = child
+						break
+					end
+					existing = existing or child
+				end
 			end
-
-			existing = sameNameChildren[occurrenceOrdinal]
 			if existing then
 				fallbackMatchCount += 1
 			end
@@ -927,6 +895,7 @@ function QuackService.applySnapshotInstances(
 				end
 			end
 
+			claimed[instance] = true
 			if type(item.guid) == "string" and item.guid ~= "" then
 				existingInstancesByGuid[item.guid] = instance
 				resolvedInstancesByGuid[item.guid] = instance

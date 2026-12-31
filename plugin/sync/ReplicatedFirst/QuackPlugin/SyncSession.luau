@@ -1286,9 +1286,18 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		This is to handle the case where the daemon might send a message before it receives our handshakeStudio message, 
 		which would indicate that the daemon is alive and has received our handshake attempt.
 		]=]
-	local function implicitHandshake()
+	local function announceConnected()
+		self:infoPrint("Connected to Quack")
+		self:notify(`Synced with Quack ({self.config.WS_URL})`)
+	end
+
+	--- `live`: the message starts a live sync (a build or a push says its own outcome)
+	local function implicitHandshake(live: boolean?)
 		if not self.handshakeComplete then
 			self.handshakeComplete = true
+			-- The daemon asks for the snapshot before it sends its ack, which then finds the
+			-- handshake done: a new connection is said here
+			if live and self._offline ~= true then announceConnected() end
 			-- Back from a drop on a daemon without this session's tree: the snapshot covers it all
 			self._offline = false
 			self._offlineSince = nil
@@ -1719,7 +1728,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 				end
 			end)
 		elseif message.type == "requestSnapshot" then
-			implicitHandshake()
+			implicitHandshake(true)
 			self:infoPrint("Snapshot requested by daemon")
 			sendFullSnapshot(message.options)
 		elseif message.type == "buildSnapshot" then
@@ -1863,11 +1872,9 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 					self:debugPrint("Reconnected; the daemon asks for a snapshot")
 				else
 					self:debugPrint("Handshake acknowledged by daemon")
-					self:infoPrint("Connected to Quack")
-					self:notify(`Synced with Quack ({self.config.WS_URL})`)
+					announceConnected()
 				end
 				self._offlineSince = nil
-				sendDaemonConfig()
 				self.settingsStore:markPlaceSynced()
 				if self.ui then self.ui:UpdateHandshakeState(true) end
 				if self._handshakeBindable then pcall(function() self._handshakeBindable:Fire() end) end

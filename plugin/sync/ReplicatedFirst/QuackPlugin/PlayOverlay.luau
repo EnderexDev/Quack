@@ -96,7 +96,9 @@ function PlayOverlay.run(message: any, guidMap: { [string]: Instance }): Result
 				if instance and instance:IsA("LuaSourceContainer") then
 					local okDoc, doc = pcall(function() return (editor :: any):FindScriptDocument(instance) end)
 					if okDoc and doc and not doc:IsCommandBar() then
-						if pcall(function() doc:CloseAsync() end) then table.insert(closedTabs, instance:GetFullName()) end
+						-- CloseAsync answers false and why when Studio keeps the tab, with no error
+						local okClose, closed = pcall(function() return doc:CloseAsync() end)
+						if okClose and closed ~= false then table.insert(closedTabs, instance:GetFullName()) end
 					end
 				end
 			end
