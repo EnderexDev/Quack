@@ -1088,3 +1088,50 @@ test("analyze: the command finds the project from a file, answers JSON and exits
   assert.equal(await runAnalyze({ cwd: os.tmpdir(), files: [], json: false, out: (l) => none.push(l) }), 1);
   assert.match(none[0], /No sync folder/);
 });
+
+// Backtick strings: with no {} they are strings like any other, and the text around a {} is known
+test("analyze: a name in backticks counts as that name, and a name built in backticks matches only what fits its text", () => {
+  const place = { name: "Game", className: "DataModel", children: [
+    { name: "ReplicatedStorage", className: "ReplicatedStorage", children: [{ name: "Net", className: "ModuleScript", filePaths: ["sync/ReplicatedStorage/Net.luau"] }] },
+    { name: "ServerScriptService", className: "ServerScriptService", children: [{ name: "Main", className: "Script", filePaths: ["sync/ServerScriptService/Main.server.luau"] }] },
+  ] };
+  const make = (quoted: string) => project({
+    "ReplicatedStorage/Net.luau": "return {}\n",
+    "ServerScriptService/Main.server.luau": `local ReplicatedStorage = game:GetService("ReplicatedStorage")\nlocal f = Instance.new("Folder")\nf.Name = ${quoted}\nf.Parent = ReplicatedStorage\nprint(ReplicatedStorage:WaitForChild("Remotes"))\n`,
+  }, place);
+  assert.deepEqual(brief(make('"Remotes"')), []);
+  assert.deepEqual(brief(make("`Remotes`")), [], "made by code under a name in backticks");
+
+  const interp = (src: string) => (parseLuau(`return ${src}`).body[0] as any).values[0];
+  assert.deepEqual([interp("`Wave`").kind, interp("`Wave`").value], ["String", "Wave"]);
+  assert.deepEqual(interp("`a{x}b{y}`").texts, ["a", "b", ""]);
+
+  const net = `local Net = {}
+local made = {}
+function Net.get(name)
+	made[name] = made[name] or Instance.new("RemoteEvent")
+	return made[name]
+end
+return Net
+`;
+  const unheard = (listen: string) => {
+    const root = project({
+      "ReplicatedStorage/Net.luau": net,
+      "ServerScriptService/Main.server.luau": `local Net = require(game:GetService("ReplicatedStorage").Net)
+Net.get("Wave1"):Fire()
+Net.get("Hit"):Fire()
+Net.get("Drop"):Fire()
+Net.get("Orphan"):Fire()
+for n = 1, 3 do
+	${listen}:Connect(print)
+end
+Net.get("Hit"):Connect(print)
+Net.get("Drop"):Connect(print)
+`,
+    }, place);
+    return brief(root).filter((f) => f.includes("remote-no-listener")).map((f) => /"(\w+)"/.exec(f)?.[1]);
+  };
+  const joinedNames = unheard('Net.get("Wave" .. n)');
+  assert.deepEqual(joinedNames, ["Orphan"], "the control: a name joined with ..");
+  assert.deepEqual(unheard("Net.get(`Wave{n}`)"), joinedNames);
+});

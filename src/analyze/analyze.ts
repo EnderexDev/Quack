@@ -2193,31 +2193,35 @@ function loopedTable(s: ScriptFile, d: Decl): string | null {
 
 /** The literal start and end of a name built at run time (`prefix .. "Action"`, `` `{x}Result` ``): "" when not literal */
 function literalEnds(e: Expr): { prefix: string; suffix: string } {
-  const parts: Expr[] = [];
+  // Each piece's text, or null for one only the run knows
+  const parts: (string | null)[] = [];
   const walk = (x: Expr) => {
     x = unwrap(x);
     if (x.kind === "Binary" && x.op === "..") {
       walk(x.left);
       walk(x.right);
-    } else if (x.kind === "Interp") x.parts.forEach(walk);
-    else parts.push(x);
+    } else if (x.kind === "Interp") {
+      parts.push(x.texts[0]);
+      x.parts.forEach((part, i) => {
+        walk(part);
+        parts.push((x as Extract<Expr, { kind: "Interp" }>).texts[i + 1]);
+      });
+    } else parts.push(x.kind === "String" ? x.value : x.kind === "Number" ? x.raw : null);
   };
   walk(e);
-  const text = (x: Expr | undefined) => (x?.kind === "String" ? x.value : x?.kind === "Number" ? x.raw : null);
   let prefix = "";
-  for (const p of parts) {
-    const t = text(p);
+  for (const t of parts) {
     if (t === null) break;
     prefix += t;
   }
   let suffix = "";
   for (let i = parts.length - 1; i >= 0; i--) {
-    const t = text(parts[i]);
+    const t = parts[i];
     if (t === null) break;
     suffix = t + suffix;
   }
   // all literal: the whole name is known, but it came by an unusual way; keep it as a pattern of itself
-  return prefix.length === 0 && suffix.length === 0 ? { prefix: "", suffix: "" } : { prefix, suffix: prefix === suffix && parts.every((p) => text(p) !== null) ? "" : suffix };
+  return prefix.length === 0 && suffix.length === 0 ? { prefix: "", suffix: "" } : { prefix, suffix: prefix === suffix && parts.every((t) => t !== null) ? "" : suffix };
 }
 
 /**

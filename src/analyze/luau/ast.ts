@@ -57,7 +57,7 @@ export type Expr =
   | (Node & { kind: "Number"; raw: string; value: number })
   /** `value` read as UTF-8 (for messages and names); `bytes` one char per byte (to compare: "\255" and "\254" differ) */
   | (Node & { kind: "String"; raw: string; value: string; bytes: string })
-  | (Node & { kind: "Interp"; parts: Expr[] })
+  | (Node & { kind: "Interp"; parts: Expr[]; /** The text around the parts: one more than them */ texts: string[] })
   | (Node & { kind: "Vararg" })
   | FunctionExpr
   | (Node & { kind: "Table"; fields: TableField[] })
