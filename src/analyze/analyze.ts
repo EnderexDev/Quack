@@ -1448,12 +1448,19 @@ function collectFacts(chunk: Chunk): Facts {
 // ---------------------------------------------------------------------------------------------
 // Declarations: which module or instance each one names
 
+/** The table `table.freeze(x)` freezes, through any number of them: x (the global `table` only) */
+function thawed(s: ScriptFile, e: Expr): Expr {
+  e = unwrap(e);
+  while (e.kind === "Call" && !e.method && e.args.length >= 1 && e.callee.kind === "Member" && e.callee.name.name === "freeze" && isGlobal(s, e.callee.object, "table")) e = unwrap(e.args[0]);
+  return e;
+}
+
 /** The local a module returns: `return M`, `return setmetatable(M, mt)`, `return table.freeze(M)` */
 function returnedDecl(s: ScriptFile): Decl | undefined {
   const last = s.chunk?.body.at(-1);
   if (last?.kind !== "Return" || last.values.length !== 1) return undefined;
-  let v = unwrap(last.values[0]);
-  if (v.kind === "Call" && !v.method && v.args.length >= 1 && ["setmetatable", "table.freeze"].includes(dotted(v.callee) ?? "")) v = unwrap(v.args[0]);
+  let v = thawed(s, last.values[0]);
+  if (v.kind === "Call" && !v.method && v.args.length >= 1 && dotted(v.callee) === "setmetatable") v = thawed(s, v.args[0]);
   return v.kind === "Name" ? s.scopes!.of(v) : undefined;
 }
 
@@ -2491,22 +2498,40 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
   const scopes = s.scopes!;
   const last = s.chunk.body.at(-1);
   if (last?.kind !== "Return") return open("no return at the top level");
-  const value = last.values.length === 1 ? unwrap(last.values[0]) : undefined;
+  const value = last.values.length === 1 ? thawed(s, last.values[0]) : undefined;
+  const typeKeys = (keys: Set<string>) => {
+    for (const st of s.chunk!.body) if (st.kind === "TypeAlias" && st.exported) keys.add(st.name.name);
+  };
+  // the constructor's keys, or the reason it cannot tell them all
+  const fieldKeys = (t: Extract<Expr, { kind: "Table" }>, name: string, keys: Set<string>): string | undefined => {
+    for (const f of t.fields) {
+      if (f.kind === "Named") keys.add(f.name.name);
+      else if (f.kind === "Keyed") {
+        const k = unwrap(f.key);
+        if (k.kind !== "String") return `${name} has a computed key in its constructor`;
+        keys.add(k.value);
+      }
+    }
+    return undefined;
+  };
+  // `return table.freeze({ ... })`: a frozen constructor holds its keys for good. A bare
+  // `return { ... }` stays open: a caller may still fill it
+  if (value?.kind === "Table" && value !== unwrap(last.values[0])) {
+    const keys = new Set<string>();
+    const why = fieldKeys(value, "the returned table", keys);
+    if (why) return open(why);
+    typeKeys(keys);
+    return { open: false, keys };
+  }
   if (value?.kind !== "Name") return open(`returns ${s.src.slice(last.start + 7, last.end).replace(/\s+/g, " ").trim().slice(0, 40)}`);
   const name = value.name;
   const M = scopes.of(value);
-  const init = M?.init && unwrap(M.init);
+  const init = M?.init && thawed(s, M.init);
   if (!M || M.kind !== "local" || !M.top || init?.kind !== "Table") return open(`${name} is not a table built here`);
   if (M.assigned.length) return open(`${name} is assigned again`);
   const keys = new Set<string>();
-  for (const f of init.fields) {
-    if (f.kind === "Named") keys.add(f.name.name);
-    else if (f.kind === "Keyed") {
-      const k = unwrap(f.key);
-      if (k.kind !== "String") return open(`${name} has a computed key in its constructor`);
-      keys.add(k.value);
-    }
-  }
+  const computed = fieldKeys(init, name, keys);
+  if (computed) return open(computed);
   // the first reason it cannot be read; lazy when any fill runs from inside a function
   let why: string | undefined;
   let lazy = false;
@@ -2526,7 +2551,7 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
     }
   }
   if (why) return { open: true, why, keys: new Set(), lazy };
-  for (const st of s.chunk.body) if (st.kind === "TypeAlias" && st.exported) keys.add(st.name.name);
+  typeKeys(keys);
   return { open: false, keys };
 }
 

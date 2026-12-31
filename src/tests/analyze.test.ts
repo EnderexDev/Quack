@@ -437,6 +437,60 @@ test("analyze: a module whose keys its text cannot tell is never checked", () =>
   assert.deepEqual([...k.keys].sort(), ["A", "F", "G", "H", "M", "Nested"]);
 });
 
+// Snap a Critter ends 50 of its 187 scripts in `return table.freeze(module)`: a renamed member
+// went unseen in all of them (31/12/26)
+test("analyze: a module returned through table.freeze has its keys read: frozen local, nested freezes, a frozen constructor", () => {
+  const closed: Record<string, [string, string[]]> = {
+    frozen: [`local M = { A = 1 }\nfunction M.F() end\nexport type T = number\nreturn table.freeze(M)`, ["A", "F", "T"]],
+    nested: [`local M = {}\nM.B = 2\nreturn (table.freeze(table.freeze(M)))`, ["B"]],
+    frozenInit: [`local M = table.freeze({ C = 3 })\nreturn M`, ["C"]],
+    frozenLiteral: [`return table.freeze({ D = 4, ["E e"] = 5, { 1 } })`, ["D", "E e"]],
+    nestedLiteral: [`return table.freeze(table.freeze({ G = table.freeze({ H = 1 }) }))`, ["G"]],
+  };
+  for (const [name, [src, keys]] of Object.entries(closed)) {
+    const k = exportedKeys(src);
+    assert.equal(k.open, false, `${name}: ${k.why}`);
+    assert.deepEqual([...k.keys].sort(), keys, name);
+  }
+  const open: Record<string, string> = {
+    computedLiteral: `return table.freeze({ [Key] = 1 })`,
+    metatable: `local M = {}\nsetmetatable(M, { __index = Base })\nreturn table.freeze(M)`,
+    extended: `local M = {}\nEngine.Extend(M)\nreturn table.freeze(M)`,
+    frozenCall: `return table.freeze(Base.new())`,
+    methodFreeze: `local M = {}\nreturn Lib:freeze(M)`,
+    shadowedTable: `local table = Wrappers\nreturn table.freeze({ A = 1 })`,
+  };
+  for (const [name, src] of Object.entries(open)) assert.equal(exportedKeys(src).open, true, name);
+});
+
+test("analyze: a member a frozen module no longer has is reported; one it has is not", () => {
+  const root = project({
+    "ReplicatedStorage/Settings.luau": `local module = {}
+module.VolumeMax = 100
+function module.Clean(value)
+	return value
+end
+return table.freeze(module)
+`,
+    "ReplicatedStorage/Literal.luau": `return table.freeze({
+	Speed = 16,
+	Jump = 50,
+})
+`,
+    "ServerScriptService/Use.server.luau": `local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Settings = require(ReplicatedStorage.Settings)
+local Literal = require(ReplicatedStorage.Literal)
+print(Settings.VolumeMax, Settings.Clean(1))
+print(Settings.Sanitize(1))
+print(Literal.Speed, Literal.Jump, Literal.Gravity)
+`,
+  });
+  assert.deepEqual(brief(root), [
+    `ServerScriptService/Use.server.luau:5 missing-member Settings.Sanitize: Settings (Settings.luau) has no "Sanitize"`,
+    `ServerScriptService/Use.server.luau:6 missing-member Literal.Gravity: Literal (Literal.luau) has no "Gravity"`,
+  ]);
+});
+
 const node = (name: string, className: string, children: object[] = [], filePaths?: string[]) => ({ name, className, children, ...(filePaths ? { filePaths } : {}) });
 
 test("analyze: a lookup of a child the tree lacks is reported; members, made names, timeouts and FindFirstChild are not", () => {
