@@ -215,6 +215,8 @@ interface Facts {
   tested: Set<NameExpr>;
   /** Bare names used where the value goes nowhere: the one thing a generic for iterates (`for k, v in M`), a side of `==` / `~=` */
   inert: Set<NameExpr>;
+  /** A bare name used as a key looked up or removed (`T[x]`, `T[x] = nil`), with the table it indexes: nowhere kept, unless T has a metamethod */
+  keyedOn: Map<NameExpr, Expr>;
 }
 
 interface ScriptDerived {
@@ -1255,7 +1257,7 @@ function dotted(e: Expr, method?: Binding): string | null {
  * tested before use, the writes to a table's keys, the names passed to calls, the strings.
  */
 function collectFacts(chunk: Chunk): Facts {
-  const facts: Facts = { chains: [], guards: [], writes: [], passes: [], strings: [], protects: false, tested: new Set(), inert: new Set() };
+  const facts: Facts = { chains: [], guards: [], writes: [], passes: [], strings: [], protects: false, tested: new Set(), inert: new Set(), keyedOn: new Map() };
   const scopes: Range[] = [{ start: chunk.start, end: chunk.end }];
   const here = () => scopes[scopes.length - 1];
 
@@ -1376,8 +1378,11 @@ function collectFacts(chunk: Chunk): Facts {
     if (base.kind === "Name") facts.chains.push({ base, ops, role, scope: here(), value, init, expr: e, field });
     else expr(base);
     let callee: Expr = base;
-    for (const op of ops) {
+    for (const [i, op] of ops.entries()) {
       if (op.kind === "index") {
+        // a key looked up, or removed, is kept nowhere; `T[x] = v` keeps x as a key
+        const key = unwrap(op.key);
+        if (key.kind === "Name" && (role === "read" || i < ops.length - 1 || (value && unwrap(value).kind === "Nil"))) facts.keyedOn.set(key, callee);
         // `folder["X"]` looks a child up; it does not name one made at run time
         if (op.key.kind !== "String") expr(op.key);
         callee = { kind: "Index", object: callee, key: op.key, start: callee.start, end: op.key.end };
@@ -2583,9 +2588,9 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
   // M (or `self` in a method of M) used as a plain value: another name for the table, or a cast
   // (`local Public = M`, `(M :: any).k =`), may write keys no write above saw. Only the start of a
   // chain, an argument (judged above), the return, `M.__index = M` (when nothing else reaches
-  // M.__index),
-  // a generic for over M and a comparison keep its keys readable. Where such a use runs is not
-  // tracked: it counts as lazy
+  // M.__index), a generic for over M, a comparison and a key looked up or removed
+  // (`Registry[self] = nil`) keep its keys readable. Where such a use runs is not tracked: it
+  // counts as lazy
   if (!why) {
     const bases = new Set<NameExpr>();
     const ownFieldValues = new Set<Expr>();
@@ -2602,7 +2607,30 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
     if (indexUses > 1) ownFieldValues.clear();
     const passed = new Set<NameExpr>(s.facts!.passes.map((p) => p.arg));
     const names = scopes.decls.filter((d) => d === M || (d.kind === "self" && d.methodOf && scopes.of(d.methodOf) === M));
-    const loose = names.flatMap((d) => scopes.uses(d)).find((n) => n !== value && !bases.has(n) && !passed.has(n) && !ownFieldValues.has(n) && !s.facts!.inert.has(n));
+    // a key of a plain table built here (`local Registry = {}`) that never leaves this file's sight:
+    // every use of it starts a chain that is not a method call on it (`R:m()` hands R over as
+    // self), is iterated or compared, or goes to a call that cannot give it a metatable. No
+    // __index or __newindex can then receive M
+    const passKinds = new Map<NameExpr, string | null>(s.facts!.passes.map((p) => [p.arg, p.callee]));
+    const selfCalls = new Set<NameExpr>(s.facts!.chains.filter((c) => c.ops[0]?.kind === "call" && c.ops[0].method).map((c) => c.base));
+    const plainMemo = new Map<Decl, boolean>();
+    const plainTable = (e: Expr | undefined) => {
+      const d = e?.kind === "Name" ? scopes.of(e) : undefined;
+      if (!d || d.kind !== "local" || d.assigned.length || !d.init || thawed(s, d.init).kind !== "Table") return false;
+      let plain = plainMemo.get(d);
+      if (plain === undefined) {
+        plain = scopes.uses(d).every((n) => {
+          if (selfCalls.has(n)) return false;
+          if (bases.has(n) || s.facts!.inert.has(n)) return true;
+          // `assert(R)` and `setmetatable(R, mt)` give R back, or a metatable to it
+          const callee = passKinds.get(n);
+          return !!callee && callee !== "setmetatable" && callee !== "assert" && NOT_A_FILL.has(callee);
+        });
+        plainMemo.set(d, plain);
+      }
+      return plain;
+    };
+    const loose = names.flatMap((d) => scopes.uses(d)).find((n) => n !== value && !bases.has(n) && !passed.has(n) && !ownFieldValues.has(n) && !s.facts!.inert.has(n) && !plainTable(s.facts!.keyedOn.get(n)));
     if (loose) {
       why = `${name} is used as a value at line ${lineCol(s.lineStarts, loose.start).line}`;
       lazy = true;

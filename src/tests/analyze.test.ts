@@ -478,6 +478,14 @@ test("analyze: a module returned through table.freeze has its keys read: frozen 
     orValue: `local M = {}\nlocal P = x or M\nP.VolumeMax = 100\nreturn M`,
     ownAlias: `local M = {}\nM.Alias = M\nM.Alias.VolumeMax = 100\nreturn M`,
     indexReached: `local M = {}\nM.__index = M\nM.__index.VolumeMax = 100\nreturn M`,
+    keptAsKey: `local R = {}\nlocal M = {}\nfunction M:Track() R[self] = true end\nfor t in R do t.VolumeMax = 100 end\nreturn M`,
+    keyOnMetatable: `local R = {}\nsetmetatable(R, { __newindex = function(_, k) k.VolumeMax = 100 end })\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnMade: `local R = setmetatable({}, Hooks)\nlocal M = {}\nfunction M:Alive() return R[self] end\nreturn M`,
+    keyOnParam: `local M = {}\nfunction M:In(t) return t[self] end\nreturn M`,
+    keyOnPassed: `local R = {}\nUtil.Weak(R)\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnAliased: `local R = {}\nlocal Other = R\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnAsserted: `local R = {}\nlocal X = assert(R)\nsetmetatable(X, Hooks)\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnSelfCalled:`local R = {}\nfunction R:Init() setmetatable(self, Hooks) end\nR:Init()\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
   };
   for (const [name, src] of Object.entries(aliased)) {
     const k = exportedKeys(src);
@@ -489,6 +497,8 @@ test("analyze: a module returned through table.freeze has its keys read: frozen 
     ownIndex: [`local M = {}\nM.__index = M\nfunction M.new() return setmetatable({}, M) end\nreturn M`, ["__index", "new"]],
     iterated: [`local M = { A = { }, B = { } }\nfor Key, Entry in M do Entry.Key = Key end\nfor _, e in pairs(M) do e.x = 1 end\nreturn table.freeze(M)`, ["A", "B"]],
     compared: [`local M = {}\nfunction M:Is(x) return getmetatable(x) == M or x ~= self end\nreturn M`, ["Is"]],
+    // Snap's RateLimit:Destroy(): `RateLimits[self] = nil` (a review case, 31/12/26)
+    keyRemoved: [`local R = {}\nlocal M = {}\nfunction M:Destroy() R[self] = nil end\nfunction M:Alive() return R[self] ~= nil and R[self].x end\nreturn M`, ["Alive", "Destroy"]],
     ownMethodRun: [`local M = {}\nfunction M:Flush() self.Queue = {} end\nfunction M:Init() pcall(self.Flush, self)\ntask.delay(1, M.Flush, M)\nxpcall(M.Flush, warn, M) end\nreturn M`, ["Flush", "Init", "Queue"]],
   };
   for (const [name, [src, keys]] of Object.entries(inert)) {
