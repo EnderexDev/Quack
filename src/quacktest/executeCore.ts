@@ -4,7 +4,8 @@ import { engine as findEngine, LUNE_VERSION } from "./lune.js";
 import type { StandbyPool } from "./pool.js";
 import { findSpecs, markUnreadable, pruneTrees, setupFile, syncFolderTree, treeSource, type SpecFile } from "./project.js";
 import { buildReport, type TestReport } from "./report.js";
-import { LuneProcess, touch } from "./runner.js";
+import { LuneProcess, touch, type RawResult } from "./runner.js";
+import { mergeResults, runShares, SPLIT_MIN, splitSpecs } from "./split.js";
 
 /**
  * Core Quack Test runner without a static import of the Luau analyzer (`reach.ts`), so the hub
@@ -76,21 +77,25 @@ export async function executeTestsCore(o: ExecuteOptions): Promise<TestReport> {
     return { ...empty(root, source.tree.label, ""), note: undefined, error: `Lune ${LUNE_VERSION} is not installed with this Quack (a checkout gets it with \`node scripts/fetch-lune.mjs\`)` };
   }
   const started = Date.now();
-  let taken: { proc: LuneProcess; warm: boolean };
+  // the hub keeps two ready processes (and a reserve) for a project whose suite is big enough to
+  // split, and a run of that many specs takes both; the CLI with no hub starts one
+  const want = all.length >= SPLIT_MIN ? 3 : 1;
+  let taken: { procs: LuneProcess[]; warm: boolean };
   try {
-    taken = o.pool ? o.pool.take(root, engine, source.tree) : { proc: new LuneProcess(engine, source.tree), warm: false };
+    taken = o.pool ? o.pool.take(root, engine, source.tree, specs.length >= SPLIT_MIN ? 2 : 1) : { procs: [new LuneProcess(engine, source.tree)], warm: false };
   } catch (error) {
     return { ...empty(root, source.tree.label, ""), note: undefined, error: (error as Error).message };
   }
-  const { proc, warm } = taken;
+  const { procs, warm } = taken;
+  const shares = splitSpecs(specs, procs.length);
   // 0 or less is no limit Luau would keep (0 is true there): the default
   const testTimeout = o.testTimeout !== undefined && o.testTimeout > 0 ? o.testTimeout : 10;
   // the runtime says when each test ends (and when the tree is loaded): a gap past twice a
   // test's limit, or two minutes for a big tree's first build, is a stuck process
   const idleMs = Math.max(120_000, testTimeout * 2000 + 30_000);
-  const request = (present: typeof source.present) => ({
+  const request = (present: typeof source.present, share = specs) => ({
     root,
-    specs,
+    specs: share,
     setup: setupFile(root),
     ...(o.filter?.length ? { filter: o.filter } : {}),
     ...(present ? { present } : {}),
@@ -100,21 +105,27 @@ export async function executeTestsCore(o: ExecuteOptions): Promise<TestReport> {
   // the tree this run ended up using: the next ready process loads the same one
   let used = source.tree;
   try {
-    let raw;
-    try {
-      raw = await proc.run(request(source.present), idleMs);
+    let raw: RawResult;
+    const ran = await runShares(
+      procs,
+      shares.map((share) => request(source.present, share)),
+      idleMs,
+    );
+    if ("results" in ran) {
+      raw = ran.results.length === 1 ? ran.results[0] : mergeResults(specs, ran.results);
       touch(source.tree.cache);
       if (source.tree.cache && source.tree.source !== source.tree.cache) touch(source.tree.source);
-    } catch (error) {
+    } else {
+      const { error, failed } = ran;
       // a sourcemap Lune could not build from (cut mid-write in a way the quick check missed):
       // the sync folder's tree, once. Only when Lune exited by itself before its tree was
       // loaded: never after a stop, the silence limit, or a failure of the tests themselves
-      if (proc.loaded || !proc.exitedAlone || source.tree.kind !== "sourcemap" || o.pool?.isStopped) throw error;
+      if (failed.loaded || !failed.exitedAlone || source.tree.kind !== "sourcemap" || o.pool?.isStopped) throw error;
       markUnreadable(source.tree);
       const fallback = syncFolderTree(root, source.tree.source);
       label = fallback.label;
       used = fallback;
-      const retry = o.pool ? o.pool.take(root, engine, fallback).proc : new LuneProcess(engine, fallback);
+      const retry = o.pool ? o.pool.take(root, engine, fallback).procs[0] : new LuneProcess(engine, fallback);
       try {
         raw = await retry.run(request(undefined), idleMs);
       } finally {
@@ -129,8 +140,10 @@ export async function executeTestsCore(o: ExecuteOptions): Promise<TestReport> {
   } catch (error) {
     return { ...empty(root, label, ""), note: undefined, error: (error as Error).message };
   } finally {
-    if (o.pool) o.pool.release(proc);
-    else proc.kill();
+    for (const proc of procs) {
+      if (o.pool) o.pool.release(proc);
+      else proc.kill();
+    }
     if (o.pool) {
       // the next run's process, made again by the pool when the project's tree changes before it
       const refresh = async () => {
@@ -139,7 +152,7 @@ export async function executeTestsCore(o: ExecuteOptions): Promise<TestReport> {
         const next = findEngine();
         return "error" in now || !next ? null : { engine: next, tree: now.tree };
       };
-      o.pool.prepare(root, engine, used, refresh);
+      o.pool.prepare(root, engine, used, refresh, undefined, want);
     } else pruneTrees();
   }
 }

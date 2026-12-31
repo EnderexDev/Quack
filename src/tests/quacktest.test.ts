@@ -257,7 +257,7 @@ test("the hub's pool: a ready process serves the next run, and none is left behi
   const second = await executeTests({ root, pool });
   assert.equal(second.stats.warm, true);
   assert.equal(second.stats.passed, 1);
-  const kept = (pool as any).kept.values().next().value.proc;
+  const kept = (pool as any).kept.values().next().value.entries[0].proc;
   await kept.ready;
   const pid = kept.pid as number;
   // a run going on when the pool stops ends with it, and none starts after
@@ -455,7 +455,7 @@ test("the pool remakes a ready process when the project's sourcemap changes, bef
   const pool = new StandbyPool({ refreshMs: 60_000 });
   try {
     assert.equal((await executeTests({ root, pool })).stats.warm, false);
-    const ready = () => (pool as any).kept.values().next().value.proc;
+    const ready = () => (pool as any).kept.values().next().value.entries[0].proc;
     const first = ready();
     const map = path.join(root, "sourcemap.json");
     const snapshot = await treeSource(root);
@@ -580,10 +580,10 @@ test("a sourcemap that looks whole but Lune cannot read, and a cache that cannot
     const pool = new StandbyPool({ refreshMs: 60_000 });
     try {
       await executeTests({ root: withMap, pool });
-      const kept = (pool as any).kept.values().next().value.proc;
+      const kept = (pool as any).kept.values().next().value.entries[0].proc;
       fs.writeFileSync(path.join(withMap, "sourcemap.json"), JSON.stringify({ name: "Game", className: "DataModel", children: [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("A", "sync/ReplicatedStorage/A.luau"), module("B", "sync/ReplicatedStorage/B.luau")] }] }));
       await pool.refreshAll();
-      assert.notEqual((pool as any).kept.values().next().value.proc, kept, "the rewritten sourcemap made a new ready process");
+      assert.notEqual((pool as any).kept.values().next().value.entries[0].proc, kept, "the rewritten sourcemap made a new ready process");
     } finally {
       pool.stop();
     }
@@ -717,6 +717,225 @@ async function gone(pid: number): Promise<boolean> {
   }
   return false;
 }
+
+/** A project of `count` specs of two tests each; setup.luau makes ReplicatedStorage.Seeded, which every test needs */
+function bigProject(count: number, body: (i: number) => string = () => ""): string {
+  const tests: Files = { "setup.luau": `local f = Instance.new("Folder")\nf.Name = "Seeded"\nf.Parent = game:GetService("ReplicatedStorage")\nreturn nil` };
+  for (let i = 1; i <= count; i++) {
+    const n = String(i).padStart(2, "0");
+    tests[`Spec${n}Spec.luau`] = `local seeded = function() assert(game:GetService("ReplicatedStorage"):FindFirstChild("Seeded"), "setup.luau did not run in this process") end
+return { ["a seeded"] = seeded, ["b check"] = function() seeded() ${body(i)} end }`;
+  }
+  return project({ "ReplicatedStorage/A.luau": "return 1" }, tests, [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("A", "sync/ReplicatedStorage/A.luau")] }]);
+}
+
+/** Every process the pool keeps for its projects, once each project has all it wants loaded (they load one at a time) */
+async function poolReady(pool: InstanceType<typeof StandbyPool>): Promise<any[]> {
+  const until = Date.now() + 20_000;
+  for (;;) {
+    const projects = [...((pool as any).kept as Map<string, any>).values()];
+    const procs = projects.flatMap((p) => p.entries).map((e: any) => e.proc);
+    if (procs.every((p: any) => p.loaded) && projects.every((p) => p.entries.length >= p.want)) return procs;
+    if (Date.now() > until) throw new Error("the pool's processes did not all load within 20 s");
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.all(procs.map((p: any) => p.ready.catch(() => {}))), new Promise((r) => (timer = setTimeout(r, until - Date.now())))]);
+    clearTimeout(timer);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/** The processes each take of the pool handed out */
+function spyTakes(pool: InstanceType<typeof StandbyPool>): any[][] {
+  const takes: any[][] = [];
+  const take = pool.take.bind(pool);
+  pool.take = (...args: Parameters<typeof take>) => {
+    const out = take(...args);
+    takes.push(out.procs);
+    return out;
+  };
+  return takes;
+}
+
+const rowsOf = (r: Awaited<ReturnType<typeof executeTests>>) => r.rows.map((x) => [x.spec, x.test, x.status, x.message ?? ""]);
+
+test("a big suite splits between two ready processes: the same rows in the same order, setup.luau in each, a failure in each half", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  // the 3rd spec runs in the first process and the 8th in the second
+  const root = bigProject(10, (i) => (i === 3 || i === 8 ? `error("planted defect ${i}")` : ""));
+  const alone = await executeTests({ root });
+  assert.equal(alone.stats.passed, 18, alone.error);
+  assert.equal(alone.stats.failed, 2);
+  const pool = new StandbyPool({ refreshMs: 60_000 });
+  const takes = spyTakes(pool);
+  try {
+    const cold = await executeTests({ root, pool });
+    assert.equal(takes[0].length, 1, "nothing ready: one new process, never a second one to wait for");
+    assert.deepEqual(rowsOf(cold), rowsOf(alone));
+    assert.equal(pool.size, 1, "the first loads at once, the others after it, never two loads at a time");
+    await poolReady(pool);
+    assert.equal(pool.size, 3, "two ready to split and a reserve");
+    const split = await executeTests({ root, pool });
+    assert.equal(takes[1].length, 2, "the run of 10 specs took two processes");
+    assert.notEqual(takes[1][0].pid, takes[1][1].pid);
+    assert.deepEqual(rowsOf(split), rowsOf(alone), "rows, order and messages as in one process");
+    assert.deepEqual({ ...split.stats, ms: 0, warm: undefined }, { ...alone.stats, ms: 0, warm: undefined });
+    assert.equal(split.stats.warm, true);
+    assert.equal(reportFailed(split), true);
+    assert.deepEqual(
+      split.rows.filter((r) => r.status === "failed").map((r) => r.spec),
+      ["tests/Spec03Spec.luau", "tests/Spec08Spec.luau"],
+    );
+    // a filter keeps each half's own tests, and a few specs run in one process
+    await poolReady(pool);
+    assert.equal(pool.size, 3);
+    const filtered = await executeTests({ root, pool, filter: ["b check"] });
+    assert.deepEqual(rowsOf(filtered), rowsOf(await executeTests({ root, filter: ["b check"] })));
+    const few = await executeTests({ root, pool, files: [path.join(root, "tests", "Spec01Spec.luau"), path.join(root, "tests", "Spec02Spec.luau")] });
+    assert.equal(takes.at(-1)!.length, 1, "two specs: one process");
+    assert.equal(few.stats.passed, 4);
+    // a setup.luau that fails stops the run as in one process
+    fs.writeFileSync(path.join(root, "tests", "setup.luau"), `error("setup broke")`);
+    await poolReady(pool);
+    const broken = await executeTests({ root, pool });
+    assert.equal(takes.at(-1)!.length, 2);
+    assert.deepEqual(rowsOf(broken), rowsOf(await executeTests({ root })));
+    assert.equal(broken.rows.length, 1);
+    assert.equal(broken.rows[0].spec, "tests/setup.luau");
+  } finally {
+    pool.stop();
+  }
+  assert.equal(pool.size, 0);
+});
+
+test("a split run whose process dies stops the other one at once and says so; none is left", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const root = bigProject(8, () => "task.wait(20)");
+  const pool = new StandbyPool({ refreshMs: 60_000 });
+  const takes = spyTakes(pool);
+  try {
+    await executeTests({ root, pool, filter: ["a seeded"] });
+    await poolReady(pool);
+    const t0 = Date.now();
+    const before = takes.length;
+    const running = executeTests({ root, pool });
+    for (const until = Date.now() + 10_000; takes.length === before && Date.now() < until; ) await new Promise((r) => setTimeout(r, 20));
+    const [first, second] = takes.at(-1)!;
+    assert.ok(first && second, "two processes");
+    await first.ready;
+    await second.ready;
+    process.kill(second.pid);
+    const report = await running;
+    assert.ok(Date.now() - t0 < 10_000, "not after the 20 s tests");
+    assert.match(report.error ?? "", /Lune exited/);
+    assert.equal(reportFailed(report), true);
+    assert.ok(await gone(first.pid), "the other half is stopped");
+    const kept = await poolReady(pool);
+    assert.equal(kept.length, 3);
+    pool.stop();
+    for (const p of kept) assert.ok(await gone(p.pid), "no ready process outlives the pool");
+  } finally {
+    pool.stop();
+  }
+});
+
+test("a split run whose process shows no progress fails on the silence limit and stops the other", async (t) => {
+  const real = engine();
+  if (!real) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const { runShares, mergeResults, splitSpecs } = await import("../quacktest/split.js");
+  const fake = (code: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-engine-"));
+    fs.writeFileSync(path.join(dir, "main.luau"), code);
+    return { lune: real.lune, main: path.join(dir, "main.luau"), dir };
+  };
+  const root = project({ "ReplicatedStorage/A.luau": "return 1" }, {});
+  const source = await treeSource(root);
+  assert.ok(!("error" in source));
+  const ready = `local stdio = require("@lune/stdio")\nstdio.write("@@quacktest-ready@@ {}\\n")\nstdio.readLine()\n`;
+  const stuck = new LuneProcess(fake(`${ready}require("@lune/task").wait(60)`), source.tree);
+  const busy = new LuneProcess(fake(`${ready}while true do stdio.write("@@quacktest-progress@@\\n") require("@lune/task").wait(0.1) end`), source.tree);
+  const t0 = Date.now();
+  const out = await runShares([busy, stuck], [{ root, specs: [] }, { root, specs: [] }], 800);
+  assert.ok("error" in out);
+  assert.equal(out.failed, stuck);
+  assert.match(out.error.message, /no progress for 1 s/);
+  assert.ok(Date.now() - t0 < 5000);
+  assert.ok(await gone(busy.pid!), "the half still running is stopped");
+  assert.ok(await gone(stuck.pid!));
+
+  // a runtime that answers with a crash ends the run at once with that answer, the other stopped
+  const crashing = new LuneProcess(fake(`${ready}stdio.write('@@quacktest-result@@ {"specs":[],"ms":1,"crashed":"the runtime broke"}\\n')`), source.tree);
+  const slow = new LuneProcess(fake(`${ready}while true do stdio.write("@@quacktest-progress@@\\n") require("@lune/task").wait(0.1) end`), source.tree);
+  const t1 = Date.now();
+  const crashed = await runShares([slow, crashing], [{ root, specs: [] }, { root, specs: [] }], 60_000);
+  assert.ok("results" in crashed);
+  assert.equal(crashed.results[0].crashed, "the runtime broke");
+  assert.ok(Date.now() - t1 < 5000);
+  assert.ok(await gone(slow.pid!), "the other half is stopped");
+
+  // the shares: blocks in order, never an empty one; answers joined in the specs' order
+  const specs = ["A", "B", "C"].map((n) => ({ file: `${n}.luau`, rel: `tests/${n}Spec.luau`, name: `${n}Spec` }));
+  assert.deepEqual(splitSpecs(specs, 2).map((s) => s.map((x) => x.name)), [["ASpec", "BSpec"], ["CSpec"]]);
+  assert.deepEqual(splitSpecs(specs.slice(0, 1), 2).map((s) => s.length), [1]);
+  const answer = (names: string[]) => ({ specs: names.map((n) => ({ rel: `tests/${n}Spec.luau`, name: `${n}Spec`, tests: [] })), ms: 5 });
+  assert.deepEqual((mergeResults(specs, [answer(["A", "C"]), answer(["B"])]).specs as any[]).map((s) => s.name), ["ASpec", "BSpec", "CSpec"]);
+  assert.equal(mergeResults(specs, [answer(["A", "C"]), { specs: [], ms: 1, crashed: "boom" }]).crashed, "boom");
+  const setup = { rel: "tests/setup.luau", ok: false, failure: { message: "x" } };
+  assert.deepEqual(mergeResults(specs, [answer(["A", "C"]), { specs: [], setup, ms: 1 }]), { specs: [], setup, ms: 5 });
+});
+
+test("the pool: a reserve unused exits sooner, and the processes past each project's first are capped across projects", async (t) => {
+  const real = engine();
+  if (!real) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const a = bigProject(1);
+  const b = bigProject(1);
+  const logs: string[] = [];
+  const pool = new StandbyPool({ refreshMs: 60_000, reserveIdleMs: 1500, extraMax: 2, log: (line) => logs.push(line) });
+  try {
+    const treeOf = async (root: string) => {
+      const s = await treeSource(root);
+      assert.ok(!("error" in s));
+      return s.tree;
+    };
+    pool.prepare(a, real, await treeOf(a), undefined, undefined, 3);
+    const kept = await poolReady(pool);
+    assert.equal(pool.size, 3);
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(pool.size, 2, "the reserve left once idle; the two for a split stay");
+    assert.ok(await gone(kept[2].pid), "the reserve's process exited");
+    // another big project: the one used longest ago gives up its second process
+    pool.prepare(b, real, await treeOf(b), undefined, undefined, 3);
+    await poolReady(pool);
+    const lists = [...((pool as any).kept as Map<string, any>).values()].map((p) => p.entries.length);
+    assert.deepEqual(lists, [1, 3]);
+    assert.ok(await gone(kept[1].pid));
+    // a refresh makes a project's processes again in its own place: it is no use, so the caps
+    // still take from it first
+    const projects = () => [...((pool as any).kept as Map<string, any>).values()];
+    const treeA = await treeOf(a);
+    const old = projects()[0].entries[0].proc;
+    projects()[0].refresh = async () => ({ engine: real, tree: { ...treeA, stamp: "rewritten" } });
+    await pool.refreshAll();
+    assert.deepEqual(projects().map((p) => p.root), [a, b]);
+    assert.notEqual(projects()[0].entries[0].proc, old, "made again with the new tree");
+    // a refresh whose answer comes after a run's prepare never puts its older tree back
+    projects()[0].refresh = async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      return { engine: real, tree: { ...treeA, stamp: "stale" } };
+    };
+    const reading = pool.refreshAll();
+    pool.prepare(a, real, { ...treeA, stamp: "rewritten" });
+    await reading;
+    assert.match(projects().find((p) => p.root === a).key, /\|rewritten$/);
+    // more than the cap allows is never kept, even for one project
+    pool.prepare(a, real, await treeOf(a), undefined, undefined, 9);
+    assert.ok(pool.size <= 1 + 1 + 2, `size ${pool.size}`);
+  } finally {
+    pool.stop();
+  }
+  // processes the pool stopped while they loaded are not logged as failures
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(logs.filter((l) => /failed/.test(l)), []);
+});
 
 // quack test --headless, with a fake Studio (its own file; it uses the cache folder set above)
 await import("./quacktest_headless.js");

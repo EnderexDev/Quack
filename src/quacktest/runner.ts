@@ -46,8 +46,16 @@ export interface RawTest {
   threads?: string[] | Record<string, never>;
 }
 
+/** A spec's answer: its load's failure, or its tests */
+export interface RawSpec {
+  rel: string;
+  name: string;
+  load?: RawFailure;
+  tests: RawTest[] | Record<string, never>;
+}
+
 export interface RawResult {
-  specs: { rel: string; name: string; load?: RawFailure; tests: RawTest[] | Record<string, never> }[] | Record<string, never>;
+  specs: RawSpec[] | Record<string, never>;
   setup?: { rel: string; ok: boolean; failure?: RawFailure; output?: string[] | Record<string, never>; threads?: string[] | Record<string, never> };
   ms: number;
   crashed?: string;
