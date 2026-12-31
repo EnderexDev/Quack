@@ -720,3 +720,71 @@ async function gone(pid: number): Promise<boolean> {
 
 // quack test --headless, with a fake Studio (its own file; it uses the cache folder set above)
 await import("./quacktest_headless.js");
+
+test("the stores take a DataStoreSetOptions with its metadata, and a sorted map's range honours sort keys", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const root = project({ "ReplicatedStorage/A.luau": "return 1" }, { "StoreSpec.luau": `local expect = require("@quack/test").expect
+local function keys(rows)
+	local out = {}
+	for _, row in rows do table.insert(out, row.key) end
+	return table.concat(out, ",")
+end
+return {
+	set = function()
+		local store = game:GetService("DataStoreService"):GetDataStore("S")
+		local options = Instance.new("DataStoreSetOptions")
+		store:SetAsync("bare", 1, {}, options)
+		options:SetMetadata({ from = "set" })
+		store:SetAsync("k", 1, { 5 }, options)
+		local value, info = store:GetAsync("k")
+		expect(value).toBe(1)
+		expect(info:GetMetadata().from).toBe("set")
+		local more = Instance.new("DataStoreIncrementOptions")
+		more:SetMetadata({ from = "increment" })
+		local sum, after = store:IncrementAsync("k", 2, { 5 }, more)
+		expect(sum).toBe(3)
+		expect(after:GetMetadata().from).toBe("increment")
+		store:UpdateAsync("k", function(old) return old + 1, { 5 }, { from = "update" } end)
+		local _, last = store:GetAsync("k")
+		expect(last:GetMetadata().from).toBe("update")
+	end,
+	range = function()
+		local map = game:GetService("MemoryStoreService"):GetSortedMap("M")
+		map:SetAsync("a", 1, 60, 1)
+		map:SetAsync("z", 1, 60, 50)
+		map:SetAsync("b", 1, 60, 50)
+		map:SetAsync("c", 2, 60, 100)
+		local up, down = Enum.SortDirection.Ascending, Enum.SortDirection.Descending
+		expect(keys(map:GetRangeAsync(up, 10, { sortKey = 50 }))).toBe("c")
+		expect(keys(map:GetRangeAsync(up, 10, nil, { sortKey = 50 }))).toBe("a")
+		expect(keys(map:GetRangeAsync(up, 10, { sortKey = 50, key = "b" }))).toBe("z,c")
+		expect(keys(map:GetRangeAsync(down, 10, nil, { sortKey = 50, key = "z" }))).toBe("b,a")
+		-- the documented way to page a map
+		local seen, bound = {}, nil
+		for _ = 1, 6 do
+			for _, row in map:GetRangeAsync(up, 1, bound) do
+				table.insert(seen, row.key)
+				bound = { key = row.key, sortKey = row.sortKey }
+			end
+		end
+		expect(table.concat(seen, ",")).toBe("a,b,z,c")
+	end,
+}` });
+  const result = await executeTests({ root });
+  assert.deepEqual([result.stats.passed, result.stats.failed], [2, 0], reportText(result));
+});
+
+test("a script's file gone from disk takes only the script: what its folder still holds stays requirable", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const tree = [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [
+    { ...module("Foo", "sync/ReplicatedStorage/Foo.luau"), children: [module("Bar", "sync/ReplicatedStorage/Foo/Bar.luau")] },
+  ] }];
+  const spec = { "FooSpec.luau": `return { bar = function() require("@quack/test").expect(require(game:GetService("ReplicatedStorage").Foo.Bar)).toBe(7) end }` };
+  const gone = project({ "ReplicatedStorage/Foo/Bar.luau": "return 7" }, spec, tree);
+  const first = await executeTests({ root: gone });
+  assert.equal(first.stats.passed, 1, reportText(first));
+  // The same script under another class keeps its children under it
+  const turned = project({ "ReplicatedStorage/Foo.server.luau": "print(1)", "ReplicatedStorage/Foo/Bar.luau": "return 7" }, spec, tree);
+  const second = await executeTests({ root: turned });
+  assert.equal(second.stats.passed, 1, reportText(second));
+});

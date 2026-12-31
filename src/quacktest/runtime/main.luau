@@ -322,6 +322,22 @@ local function applyPresent(present)
 	for _, inst in gone do
 		byFile[fileOf[inst]] = nil
 		fileOf[inst] = nil
+	end
+	-- Only the script went: what the disk still has under it stays, in a Folder of its name
+	local folders = {}
+	for _, inst in gone do
+		for other in fileOf do
+			if other:IsDescendantOf(inst) then
+				local folder = Instance.new("Folder")
+				folder.Name = inst.Name
+				folder.Parent = inst.Parent
+				folders[folder] = true
+				for _, child in inst:GetChildren() do
+					child.Parent = folder
+				end
+				break
+			end
+		end
 		pcall(inst.Destroy, inst)
 	end
 	for rel, p in want do
@@ -352,6 +368,13 @@ local function applyPresent(present)
 			inst = Instance.new(p.className)
 			inst.Name = name
 			inst.Parent = parent
+			-- the same script under another class: its children are its own again
+			if existing and folders[existing] then
+				for _, child in existing:GetChildren() do
+					child.Parent = inst
+				end
+				existing:Destroy()
+			end
 		end
 		fileOf[inst] = rel
 		byFile[rel] = inst

@@ -114,7 +114,7 @@ return function(ctx)
 		return store
 	end
 
-	local function write(store, key, value, userIds, options)
+	local function write(store, key, value, userIds, metadata)
 		data.version += 1
 		local before = store[key]
 		local entry = {
@@ -123,10 +123,15 @@ return function(ctx)
 			created = if before then before.created else now(),
 			updated = now(),
 			userIds = userIds,
-			metadata = options and options._metadata,
+			metadata = metadata,
 		}
 		store[key] = entry
 		return entry
+	end
+
+	--- The metadata in a DataStoreSetOptions or DataStoreIncrementOptions, or nil with no options
+	local function metadataOf(options)
+		return if options == nil then nil else options:GetMetadata()
 	end
 
 	local function storeMethods(kind: "stores" | "ordered", ordered: boolean)
@@ -147,7 +152,7 @@ return function(ctx)
 			SetAsync = function(self, key, value, userIds, options)
 				key = checkKey(key)
 				checkValue(value)
-				local entry = write(storeOf(kind, self._id), key, stored(value), userIds, options)
+				local entry = write(storeOf(kind, self._id), key, stored(value), userIds, metadataOf(options))
 				return entry.version
 			end,
 			UpdateAsync = function(self, key, transform)
@@ -160,7 +165,7 @@ return function(ctx)
 					return nil, nil
 				end
 				checkValue(new)
-				local written = write(store, key, stored(new), userIds, { _metadata = metadata })
+				local written = write(store, key, stored(new), userIds, metadata)
 				return stored(written.value), keyInfo(written)
 			end,
 			RemoveAsync = function(self, key)
@@ -173,7 +178,7 @@ return function(ctx)
 				end
 				return stored(entry.value), keyInfo(entry)
 			end,
-			IncrementAsync = function(self, key, delta, userIds)
+			IncrementAsync = function(self, key, delta, userIds, options)
 				key = checkKey(key)
 				local store = storeOf(kind, self._id)
 				local entry = store[key]
@@ -181,7 +186,7 @@ return function(ctx)
 				if type(value) ~= "number" then
 					error("IncrementAsync: the key's value is not a number", 2)
 				end
-				local written = write(store, key, value + (delta or 1), userIds)
+				local written = write(store, key, value + (delta or 1), userIds, metadataOf(options))
 				return written.value, keyInfo(written)
 			end,
 			ListKeysAsync = function(self, prefix, pageSize)
@@ -313,7 +318,27 @@ return function(ctx)
 	end
 
 	local sortedMethods = mapMethods("sorted")
-	-- Ordered by sort key (numbers before strings), then by key
+	-- Ordered by sort key (numbers before strings), then by key: below 0 when `a` comes first
+	local function rank(s)
+		return if s == nil then 0 elseif type(s) == "number" then 1 else 2
+	end
+	local function bySortKey(a, b): number
+		if rank(a) ~= rank(b) then
+			return rank(a) - rank(b)
+		end
+		return if a == b then 0 elseif a < b then -1 else 1
+	end
+	--- A row against a range's bound (a key, or a table with a key, a sort key or both)
+	local function against(row, bound): number
+		if type(bound) == "string" then
+			bound = { key = bound }
+		end
+		local order = if bound.sortKey == nil then 0 else bySortKey(row.sortKey, bound.sortKey)
+		if order ~= 0 or bound.key == nil or row.key == bound.key then
+			return order
+		end
+		return if row.key < bound.key then -1 else 1
+	end
 	local function sortedRows(self)
 		local rows = {}
 		for key, entry in mapOf("sorted", self._name) do
@@ -321,20 +346,14 @@ return function(ctx)
 				table.insert(rows, { key = key, value = stored(entry.value), sortKey = entry.sortKey })
 			end
 		end
-		local function rank(row)
-			local s = row.sortKey
-			return if s == nil then 0 elseif type(s) == "number" then 1 else 2
-		end
 		table.sort(rows, function(a, b)
-			if rank(a) ~= rank(b) then
-				return rank(a) < rank(b)
-			end
-			if a.sortKey ~= b.sortKey and a.sortKey ~= nil then
-				return a.sortKey < b.sortKey
-			end
-			return a.key < b.key
+			local order = bySortKey(a.sortKey, b.sortKey)
+			return if order == 0 then a.key < b.key else order < 0
 		end)
 		return rows
+	end
+	local function hasBound(bound)
+		return type(bound) == "string" or (type(bound) == "table" and (bound.key ~= nil or bound.sortKey ~= nil))
 	end
 	sortedMethods.GetRangeAsync = function(self, direction, count, lower, upper)
 		local rows = sortedRows(self)
@@ -347,14 +366,8 @@ return function(ctx)
 		end
 		local out = {}
 		for _, row in rows do
-			if lower and type(lower) == "table" and lower.key and row.key <= lower.key then
-				continue
-			elseif lower and type(lower) == "string" and row.key <= lower then
-				continue
-			end
-			if upper and type(upper) == "table" and upper.key and row.key >= upper.key then
-				continue
-			elseif upper and type(upper) == "string" and row.key >= upper then
+			-- both bounds are exclusive; an empty table bounds nothing
+			if (hasBound(lower) and against(row, lower) <= 0) or (hasBound(upper) and against(row, upper) >= 0) then
 				continue
 			end
 			table.insert(out, row)
