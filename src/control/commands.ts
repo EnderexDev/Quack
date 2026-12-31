@@ -1517,7 +1517,7 @@ function placeHoldingCwd(ctx: ControlContext, places: Place[]): Place | undefine
     .sort((a, b) => b.folder.length - a.folder.length)[0];
 }
 
-/** An id, a name or part of one; none: the place whose folder holds the cwd, or the only one */
+/** An id, a name or part of one; none: the place whose folder holds the cwd, the only one, or the one a git worktree in the cwd belongs to */
 async function resolvePlace(ctx: ControlContext, query: string | undefined, state?: any): Promise<Place> {
   state ??= await ctx.client.get("/api/state");
   const places: Place[] = state.places;
@@ -1527,6 +1527,10 @@ async function resolvePlace(ctx: ControlContext, query: string | undefined, stat
     const here = placeHoldingCwd(ctx, places);
     if (here) return here;
     if (places.length === 1) return places[0];
+    // A git worktree of a synced folder (an AI's branch) sits outside it: the place of its repository
+    const mine = (await placesOfRepository(ctx.cwd, places, true)) ?? [];
+    if (mine.length === 1) return mine[0];
+    if (mine.length > 1) throw new UsageError(`More than one place syncs this repository; name one:\n${mine.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
     throw new UsageError(`Which place? Name one, or run this inside its folder:\n${list()}`);
   }
   const byId = places.find((p) => p.placeId === query);
@@ -1911,21 +1915,60 @@ function table(header: string[], rows: string[][]): string {
   return [line(header), ...rows.map(line)].join("\n");
 }
 
+/** A folder's git repository (its common dir, shared by every worktree) and the root of its checkout */
+async function gitRepository(dir: string): Promise<{ common: string; top: string } | undefined> {
+  // No --path-format: a git older than 2.31 echoes it back as a line. --git-common-dir is then
+  // relative to `dir` in the main checkout (".git") and absolute in a worktree.
+  const out = await gitOut(dir, ["rev-parse", "--git-common-dir", "--show-toplevel"]);
+  const lines = out?.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (!lines || lines.length !== 2 || !lines[0] || !path.isAbsolute(lines[1])) return undefined;
+  return { common: realFolder(path.resolve(dir, lines[0])), top: realFolder(lines[1]) };
+}
+
+/** git's output in `dir`, or undefined when it fails; never blocks the event loop (the MCP server) */
+async function gitOut(dir: string, args: string[]): Promise<string | undefined> {
+  const { execFile } = await import("node:child_process");
+  return new Promise((resolve) => {
+    execFile("git", ["-C", dir, ...args], { encoding: "utf8", windowsHide: true, timeout: 10_000 }, (error, stdout) => resolve(error ? undefined : stdout));
+  });
+}
+
+/** A folder's real path (links and Windows 8.3 names undone), lowercased on Windows, for comparing */
+function realFolder(p: string): string {
+  let real = path.resolve(p);
+  try {
+    real = fs.realpathSync.native(real);
+  } catch {
+    // gone: compared as given
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
+/**
+ * The registered places whose folder belongs to the git repository holding `dir` (undefined: `dir`
+ * is in none). `trackedOnly` counts only a folder that is its checkout's root or that the checkout's
+ * HEAD tracks: a folder lying untracked inside some other repository would otherwise "belong" to it,
+ * and so would every worktree of that one.
+ */
+async function placesOfRepository(dir: string, places: Place[], trackedOnly: boolean): Promise<Place[] | undefined> {
+  const mine = await gitRepository(dir);
+  if (!mine) return undefined;
+  const belongs = async (place: Place): Promise<boolean> => {
+    if (!fs.existsSync(place.folder)) return false;
+    const theirs = await gitRepository(place.folder);
+    if (theirs?.common !== mine.common) return false;
+    if (!trackedOnly || theirs.top === realFolder(place.folder)) return true;
+    return (await gitOut(place.folder, ["rev-parse", "--verify", "-q", "HEAD:./"])) !== undefined;
+  };
+  const found = await Promise.all(places.map(belongs));
+  return places.filter((_, i) => found[i]);
+}
+
 /** The place a worktree belongs to: the registered folder of the same git repository */
 async function placeOfWorktree(ctx: ControlContext, worktree: string): Promise<Place> {
-  const { execFileSync } = await import("node:child_process");
-  const common = (dir: string): string | undefined => {
-    try {
-      const out = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-      return process.platform === "win32" ? path.resolve(out).toLowerCase() : path.resolve(out);
-    } catch {
-      return undefined;
-    }
-  };
-  const mine = common(worktree);
-  if (!mine) throw new UsageError(`${worktree} is not inside a git repository. Run ${ctx.info.command} play inside a worktree, or pass -w <folder>.`);
   const state = await ctx.client.get("/api/state");
-  const matches = (state.places as Place[]).filter((p) => fs.existsSync(p.folder) && common(p.folder) === mine);
+  const matches = await placesOfRepository(worktree, state.places as Place[], false);
+  if (!matches) throw new UsageError(`${worktree} is not inside a git repository. Run ${ctx.info.command} play inside a worktree, or pass -w <folder>.`);
   if (matches.length === 1) return matches[0];
   if (matches.length === 0) throw new UsageError(`No place registered with ${ctx.info.appName} syncs a folder of this repository.`);
   throw new UsageError(`More than one place syncs this repository; name one:\n${matches.map((p) => `  ${placeLabel(p)}`).join("\n")}`);

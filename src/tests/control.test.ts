@@ -100,10 +100,11 @@ function control(port: number, options: { flavor?: Flavor; cwd?: string; interac
   };
 }
 
-async function withHub(body: (ctx: { port: number; tmp: string; folders: Record<string, string> }) => Promise<void>, detectAi?: ConstructorParameters<typeof QuackHub>[0]["detectAi"]): Promise<void> {
+async function withHub(body: (ctx: { port: number; tmp: string; folders: Record<string, string> }) => Promise<void>, detectAi?: ConstructorParameters<typeof QuackHub>[0]["detectAi"], prepare?: (folders: Record<string, string>, tmp: string) => void): Promise<void> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-control-"));
   const folders: Record<string, string> = { "111": path.join(tmp, "Alpha Game"), "222": path.join(tmp, "Beta Game") };
   for (const folder of Object.values(folders)) fs.mkdirSync(folder);
+  prepare?.(folders, tmp);
   const registryFile = path.join(tmp, "hub.json");
   saveRegistry(registryFile, { places: { "111": { folder: folders["111"], name: "Alpha Game" }, "222": { folder: folders["222"], name: "Beta Game" } } });
   const port = await freePort();
@@ -182,6 +183,114 @@ test("status, places and log name a place by id, by part of its name or by the f
     assert.equal((await run("log", "999")).code, 1);
     studio.ws.terminate();
   });
+});
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+/** A git repository with one commit (a file at its root, never under sync/) */
+function gitRepo(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  git(dir, "config", "user.email", "test@example.com");
+  git(dir, "config", "user.name", "test");
+  git(dir, "config", "core.autocrlf", "false");
+  fs.writeFileSync(path.join(dir, "README.md"), "x\n");
+  git(dir, "add", "README.md");
+  git(dir, "commit", "-q", "-m", "init");
+}
+
+test("a place left out in a git worktree of a synced folder is that folder's place; anything else still asks", { timeout: 90000 }, async () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "quack-worktree-"));
+  try {
+    await withHub(async ({ port, tmp, folders }) => {
+      const studio = fakeStudio(port, 111, "AlphaScript");
+      const tree = path.join(outside, "alpha-feature");
+      git(folders["111"], "worktree", "add", "-q", "-b", "feature", tree);
+      const deep = path.join(tree, "sync", "ServerStorage");
+      fs.mkdirSync(deep, { recursive: true });
+
+      // The worktree, at its root and deeper: Alpha's, though its folder is not the registered one
+      for (const cwd of [tree, deep]) {
+        const merges = await control(port, { cwd })("merges");
+        assert.equal(merges.code, 0, merges.err);
+        assert.match(merges.out, /Alpha Game \(111\)/);
+      }
+      // The registered folder itself, as before
+      assert.match((await control(port, { cwd: folders["111"] })("merges")).out, /Alpha Game \(111\)/);
+      // A name still wins over the folder; an ambiguous part of one still errors
+      assert.match((await control(port, { cwd: tree })("merges", "beta")).out, /Beta Game \(222\)/);
+      assert.match((await control(port, { cwd: tree })("merges", "game")).err, /more than one place/);
+
+      // A folder in no repository, and a worktree of another repository: they ask, never pick
+      const elsewhere = path.join(outside, "elsewhere");
+      fs.mkdirSync(elsewhere);
+      const other = path.join(outside, "other");
+      gitRepo(other);
+      const otherTree = path.join(outside, "other-feature");
+      git(other, "worktree", "add", "-q", "-b", "feature", otherTree);
+      for (const cwd of [elsewhere, other, otherTree]) {
+        const lost = await control(port, { cwd })("merges");
+        assert.equal(lost.code, 1, `${cwd} picked a place: ${lost.out}`);
+        assert.match(lost.err, /Which place\?/);
+      }
+
+      // Beta's folder sits untracked inside a repository that is not its own: a worktree of that
+      // repository is not Beta's (git would say "same repository" from Beta's folder upward)
+      gitRepo(tmp);
+      const tmpTree = path.join(outside, "tmp-feature");
+      git(tmp, "worktree", "add", "-q", "-b", "feature", tmpTree);
+      const stray = await control(port, { cwd: tmpTree })("merges");
+      assert.equal(stray.code, 1, `a worktree of the parent repository picked ${stray.out}`);
+      assert.match(stray.err, /Which place\?/);
+      // Once that repository tracks Beta's folder (a game in a subfolder of a bigger repository), it is Beta's
+      fs.writeFileSync(path.join(folders["222"], "marker.txt"), "x\n");
+      git(tmp, "add", path.join("Beta Game", "marker.txt"));
+      git(tmp, "commit", "-q", "-m", "track beta");
+      const tracked = await control(port, { cwd: tmpTree })("merges");
+      assert.equal(tracked.code, 0, tracked.err);
+      assert.match(tracked.out, /Beta Game \(222\)/);
+
+      // The MCP tools go through the same choice: the AI in a worktree reads its place's log
+      await waitFor(async () => (await control(port)("log", "111")).out.includes("Sync complete"));
+      const mcp = mcpSession(port, tree);
+      const log = await mcp.tool("log");
+      assert.ok(!log.isError, log.content[0].text);
+      assert.match(log.content[0].text, /Sync complete/);
+      const mcpLost = mcpSession(port, elsewhere);
+      const asked = await mcpLost.tool("log");
+      assert.equal(asked.isError, true);
+      assert.match(asked.content[0].text, /Which place\?/);
+      await mcp.close();
+      await mcpLost.close();
+      studio.ws.terminate();
+    }, undefined, (folders) => gitRepo(folders["111"]));
+  } finally {
+    await removeDir(outside);
+  }
+});
+
+test("two places synced from one repository: a worktree of it names both and asks", { timeout: 60000 }, async () => {
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "quack-worktree-"));
+  try {
+    await withHub(async ({ port, folders }) => {
+      const tree = path.join(outside, "third");
+      git(folders["111"], "worktree", "add", "-q", "-b", "third", tree);
+      const both = await control(port, { cwd: tree })("merges");
+      assert.equal(both.code, 1, `picked ${both.out}`);
+      assert.match(both.err, /More than one place syncs this repository/);
+      assert.match(both.err, /Alpha Game \(111\)/);
+      assert.match(both.err, /Beta Game \(222\)/);
+      // Inside either registered folder, that folder's place; a name still picks
+      assert.match((await control(port, { cwd: folders["222"] })("merges")).out, /Beta Game \(222\)/);
+      assert.match((await control(port, { cwd: tree })("merges", "alpha")).out, /Alpha Game \(111\)/);
+    }, undefined, (folders) => {
+      gitRepo(folders["111"]);
+      fs.rmdirSync(folders["222"]);
+      git(folders["111"], "worktree", "add", "-q", "-b", "beta", folders["222"]);
+    });
+  } finally {
+    await removeDir(outside);
+  }
 });
 
 test("wait --idle returns only once Studio stopped sending, and pings do not count as syncing", { timeout: 60000 }, async () => {
