@@ -562,6 +562,10 @@ export const TOOLS: Tool[] = [
         verbose: { type: "boolean", description: "List every test, passes too, with what the game printed during each" },
         timeoutSeconds: { type: "number", description: "How long one test may take before it fails as stuck (default 10)" },
         json: { type: "boolean", description: "The whole report as JSON: each test's status, spec line, innermost script line, message, reason and output" },
+        headless: { type: "boolean", description: "Run them in a real play instead, in a Studio with no window that Quack starts and ends on a copy of a local place file (about 13 s for a short suite; Windows, a Studio build with headless mode, signed in): real server, client, remotes, physics and input. Also runs *Headless.luau specs, whose tests may be { server = function(player) end, client = function(player) end }, with T.input.type(textBox, text, \"Return\"), T.input.key and T.input.click in the client half. Not for several players, EditableImage, text sizes, Premium, looks or device sizes: those need a play in Studio" },
+        base: { type: "string", description: "headless: the .rbxl to copy (only read). Default: \"base\" in tests/headless.json" },
+        workers: { type: "number", description: "headless: Studios at once (default 1; at most 8 of a small place, 3 of a large one, over the whole machine)" },
+        memoryStores: { type: "boolean", description: "headless: DataStore, MemoryStore and Messaging in memory; a local place file reaches none of them" },
       },
     },
     argv: (args) => {
@@ -572,6 +576,11 @@ export const TOOLS: Tool[] = [
         ...(Array.isArray(files) ? (files as string[]) : []),
         ...(text(args, "path").length ? [`--path=${args.path}`] : []),
         ...(text(args, "filter").length ? [`--filter=${args.filter}`] : []),
+        ...(args.headless === true ? ["--headless"] : []),
+        // without headless the command refuses these, instead of running in Lune as if they were not there
+        ...(text(args, "base").length ? [`--base=${args.base}`] : []),
+        ...number(args, "workers", "--workers"),
+        ...(args.memoryStores === true ? ["--memory-stores"] : []),
         ...number(args, "timeoutSeconds", "--timeout"),
         ...(args.verbose === true ? ["--verbose"] : []),
         ...(args.json === true ? ["--json"] : []),

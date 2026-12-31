@@ -6,6 +6,10 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+### Added
+
+- `quack test --headless` (and `headless` in the MCP `test` tool) runs Quack Test's specs in a real play, in Roblox Studios with no window: real server, client, remotes in both directions, physics and input. Each Studio opens its own copy of a local place file (`--base`, or `base` in `tests/headless.json`) with the scripts as they are on disk, and the file itself is only read. A `*Headless.luau` spec runs only here, and its tests may have a `server` and a `client` half. A stuck test, a failed one and a Studio that died are reported apart, and the rest still runs. At most 8 Studios of small places or 3 of large ones run at once on the machine, every run counted. `--memory-stores` gives the game in-memory DataStores, MemoryStores and messages. It needs Windows and a Studio build with headless mode, which Roblox has in early access.
+
 ### Fixed
 
 - Sync on Windows: case-only renames in Studio or on disk no longer delete the script file, case-colliding sibling scripts get separate files instead of overwriting each other, orphan cleanup leaves differently-cased live scripts alone, and concurrent edits to a disambiguated script keep its file and merge cleanly.
