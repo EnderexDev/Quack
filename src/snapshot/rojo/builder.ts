@@ -761,6 +761,8 @@ export class RojoSnapshotBuilder {
       };
       this.applyNodeOverrides(node, instance);
       results.push(instance);
+      // This instance holds the path: what goes under it asks for no Folder there
+      this.emittedFolders.add(pathSegments.join("/"));
     }
 
     // Recurse into children defined in JSON

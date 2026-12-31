@@ -18,6 +18,7 @@ has release notes with the details and the source commits.
 
 ### Fixed
 
+- A script whose own name holds two underscores (`Round__Manager.luau`) keeps its whole name in Studio instead of becoming `Round`; `quack build --rojo` no longer sends a second, empty Folder for a project node with children or a folder `$path`; `build`, `push` and `pack` exit 1 when they failed; starting Quack from inside the sync folder is noticed with the default `./sync` and with `--sync-dir`.
 - A command or MCP tool run from a git worktree with no `place` now finds the place that the worktree's repository syncs, instead of answering "Which place?". In doubt it still asks: from inside another repository, with several places syncing the repository, or when git cannot answer, it never falls back to the only registered place.
 - Quack Test: `CollectionService:AddTag(instance, tag)`, `RemoveTag`, `HasTag`, `GetTags` and `GetTagged` run as in Roblox instead of failing with "bad argument #2 to Instance.AddTag" (a game whose server tags instances, such as one built on Replica, now loads). Adding a tag twice keeps one copy, and `GetInstanceAddedSignal` / `GetInstanceRemovedSignal` fire when a listened tag changes, including when a tagged instance is destroyed.
 - Sync on Windows: case-only renames in Studio or on disk no longer delete the script file, case-colliding sibling scripts get separate files instead of overwriting each other, orphan cleanup leaves differently-cased live scripts alone, and concurrent edits to a disambiguated script keep its file and merge cleanly.

@@ -1,8 +1,9 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeDir } from "./removeDir.js";
 import { execFileSync } from "node:child_process";
 
 import { SyncDaemon } from "../index.js";
@@ -12,8 +13,14 @@ import { changesText } from "../control/commands.js";
 import { config } from "../config.js";
 import { isVersionCompatible } from "../util/versionUtils.js";
 
+// Every scratch folder goes with the file, whatever a test left
+const made: string[] = [];
+after(() => Promise.all(made.map((dir) => removeDir(dir))));
+
 function makeTempDir(prefix = "quack-test-") {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  made.push(dir);
+  return dir;
 }
 
 /** Walk a generated sourcemap tree by exact DataModel path (from the root). */
@@ -3163,6 +3170,10 @@ test("stripScriptDisambiguationSuffix strips numeric __2/__10 and legacy guid su
   assert.equal(stripScriptDisambiguationSuffix("Script__70742"), "Script");
   assert.equal(stripScriptDisambiguationSuffix("Script__a1b2c3"), "Script");
   assert.equal(stripScriptDisambiguationSuffix("Normal_Name"), "Normal_Name");
+  // A word after the two underscores is the script's own name, not a suffix: the 6+ form is an
+  // id (hexadecimal, with a digit in it)
+  assert.equal(stripScriptDisambiguationSuffix("Script__{1b4e28ba-2fa1-11d2-883f-0016d3cca427}"), "Script");
+  for (const own of ["Round__Manager", "Round__Manager2", "Shop__Config", "Type__facade", "UI__Client-Side"]) assert.equal(stripScriptDisambiguationSuffix(own), own);
 });
 
 test("handleInstanceUpdated does not overwrite a newer disk edit made before Studio answered createInstance", async () => {

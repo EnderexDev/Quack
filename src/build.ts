@@ -48,7 +48,8 @@ export class BuildCommand {
     });
   }
 
-  public async run(): Promise<void> {
+  /** Whether the build reached Studio */
+  public async run(): Promise<boolean> {
     const builder = this.rojoMode
       ? new RojoSnapshotBuilder({
           projectFile: this.rojoProjectFile,
@@ -102,7 +103,7 @@ export class BuildCommand {
       } catch (error) {
         log.error(`${error}`);
         await this.ipc.close();
-        return;
+        return false;
       }
     }
 
@@ -148,5 +149,6 @@ export class BuildCommand {
         }, 200);
       });
     });
+    return true;
   }
 }

@@ -66,7 +66,8 @@ export class PushCommand {
     });
   }
 
-  public async run(): Promise<void> {
+  /** Whether the push reached Studio */
+  public async run(): Promise<boolean> {
     if (/^game[./\\]/i.test(this.options.destination ?? "")) {
       log.warn(
         "Do not use 'game.' in the destination; it is implied. Stripping it.",
@@ -87,7 +88,7 @@ export class PushCommand {
       );
       if (!instances) {
         await this.ipc.close();
-        return;
+        return false;
       }
 
       const snapshotMappings: PushSnapshotMapping[] = [
@@ -114,7 +115,7 @@ export class PushCommand {
 
         this.ipc.onHandshake(sendSnapshot);
       });
-      return;
+      return true;
     }
 
     const mappings = await this.collectMappings();
@@ -123,7 +124,7 @@ export class PushCommand {
         "No push mappings available. Provide '--source' / '--destination' or place config.",
       );
       await this.ipc.close();
-      return;
+      return false;
     }
 
     log.info(`Building ${mappings.length} mapping(s) for push...`);
@@ -271,7 +272,7 @@ export class PushCommand {
     if (snapshotMappings.length === 0) {
       log.error("No push mappings could be prepared (missing source paths).");
       await this.ipc.close();
-      return;
+      return false;
     }
 
     await new Promise<void>((resolve) => {
@@ -290,6 +291,7 @@ export class PushCommand {
 
       this.ipc.onHandshake(sendSnapshot);
     });
+    return true;
   }
 
   /**

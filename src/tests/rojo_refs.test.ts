@@ -288,3 +288,23 @@ test("RojoSnapshotBuilder keeps the first of two identical ref ids", async () =>
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+test("Rojo build emits each path once: a node with children or a folder's $path gets no second Folder", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-rojo-once-"));
+  try {
+    fs.mkdirSync(path.join(tmp, "src", "shared", "Deep"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "src", "shared", "M.luau"), "return 1");
+    fs.writeFileSync(path.join(tmp, "src", "shared", "Deep", "N.luau"), "return 2");
+    fs.writeFileSync(path.join(tmp, "default.project.json"), JSON.stringify({
+      name: "Once",
+      tree: { $className: "DataModel", ReplicatedStorage: { Shared: { $path: "src/shared", $attributes: { Kept: true } }, Group: { Inner: { $className: "Configuration" } } } },
+    }));
+    const built = await new RojoSnapshotBuilder({ cwd: tmp, projectFile: path.join(tmp, "default.project.json") }).build();
+    const paths = built.map((i) => i.path.join("/")).sort();
+    assert.deepEqual(paths, ["ReplicatedStorage", "ReplicatedStorage/Group", "ReplicatedStorage/Group/Inner", "ReplicatedStorage/Shared", "ReplicatedStorage/Shared/Deep", "ReplicatedStorage/Shared/Deep/N", "ReplicatedStorage/Shared/M"]);
+    assert.equal(built.find((i) => i.path.length === 1)!.className, "ReplicatedStorage");
+    assert.ok(built.find((i) => i.name === "Shared")!.attributes?.Kept, "the node's own instance is the one kept");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
