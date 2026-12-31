@@ -391,9 +391,25 @@ test("a place left out: a worktree nested in the synced checkout, a git hook's G
       const noGit = await run(["merges"], other, [devAndProd[1]]);
       assert.equal(noGit.code, 1, `with no git, another repository picked ${noGit.asked}`);
       assert.match(noGit.text, /Which place\?/);
+      // A worktree nested in the synced checkout, its repository not told: neither the folder holding it nor the stamp above
+      for (const argv of [["merges"], ["crash-dumps", "--json"]]) {
+        const nestedNoGit = await run(argv, nested, devAndProd, { roblox: tracing } as Partial<ControlContext>);
+        assert.equal(nestedNoGit.code, 1, `${argv[0]} with no git picked ${nestedNoGit.asked}`);
+        assert.match(nestedNoGit.text, /Which place\?/);
+        assert.deepEqual(nestedNoGit.asked, []);
+      }
+      assert.deepEqual(askedUniverse, [], "no experience asked");
     } finally {
       process.env.PATH = savedPath;
     }
+    // A place's folder git cannot read (a broken .git): it might be of this repository, so the worktree asks
+    const broken = path.join(root, "broken");
+    fs.mkdirSync(broken);
+    fs.writeFileSync(path.join(broken, ".git"), `gitdir: ${path.join(root, "nowhere")}\n`);
+    const doubt = await run(["merges"], outside, [devAndProd[0], { placeId: "666", name: "Broken", folder: broken }]);
+    assert.equal(doubt.code, 1, `picked ${doubt.asked} past a folder git could not read`);
+    assert.match(doubt.text, /Which place\?/);
+    assert.deepEqual((await run(["merges"], outside, [devAndProd[0], { placeId: "777", name: "Plain", folder: plain }])).asked, ["111"], "a folder with no checkout is no doubt");
   } finally {
     await removeDir(root);
   }

@@ -1537,16 +1537,22 @@ function nestedCheckout(folder: string, cwd: string): boolean {
  * that checkout's folder. `elsewhere`: the cwd is inside some git checkout (git asked, or a .git on
  * the way up when git cannot answer) or some synced project (a sync/ folder or a project file), so
  * the only place registered is not taken for it.
+ *
+ * One rule past the first line: when the cwd sits in a checkout whose repository could not be told
+ * (git missing, an error, the timeout, or a place's folder git could not read), no place is taken,
+ * neither the folder holding it nor the only one. In doubt, asking wins.
  */
 async function placeOfCwd(ctx: ControlContext, places: Place[]): Promise<{ place?: Place; how?: "folder" | "worktree"; several?: Place[]; elsewhere: boolean }> {
   const here = placeHoldingCwd(ctx, places);
   if (here && !nestedCheckout(here.folder, ctx.cwd)) return { place: here, how: "folder", elsewhere: false };
   const mine = await placesOfRepository(ctx.cwd, places, true);
-  if (mine?.length === 1) return { place: mine[0], how: here && mine[0] === here ? "folder" : "worktree", elsewhere: false };
-  if (mine && mine.length > 1) return { several: mine, elsewhere: true };
-  // A checkout inside the folder that is no worktree of a place (a submodule, a nested repository): still the folder's
+  // Not told: `here` set means a .git lies between its folder and the cwd, so the cwd is in a checkout
+  if (mine === undefined) return { elsewhere: here !== undefined || checkoutAbove(ctx.cwd) || projectRoot(ctx.cwd) !== null };
+  if (mine.length === 1) return { place: mine[0], how: here && mine[0] === here ? "folder" : "worktree", elsewhere: false };
+  if (mine.length > 1) return { several: mine, elsewhere: true };
+  // A repository told apart that no place syncs, inside the folder (a submodule): still the folder's
   if (here) return { place: here, how: "folder", elsewhere: false };
-  return { elsewhere: mine !== undefined || checkoutAbove(ctx.cwd) || projectRoot(ctx.cwd) !== null };
+  return { elsewhere: true };
 }
 
 /** Whether the cwd or a folder above it holds a .git (a checkout), with no git needed */
@@ -1982,14 +1988,27 @@ async function gitRepository(dir: string): Promise<{ common: string; top: string
  */
 const GIT_LOCATORS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"];
 
-/** git's output in `dir`, or undefined when it fails; never blocks the event loop (the MCP server) */
-async function gitOut(dir: string, args: string[]): Promise<string | undefined> {
+/**
+ * git in `dir`: its output and exit code, or no exit code when git did not run to its end (missing,
+ * killed at the timeout); never blocks the event loop (the MCP server)
+ */
+async function gitRun(dir: string, args: string[]): Promise<{ out: string; exit?: number }> {
   const { execFile } = await import("node:child_process");
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (GIT_LOCATORS.includes(key.toUpperCase())) delete env[key];
   return new Promise((resolve) => {
-    execFile("git", ["-C", dir, ...args], { encoding: "utf8", windowsHide: true, timeout: 10_000, env }, (error, stdout) => resolve(error ? undefined : stdout));
+    execFile("git", ["-C", dir, ...args], { encoding: "utf8", windowsHide: true, timeout: 10_000, env }, (error, stdout) => {
+      if (!error) return resolve({ out: stdout, exit: 0 });
+      const code = (error as NodeJS.ErrnoException & { killed?: boolean }).code;
+      resolve({ out: stdout ?? "", exit: typeof code === "number" && !(error as { killed?: boolean }).killed ? code : undefined });
+    });
   });
+}
+
+/** git's output in `dir`, or undefined when it fails */
+async function gitOut(dir: string, args: string[]): Promise<string | undefined> {
+  const r = await gitRun(dir, args);
+  return r.exit === 0 ? r.out : undefined;
 }
 
 /** A folder's real path (links and Windows 8.3 names undone), lowercased on Windows, for comparing */
@@ -2007,19 +2026,30 @@ function realFolder(p: string): string {
  * The registered places whose folder belongs to the git repository holding `dir` (undefined: `dir`
  * is in none). `trackedOnly` counts only a folder that is its checkout's root or that the checkout's
  * HEAD tracks: a folder lying untracked inside some other repository would otherwise "belong" to it,
- * and so would every worktree of that one.
+ * and so would every worktree of that one. With `trackedOnly` it is also undefined when git could not
+ * answer for a place's folder that holds a checkout (git missing, an error, the timeout): that place
+ * might be of this repository, and in doubt the caller asks.
  */
 async function placesOfRepository(dir: string, places: Place[], trackedOnly: boolean): Promise<Place[] | undefined> {
   const mine = await gitRepository(dir);
   if (!mine) return undefined;
+  let unsure = false;
   const belongs = async (place: Place): Promise<boolean> => {
     if (!fs.existsSync(place.folder)) return false;
     const theirs = await gitRepository(place.folder);
-    if (theirs?.common !== mine.common) return false;
+    if (!theirs) {
+      if (checkoutAbove(place.folder)) unsure = true;
+      return false;
+    }
+    if (theirs.common !== mine.common) return false;
     if (!trackedOnly || theirs.top === realFolder(place.folder)) return true;
-    return (await gitOut(place.folder, ["rev-parse", "--verify", "-q", "HEAD:./"])) !== undefined;
+    // exit 1: HEAD does not track the folder; anything else is no answer
+    const tracked = await gitRun(place.folder, ["rev-parse", "--verify", "-q", "HEAD:./"]);
+    if (tracked.exit !== 0 && tracked.exit !== 1) unsure = true;
+    return tracked.exit === 0;
   };
   const found = await Promise.all(places.map(belongs));
+  if (unsure && trackedOnly) return undefined;
   return places.filter((_, i) => found[i]);
 }
 
