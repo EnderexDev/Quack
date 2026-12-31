@@ -195,7 +195,12 @@ interface Pass {
   index: number;
   arg: NameExpr;
   lazy: boolean;
+  /** A call that runs a function (`pcall(f, x)`, `task.spawn(f, x)`) with this argument as its first: that function, and the name the call starts with (`pcall`, `task`), a global only when no local by that name exists */
+  runs?: { fn: Expr; via: NameExpr };
 }
+
+/** Calls that run a function: where it is, and where its first argument is (`xpcall(f, handler, a)`) */
+const RUNNERS: Record<string, [fn: number, first: number]> = { pcall: [0, 1], xpcall: [0, 2], "task.spawn": [0, 1], "task.defer": [0, 1], "task.delay": [1, 2] };
 
 interface Facts {
   chains: Chain[];
@@ -208,6 +213,8 @@ interface Facts {
   protects: boolean;
   /** Bare names tested in a condition (`if bridge then`, `not x`, `x and`) */
   tested: Set<NameExpr>;
+  /** Bare names used where the value goes nowhere: the one thing a generic for iterates (`for k, v in M`), a side of `==` / `~=` */
+  inert: Set<NameExpr>;
 }
 
 interface ScriptDerived {
@@ -1248,7 +1255,7 @@ function dotted(e: Expr, method?: Binding): string | null {
  * tested before use, the writes to a table's keys, the names passed to calls, the strings.
  */
 function collectFacts(chunk: Chunk): Facts {
-  const facts: Facts = { chains: [], guards: [], writes: [], passes: [], strings: [], protects: false, tested: new Set() };
+  const facts: Facts = { chains: [], guards: [], writes: [], passes: [], strings: [], protects: false, tested: new Set(), inert: new Set() };
   const scopes: Range[] = [{ start: chunk.start, end: chunk.end }];
   const here = () => scopes[scopes.length - 1];
 
@@ -1345,6 +1352,10 @@ function collectFacts(chunk: Chunk): Facts {
         block(s.body);
         return;
       case "GenericFor":
+        if (s.exprs.length === 1) {
+          const u = unwrap(s.exprs[0]);
+          if (u.kind === "Name") facts.inert.add(u);
+        }
         s.exprs.forEach(expr);
         block(s.body);
         return;
@@ -1381,7 +1392,10 @@ function collectFacts(chunk: Chunk): Facts {
       op.args.forEach((a, i) => {
         const u = unwrap(a);
         if (i === 0 && u.kind === "String" && LOOKUPS.has(name)) return;
-        if (u.kind === "Name") facts.passes.push({ callee: path, index: i, arg: u, lazy: scopes.length > 1 });
+        if (u.kind === "Name") {
+          const runner = !op.method && path ? RUNNERS[path] : undefined;
+          facts.passes.push({ callee: path, index: i, arg: u, lazy: scopes.length > 1, runs: runner && i === runner[1] && base.kind === "Name" ? { fn: op.args[runner[0]], via: base } : undefined });
+        }
         if (!op.method && (path === "type" || path === "typeof")) guard(a);
         expr(a);
       });
@@ -1414,6 +1428,9 @@ function collectFacts(chunk: Chunk): Facts {
           guard(e.left);
           guard(e.right);
         } else if ((e.op === "==" || e.op === "~=") && (e.left.kind === "Nil" || e.right.kind === "Nil")) guard(e.left.kind === "Nil" ? e.right : e.left);
+        if (e.op === "==" || e.op === "~=") {
+          for (const side of [unwrap(e.left), unwrap(e.right)]) if (side.kind === "Name") facts.inert.add(side);
+        }
         expr(e.left);
         expr(e.right);
         return;
@@ -2535,8 +2552,21 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
   // the first reason it cannot be read; lazy when any fill runs from inside a function
   let why: string | undefined;
   let lazy = false;
+  // `function M:m()`: run as `pcall(M.m, M)` or `task.spawn(self.m, self)`, it gets M as its own
+  // `self`, whose writes are read below. Not when m is also written another way (`M.m = Extend`)
+  const methods = new Set<string>();
+  for (const st of s.chunk.body) {
+    if (st.kind === "Function" && st.func.self && st.target.kind === "Member" && st.target.object.kind === "Name" && scopes.of(st.target.object) === M) methods.add(st.target.name.name);
+  }
+  for (const m of methods) {
+    if (keys.has(m) || s.facts!.writes.filter((w) => w.key === m && writer(s, w.object) === M).length !== 1) methods.delete(m);
+  }
+  const runsOwnMethod = (p: Pass) => {
+    const f = p.runs && !scopes.of(p.runs.via) ? unwrap(p.runs.fn) : undefined;
+    return f?.kind === "Member" && f.object.kind === "Name" && writer(s, f.object) === M && methods.has(f.name.name);
+  };
   for (const p of s.facts!.passes) {
-    if (scopes.of(p.arg) !== M) continue;
+    if (writer(s, p.arg) !== M || runsOwnMethod(p)) continue;
     const reason = p.callee === "setmetatable" && p.index === 0 ? `a metatable on ${name}` : !p.callee || !NOT_A_FILL.has(p.callee) ? `${name} is passed to ${p.callee ?? "a function"}` : undefined;
     if (!reason) continue;
     why ??= reason;
@@ -2548,6 +2578,34 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
     else {
       why ??= `${name}[...] is written`;
       if (w.lazy) lazy = true;
+    }
+  }
+  // M (or `self` in a method of M) used as a plain value: another name for the table, or a cast
+  // (`local Public = M`, `(M :: any).k =`), may write keys no write above saw. Only the start of a
+  // chain, an argument (judged above), the return, `M.__index = M` (when nothing else reaches
+  // M.__index),
+  // a generic for over M and a comparison keep its keys readable. Where such a use runs is not
+  // tracked: it counts as lazy
+  if (!why) {
+    const bases = new Set<NameExpr>();
+    const ownFieldValues = new Set<Expr>();
+    let indexUses = 0;
+    for (const c of s.facts!.chains) {
+      bases.add(c.base);
+      const op = c.ops[0];
+      const key = op?.kind === "member" ? op.name.name : op?.kind === "index" && op.key.kind === "String" ? op.key.value : undefined;
+      if (key !== "__index" || writer(s, c.base) !== M) continue;
+      indexUses++;
+      if (c.value && c.ops.length === 1 && c.role === "target") ownFieldValues.add(unwrap(c.value));
+    }
+    // `M.__index` reached anywhere else (`M.__index.k = v`) is M under another name
+    if (indexUses > 1) ownFieldValues.clear();
+    const passed = new Set<NameExpr>(s.facts!.passes.map((p) => p.arg));
+    const names = scopes.decls.filter((d) => d === M || (d.kind === "self" && d.methodOf && scopes.of(d.methodOf) === M));
+    const loose = names.flatMap((d) => scopes.uses(d)).find((n) => n !== value && !bases.has(n) && !passed.has(n) && !ownFieldValues.has(n) && !s.facts!.inert.has(n));
+    if (loose) {
+      why = `${name} is used as a value at line ${lineCol(s.lineStarts, loose.start).line}`;
+      lazy = true;
     }
   }
   if (why) return { open: true, why, keys: new Set(), lazy };

@@ -458,8 +458,44 @@ test("analyze: a module returned through table.freeze has its keys read: frozen 
     extended: `local M = {}\nEngine.Extend(M)\nreturn table.freeze(M)`,
     frozenCall: `return table.freeze(Base.new())`,
     methodFreeze: `local M = {}\nreturn Lib:freeze(M)`,
+    selfExtended: `local M = {}\nfunction M:Init() Engine.Extend(self) end\nM:Init()\nreturn table.freeze(M)`,
+    selfRunByPcall: `local M = {}\nfunction M:Init() pcall(Engine.Extend, self) end\nreturn M`,
+    dotMethodRun: `local M = {}\nfunction M.Fill(t) t.Extra = 1 end\nfunction M:Init() task.spawn(M.Fill, self) end\nreturn M`,
+    notAsSelf: `local M = {}\nfunction M:Fill(t) t.Extra = 1 end\npcall(M.Fill, {}, M)\nreturn M`,
+    xpcallHandler: `local M = {}\nfunction M:Flush() end\nxpcall(M.Flush, M)\nreturn M`,
+    replacedMethod: `local M = {}\nfunction M:Init() end\nM.Init = Engine.Extend\npcall(M.Init, M)\nreturn M`,
+    localPcall: `local pcall = function(f, t) t.Extra = 1 end\nlocal M = {}\nfunction M:Init() end\npcall(M.Init, M)\nreturn M`,
+    localTask: `local task = Fillers\nlocal M = {}\nfunction M:Init() end\ntask.spawn(M.Init, M)\nreturn M`,
     shadowedTable: `local table = Wrappers\nreturn table.freeze({ A = 1 })`,
   };
+  // another name for the table, or a cast, writes keys the analyzer does not follow (the review's
+  // cases, on Snap's SettingsServiceUtils: Lune read VolumeMax = 100 from each frozen table)
+  const aliased: Record<string, string> = {
+    cast: `local M = {}\n(M :: any).VolumeMax = 100\nreturn table.freeze(M)`,
+    alias: `local M = {}\nlocal Public = M\nPublic.VolumeMax = 100\nreturn table.freeze(M)`,
+    selfAlias: `local M = {}\nfunction M:Set() local s = self; s.VolumeMax = 100 end\nM:Set()\nreturn table.freeze(M)`,
+    stored: `local M = {}\nlocal all = { M }\nall[1].VolumeMax = 100\nreturn M`,
+    orValue: `local M = {}\nlocal P = x or M\nP.VolumeMax = 100\nreturn M`,
+    ownAlias: `local M = {}\nM.Alias = M\nM.Alias.VolumeMax = 100\nreturn M`,
+    indexReached: `local M = {}\nM.__index = M\nM.__index.VolumeMax = 100\nreturn M`,
+  };
+  for (const [name, src] of Object.entries(aliased)) {
+    const k = exportedKeys(src);
+    assert.equal(k.open, true, name);
+    assert.match(k.why ?? "", /M is used as a value at line/, name);
+  }
+  // uses that hand the table to nothing keep it readable
+  const inert: Record<string, [string, string[]]> = {
+    ownIndex: [`local M = {}\nM.__index = M\nfunction M.new() return setmetatable({}, M) end\nreturn M`, ["__index", "new"]],
+    iterated: [`local M = { A = { }, B = { } }\nfor Key, Entry in M do Entry.Key = Key end\nfor _, e in pairs(M) do e.x = 1 end\nreturn table.freeze(M)`, ["A", "B"]],
+    compared: [`local M = {}\nfunction M:Is(x) return getmetatable(x) == M or x ~= self end\nreturn M`, ["Is"]],
+    ownMethodRun: [`local M = {}\nfunction M:Flush() self.Queue = {} end\nfunction M:Init() pcall(self.Flush, self)\ntask.delay(1, M.Flush, M)\nxpcall(M.Flush, warn, M) end\nreturn M`, ["Flush", "Init", "Queue"]],
+  };
+  for (const [name, [src, keys]] of Object.entries(inert)) {
+    const k = exportedKeys(src);
+    assert.equal(k.open, false, `${name}: ${k.why}`);
+    assert.deepEqual([...k.keys].sort(), keys, name);
+  }
   for (const [name, src] of Object.entries(open)) assert.equal(exportedKeys(src).open, true, name);
 });
 
