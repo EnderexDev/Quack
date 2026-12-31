@@ -11,6 +11,8 @@ import { QuackHub } from "../hub/hub.js";
 import { isAlive, readHubLock } from "../hub/owners.js";
 import { saveRegistry } from "../hub/registry.js";
 import { readAhead } from "../fs/readAhead.js";
+import { freePort, wait, waitFor } from "./helpers.js";
+import { removeDir } from "./removeDir.js";
 
 // A hub restart (an update, `quack restart-hub`) leaves the daemons running: a Studio that went
 // to its daemon directly keeps syncing, and the next hub adopts the daemon.
@@ -18,25 +20,6 @@ import { readAhead } from "../fs/readAhead.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonCli = path.join(here, "..", "cli.js");
 const version = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "package.json"), "utf8")).version;
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, ms = 15000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await check())) {
-    // Which wait ran out: a bare "timed out" did not say, the one time a run failed under load
-    if (Date.now() > end) throw new Error(`timed out after ${ms} ms waiting for: ${check.toString().slice(0, 160)}`);
-    await wait(50);
-  }
-}
 
 const snapshot = (placeId: number) => ({
   type: "fullSnapshot",
@@ -96,15 +79,6 @@ function setup() {
   return { tmp, folder, registryFile };
 }
 
-/** A daemon still closing can hold the folder for a moment on Windows */
-function removeQuietly(dir: string): void {
-  try {
-    fs.rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // left in the temp folder
-  }
-}
-
 const sessionOf = (hub: QuackHub) => hub.listSessions().find((s) => s.placeId === "321");
 
 test("a Studio sent to its daemon keeps syncing through a hub restart, and the next hub adopts the daemon", { timeout: 90000 }, async () => {
@@ -156,7 +130,7 @@ test("a Studio sent to its daemon keeps syncing through a hub restart, and the n
     await (second ?? first).stop();
     if (pid) await waitFor(() => !isAlive(pid!), 5000).catch(() => {});
     assert.ok(!pid || !isAlive(pid), "a plain shutdown still stops the daemon");
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -196,7 +170,7 @@ test("a hub's daemon lets in only this machine with the token", { timeout: 60000
     studio.state.daemon?.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -226,7 +200,7 @@ test("a daemon built from other code is replaced by a successor, not adopted", {
     studio.state.daemon?.terminate();
     await (second ?? first).stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -259,7 +233,7 @@ test("a daemon no hub adopts stops on its own and frees the folder", { timeout: 
     delete process.env.QUACK_HUB_ORPHAN_MS;
     if (pid && isAlive(pid)) process.kill(pid);
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -269,7 +243,7 @@ test("a daemon no hub adopts stops on its own and frees the folder", { timeout: 
  */
 function resumingStudio(hubPort: number, placeId: number, session: string) {
   const received: any[] = [];
-  const state: { daemon?: WebSocket; links: number; resumed: number; stopped: boolean } = { links: 0, resumed: 0, stopped: false };
+  const state: { daemon?: WebSocket; resumed: number; stopped: boolean } = { resumed: 0, stopped: false };
   let tracking = false;
   const connect = (url: string) => {
     const ws = new WebSocket(url);
@@ -283,7 +257,6 @@ function resumingStudio(hubPort: number, placeId: number, session: string) {
       }
       if (msg.type === "redirect") {
         state.daemon = connect(msg.url);
-        state.links++;
       }
     });
     ws.on("open", () => ws.send(JSON.stringify({ type: "handshakeStudio", version, placeId, session, redirect: true, resume: tracking })));
@@ -359,7 +332,7 @@ test("restarting with the daemons: the successor starts from the old daemon's tr
     studio.stop();
     await (second ?? first).stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -389,7 +362,7 @@ test("a Studio that asks to resume a session its daemon does not have gets a sna
     for (const ws of opened) ws.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -424,7 +397,7 @@ test("a plugin of another version is turned away without closing the daemon to t
     for (const ws of opened) ws.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -454,7 +427,7 @@ test("after its daemon crashes, the same Studio reconnecting lands on a new daem
     for (const ws of opened) ws.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -492,7 +465,7 @@ test("a script edited on disk during a daemon handoff keeps the edit and reaches
     studio.stop();
     await (second ?? first).stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -525,7 +498,7 @@ test("a script edited on disk while the Studio was away reaches it when it resum
     for (const ws of opened) ws.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -556,7 +529,7 @@ test("a file created on disk while the Studio was away is not resumed over: Stud
     for (const ws of opened) ws.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -571,17 +544,9 @@ test("a prewarmed successor: a Studio edit during its standby reaches it, and a 
     const script = path.join(folder, "sync", "ServerStorage", "Kept.luau");
     await waitFor(() => fs.existsSync(script) && sessionOf(first)?.studioConnected === true);
     await first.stop({ handoff: true });
-    const lock = readHubLock(folder)!;
-    const old = `http://127.0.0.1:${lock.daemonPort}`;
-    const post = (url: string, body: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-quack-token": lock.token! }, body: JSON.stringify(body) });
-
-    // Prepare: the old daemon keeps syncing
-    const prepared = (await (await post(`${old}/export`, { phase: "prepare" })).json()) as any;
-    // A hub on another port starts the successor on standby (it does not adopt the old daemon)
-    second = new QuackHub({ port: await freePort(), registryFile, daemonCli, log: () => {} });
-    await second.start();
-    const successor = await (second as any).sessionFor("321", folder, "Game", prepared.file, true);
-    await successor.ready;
+    const pair = await standbyPair(folder, registryFile);
+    second = pair.second;
+    const { lock, post, old, successor } = pair;
 
     // During the standby: a Studio edit lands through the old daemon
     studio.state.daemon!.send(JSON.stringify({
@@ -592,7 +557,7 @@ test("a prewarmed successor: a Studio edit during its standby reaches it, and a 
 
     // The switch: the Studio is sent to the successor, the old daemon hands what changed
     const successorUrl = `ws://127.0.0.1:${successor.childPort}/?token=${successor.token}`;
-    const final = (await (await post(`${old}/export`, { phase: "final", successorUrl })).json()) as any;
+    const final = (await (await post(`${old}/export`, lock.token!, { phase: "final", successorUrl })).json()) as any;
     // Saved on disk after the old daemon stopped looking, before the successor took over
     await wait(50);
     fs.writeFileSync(script, "return 8\n");
@@ -615,7 +580,7 @@ test("a prewarmed successor: a Studio edit during its standby reaches it, and a 
     // A failure before the handoff leaves the first hub running: stopped here (a no-op after it)
     await first.stop().catch(() => {});
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -661,7 +626,7 @@ test("a hub taking over closes the port only for a moment and keeps the daemons 
     studio.state.daemon?.terminate();
     await (second ?? first).stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -691,7 +656,7 @@ test("a malformed request to a hub's daemon is answered 400 and the daemon stays
     studio.state.daemon?.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -714,7 +679,7 @@ test("POST /status to a hub's daemon is refused and does not stop it", { timeout
     studio.state.daemon?.terminate();
     await hub.stop();
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -729,14 +694,9 @@ test("a disk save still in the old watcher's queue at the switch reaches the Stu
     const script = path.join(folder, "sync", "ServerStorage", "Kept.luau");
     await waitFor(() => fs.existsSync(script) && sessionOf(first)?.studioConnected === true);
     await first.stop({ handoff: true });
-    const lock = readHubLock(folder)!;
-    const old = `http://127.0.0.1:${lock.daemonPort}`;
-    const post = (url: string, token: string, body: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-quack-token": token }, body: JSON.stringify(body) });
-    const prepared = (await (await post(`${old}/export`, lock.token!, { phase: "prepare" })).json()) as any;
-    second = new QuackHub({ port: await freePort(), registryFile, daemonCli, log: () => {} });
-    await second.start();
-    const successor = await (second as any).sessionFor("321", folder, "Game", prepared.file, true);
-    await successor.ready;
+    const pair = await standbyPair(folder, registryFile);
+    second = pair.second;
+    const { lock, post, old, successor } = pair;
 
     // Saved and switched in the same moment: the old watcher has not delivered it yet
     fs.writeFileSync(script, "return 9\n");
@@ -752,22 +712,30 @@ test("a disk save still in the old watcher's queue at the switch reaches the Stu
     // A failure before the handoff leaves the first hub running: stopped here (a no-op after it)
     await first.stop().catch(() => {});
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
-/** Old daemon prepared, successor on standby (started by a hub on another port), both reachable */
-async function standbyPair(folder: string, registryFile: string, firstPort: number) {
+/**
+ * Old daemon prepared (it keeps syncing), successor on standby, both reachable. The successor is
+ * started by a hub on another port, which does not adopt the old daemon.
+ */
+async function standbyPair(folder: string, registryFile: string) {
   const lock = readHubLock(folder)!;
   const post = (url: string, token: string, body: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-quack-token": token }, body: JSON.stringify(body) });
   const old = `http://127.0.0.1:${lock.daemonPort}`;
   const prepared = (await (await post(`${old}/export`, lock.token!, { phase: "prepare" })).json()) as any;
   const second = new QuackHub({ port: await freePort(), registryFile, daemonCli, log: () => {} });
-  await second.start();
-  const successor = await (second as any).sessionFor("321", folder, "Game", prepared.file, true);
-  await successor.ready;
-  void firstPort;
-  return { lock, post, old, second, successor };
+  try {
+    await second.start();
+    const successor = await (second as any).sessionFor("321", folder, "Game", prepared.file, true);
+    await successor.ready;
+    return { lock, post, old, second, successor };
+  } catch (error) {
+    // The caller stops it only once it has it
+    await second.stop();
+    throw error;
+  }
 }
 
 test("a successor without its predecessor's last word makes the Studio send a snapshot, not resume", { timeout: 90000 }, async () => {
@@ -780,7 +748,7 @@ test("a successor without its predecessor's last word makes the Studio send a sn
   try {
     await waitFor(() => sessionOf(first)?.studioConnected === true);
     await first.stop({ handoff: true });
-    const pair = await standbyPair(folder, registryFile, port);
+    const pair = await standbyPair(folder, registryFile);
     second = pair.second;
     // The old daemon dies without a final export; the Studio comes back through a hub
     await pair.post(`${pair.old}/shutdown`, pair.lock.token!, {});
@@ -801,7 +769,7 @@ test("a successor without its predecessor's last word makes the Studio send a sn
     // A failure before the handoff leaves the first hub running: stopped here (a no-op after it)
     await first.stop().catch(() => {});
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -816,7 +784,7 @@ test("a script deleted on disk during the switch makes the Studio send a snapsho
     const script = path.join(folder, "sync", "ServerStorage", "Kept.luau");
     await waitFor(() => fs.existsSync(script) && sessionOf(first)?.studioConnected === true);
     await first.stop({ handoff: true });
-    const pair = await standbyPair(folder, registryFile, port);
+    const pair = await standbyPair(folder, registryFile);
     second = pair.second;
     const final = (await (await pair.post(`${pair.old}/export`, pair.lock.token!, { phase: "final", successorUrl: `ws://127.0.0.1:${pair.successor.childPort}/?token=${pair.successor.token}` })).json()) as any;
     fs.rmSync(script);
@@ -838,7 +806,7 @@ test("a script deleted on disk during the switch makes the Studio send a snapsho
     // A failure before the handoff leaves the first hub running: stopped here (a no-op after it)
     await first.stop().catch(() => {});
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -864,15 +832,9 @@ test("changes: a Studio edit written by the old daemon during a handoff is still
     const script = path.join(folder, "sync", "ServerStorage", "Kept.luau");
     await waitFor(() => sessionOf(first)?.studioConnected === true && fs.existsSync(path.join(folder, "sourcemap.json")));
     await first.stop({ handoff: true });
-    const lock = readHubLock(folder)!;
-    const old = `http://127.0.0.1:${lock.daemonPort}`;
-    const post = (url: string, token: string, body: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-quack-token": token }, body: JSON.stringify(body) });
-
-    const prepared = (await (await post(`${old}/export`, lock.token!, { phase: "prepare" })).json()) as any;
-    second = new QuackHub({ port: await freePort(), registryFile, daemonCli, log: () => {} });
-    await second.start();
-    const successor = await (second as any).sessionFor("321", folder, "Game", prepared.file, true);
-    await successor.ready;
+    const pair = await standbyPair(folder, registryFile);
+    second = pair.second;
+    const { lock, post, old, successor } = pair;
 
     // The designer tunes a value while the successor stands by: the old daemon writes it
     studio.state.daemon!.send(JSON.stringify({
@@ -896,7 +858,7 @@ test("changes: a Studio edit written by the old daemon during a handoff is still
     if (second) await second.stop();
     await first.stop().catch(() => {});
     await wait(300);
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -920,7 +882,7 @@ test("a daemon reads the folder's scripts while Studio makes the snapshot", { ti
     studio.hub.terminate();
     studio.state.daemon?.terminate();
     await hub.stop();
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });
 
@@ -939,6 +901,6 @@ test("reading ahead: every script once, whatever the folder does meanwhile", asy
     fs.rmSync(path.join(folder, "sync", "Service 3"), { recursive: true, force: true });
     assert.ok((await reading) <= 150, "a folder removed while it is read ends the reading, never the daemon");
   } finally {
-    removeQuietly(tmp);
+    await removeDir(tmp);
   }
 });

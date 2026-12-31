@@ -2,13 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { QuackHub } from "../hub/hub.js";
+import { call as httpCall, freePort, wait, waitFor } from "./helpers.js";
 import { removeDir } from "./removeDir.js";
 import { saveRegistry } from "../hub/registry.js";
 import { restampPlace, stampedPlace } from "../hub/candidates.js";
@@ -17,46 +17,6 @@ import { readConflict, readLogChunk, readMerges, resolveConflict } from "../hub/
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonCli = path.join(here, "..", "cli.js");
 const version = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "package.json"), "utf8")).version;
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, ms = 15000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > end) throw new Error("timed out");
-    await wait(50);
-  }
-}
-
-/** A fake Studio: handshake with its place, answer the snapshot request with one script */
-function fakeStudio(port: number, placeId: number, scriptName: string) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
-  const received: any[] = [];
-  ws.on("message", (raw) => {
-    const msg = JSON.parse(raw.toString());
-    received.push(msg);
-    if (msg.type === "requestSnapshot") {
-      ws.send(JSON.stringify({
-        type: "fullSnapshot",
-        placeId,
-        data: [
-          { guid: "ss", className: "ServerStorage", name: "ServerStorage", path: ["ServerStorage"], parentGuid: "root" },
-          { guid: `s${placeId}`, className: "ModuleScript", name: scriptName, path: ["ServerStorage", scriptName], parentGuid: "ss", source: `return "${scriptName}"\n` },
-        ],
-      }));
-    }
-  });
-  ws.on("open", () => ws.send(JSON.stringify({ type: "handshakeStudio", version, placeId, placeName: scriptName })));
-  return { ws, received };
-}
 
 test("the hub routes each place to its own folder, refuses unknown places, reuses daemons", { timeout: 60000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-hub-"));
@@ -71,8 +31,8 @@ test("the hub routes each place to its own folder, refuses unknown places, reuse
   await hub.start();
   const opened: WebSocket[] = [];
   try {
-    const a = fakeStudio(port, 111, "AlphaScript");
-    const b = fakeStudio(port, 222, "BetaScript");
+    const a = studioWith(port, 111, "AlphaScript");
+    const b = studioWith(port, 222, "BetaScript");
     opened.push(a.ws, b.ws);
     const fileA = path.join(folderA, "sync", "ServerStorage", "AlphaScript.luau");
     const fileB = path.join(folderB, "sync", "ServerStorage", "BetaScript.luau");
@@ -89,7 +49,7 @@ test("the hub routes each place to its own folder, refuses unknown places, reuse
     assert.equal(b.received.some((m) => m.type === "patchScript"), false, "Studio B got A's patch");
 
     // Unknown place: error + disconnect, no daemon started for it
-    const stranger = fakeStudio(port, 999, "Stranger");
+    const stranger = studioWith(port, 999, "Stranger");
     opened.push(stranger.ws);
     await waitFor(() => stranger.received.some((m) => m.type === "daemonDisconnect"));
     assert.ok(stranger.received.some((m) => m.type === "error" && /not registered/.test(m.message)));
@@ -102,7 +62,7 @@ test("the hub routes each place to its own folder, refuses unknown places, reuse
     // Studio A reconnects: same daemon, files untouched
     a.ws.close();
     await wait(500);
-    const again = fakeStudio(port, 111, "AlphaScript");
+    const again = studioWith(port, 111, "AlphaScript");
     opened.push(again.ws);
     await waitFor(() => again.received.some((m) => m.type === "handshakeAck"));
     const api2 = (await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json()) as any;
@@ -174,8 +134,8 @@ test("a client that never names its place is cut at the deadline", { timeout: 30
 
 test("two Studios of one place at the same moment start a single daemon", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port }) => {
-    const first = fakeStudio(port, 111, "AlphaScript");
-    const second = fakeStudio(port, 111, "AlphaScript");
+    const first = studioWith(port, 111, "AlphaScript");
+    const second = studioWith(port, 111, "AlphaScript");
     await waitFor(() => first.received.length > 0 && second.received.length > 0);
     await wait(500);
     const sessions = await sessionsOf(port);
@@ -191,7 +151,7 @@ test("two Studios of one place at the same moment start a single daemon", { time
 
 test("re-registering a place to another folder moves it to a new daemon there", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port, tmp, registryFile, folders }) => {
-    const a = fakeStudio(port, 111, "AlphaScript");
+    const a = studioWith(port, 111, "AlphaScript");
     await waitFor(() => fs.existsSync(path.join(folders["111"], "sync", "ServerStorage", "AlphaScript.luau")));
     const pid1 = (await sessionsOf(port))[0].daemonPid;
     a.ws.terminate();
@@ -199,7 +159,7 @@ test("re-registering a place to another folder moves it to a new daemon there", 
     const moved = path.join(tmp, "GameMoved");
     fs.mkdirSync(moved);
     saveRegistry(registryFile, { places: { "111": { folder: moved, name: "GameA" } } });
-    const again = fakeStudio(port, 111, "AlphaScript");
+    const again = studioWith(port, 111, "AlphaScript");
     await waitFor(() => fs.existsSync(path.join(moved, "sync", "ServerStorage", "AlphaScript.luau")));
     const sessions = await sessionsOf(port);
     assert.equal(sessions.length, 1);
@@ -211,7 +171,7 @@ test("re-registering a place to another folder moves it to a new daemon there", 
 
 test("a daemon that fails to start is refused cleanly and retried on the next connection", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port }) => {
-    const broken = fakeStudio(port, 111, "AlphaScript");
+    const broken = studioWith(port, 111, "AlphaScript");
     await waitFor(() => broken.received.some((m) => m.type === "daemonDisconnect"));
     assert.ok(broken.received.some((m) => m.type === "error" && /did not start/.test(m.message)));
     assert.deepEqual(await sessionsOf(port), []);
@@ -227,7 +187,7 @@ test("a web page (browser Origin) cannot connect; a client without Origin can", 
       page.on("unexpected-response", () => resolve("refused"));
     });
     assert.equal(pageResult, "refused");
-    const studio = fakeStudio(port, 111, "AlphaScript");
+    const studio = studioWith(port, 111, "AlphaScript");
     await waitFor(() => studio.received.some((m) => m.type === "handshakeAck"));
     studio.ws.terminate();
   });
@@ -235,9 +195,9 @@ test("a web page (browser Origin) cannot connect; a client without Origin can", 
 
 test("a second Studio refused as busy does not take the first one's place in the list", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port }) => {
-    const first = fakeStudio(port, 111, "AlphaScript");
+    const first = studioWith(port, 111, "AlphaScript");
     await waitFor(() => first.received.some((m) => m.type === "handshakeAck"));
-    const second = fakeStudio(port, 111, "AlphaScript");
+    const second = studioWith(port, 111, "AlphaScript");
     await waitFor(() => second.received.some((m) => m.type === "daemonBusy"));
     await wait(300);
     const sessions = await sessionsOf(port);
@@ -248,39 +208,15 @@ test("a second Studio refused as busy does not take the first one's place in the
   });
 });
 
-/** A raw HTTP call, so tests can send the headers a browser would (fetch may drop Origin) */
-function call(port: number, method: string, target: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; json: any }> {
-  return new Promise((resolve, reject) => {
-    const payload = body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
-    const req = http.request({
-      host: "127.0.0.1",
-      port,
-      method,
-      path: target,
-      headers: { ...(payload !== undefined ? { "content-type": "application/json" } : {}), ...headers },
-    }, (res) => {
-      let text = "";
-      res.on("data", (c) => (text += c));
-      res.on("end", () => {
-        let json: any;
-        try {
-          json = text ? JSON.parse(text) : undefined;
-        } catch {
-          json = text;
-        }
-        resolve({ status: res.statusCode ?? 0, json });
-      });
-    });
-    req.on("error", reject);
-    if (payload !== undefined) req.write(payload);
-    req.end();
-  });
-}
+const call = async (...args: Parameters<typeof httpCall>): Promise<{ status: number; json: any }> => {
+  const { status, body } = await httpCall(...args);
+  return { status, json: body };
+};
 
 test("the app API: state, log tail, merges, and a conflict resolved with the disk version", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port, folders }) => {
     const folder = folders["111"];
-    const studio = fakeStudio(port, 111, "AlphaScript");
+    const studio = studioWith(port, 111, "AlphaScript");
     const script = path.join(folder, "sync", "ServerStorage", "AlphaScript.luau");
     await waitFor(() => fs.existsSync(script));
 
@@ -357,17 +293,17 @@ test("the app API refuses web pages and form posts", { timeout: 30000 }, async (
 
 test("pause stops every daemon and turns Studios away until resumed", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port }) => {
-    const studio = fakeStudio(port, 111, "AlphaScript");
+    const studio = studioWith(port, 111, "AlphaScript");
     await waitFor(() => studio.received.some((m) => m.type === "handshakeAck"));
     assert.equal((await call(port, "POST", "/api/pause", { paused: true })).status, 200);
     assert.deepEqual(await sessionsOf(port), []);
-    const turnedAway = fakeStudio(port, 111, "AlphaScript");
+    const turnedAway = studioWith(port, 111, "AlphaScript");
     await waitFor(() => turnedAway.received.some((m) => m.type === "daemonDisconnect"));
     assert.ok(turnedAway.received.some((m) => m.type === "error" && /paused/.test(m.message)));
     assert.equal((await call(port, "GET", "/api/state")).json.paused, true);
 
     assert.equal((await call(port, "POST", "/api/pause", { paused: false })).status, 200);
-    const back = fakeStudio(port, 111, "AlphaScript");
+    const back = studioWith(port, 111, "AlphaScript");
     await waitFor(() => back.received.some((m) => m.type === "handshakeAck"));
     for (const s of [studio, turnedAway, back]) s.ws.terminate();
   });
@@ -376,7 +312,7 @@ test("pause stops every daemon and turns Studios away until resumed", { timeout:
 test("rename changes only the name: the folder, the running daemon and the other places stay", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA", "222": "Place1", "333": "GameC" }, async ({ port, registryFile, folders }) => {
     // The middle one of three, with its Studio connected and its daemon running
-    const studio = fakeStudio(port, 222, "BetaScript");
+    const studio = studioWith(port, 222, "BetaScript");
     await waitFor(() => fs.existsSync(path.join(folders["222"], "sync", "ServerStorage", "BetaScript.luau")));
     const pid = (await sessionsOf(port)).find((x: any) => x.placeId === "222").daemonPid;
 
@@ -403,7 +339,7 @@ test("rename changes only the name: the folder, the running daemon and the other
 
 test("a refused place is listed until the app registers it, then it connects", { timeout: 60000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port, tmp }) => {
-    const stranger = fakeStudio(port, 555, "Stranger");
+    const stranger = studioWith(port, 555, "Stranger");
     await waitFor(() => stranger.received.some((m) => m.type === "daemonDisconnect"));
     const refused = (await call(port, "GET", "/api/state")).json.refused;
     assert.deepEqual(refused.map((r: any) => [r.placeId, r.placeName]), [["555", "Stranger"]]);
@@ -417,7 +353,7 @@ test("a refused place is listed until the app registers it, then it connects", {
     assert.deepEqual(state.refused, []);
     assert.deepEqual(state.places.map((p: any) => p.placeId).sort(), ["111", "555"]);
 
-    const again = fakeStudio(port, 555, "Stranger");
+    const again = studioWith(port, 555, "Stranger");
     await waitFor(() => fs.existsSync(path.join(folder, "sync", "ServerStorage", "Stranger.luau")));
 
     // Unregistering stops its daemon
@@ -598,7 +534,7 @@ test("a line longer than the read cap goes out in pieces that never split a char
   }
 });
 
-/** A fake Studio with the new handshake fields, recording every message it gets */
+/** A fake Studio: handshake with its place (`extra`: the newer fields), one script as its snapshot, every message it gets recorded */
 function studioWith(port: number, placeId: number, scriptName: string, extra: { session?: string; explicit?: boolean; setup?: boolean; plugin?: unknown } = {}) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
   const received: any[] = [];

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { recordSent, withDaemon } from "./daemonFixture.js";
 import { removeDir } from "./removeDir.js";
 import { execFileSync } from "node:child_process";
 
@@ -47,29 +48,32 @@ async function readSettledSourcemap(): Promise<any> {
   return readSourcemap();
 }
 
+// Snapshots more than one test starts from
+const RS = { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" };
+const MODULE = { guid: "gM", className: "ModuleScript", name: "Module", path: ["ReplicatedStorage", "Module"], parentGuid: "rs", source: "return {}" };
+const MODULE_PLACE = [RS, MODULE];
+const NESTED_PLACE = [
+  RS,
+  { guid: "ws", className: "Workspace", name: "Workspace", path: ["Workspace"], parentGuid: "root" },
+  MODULE,
+  { guid: "gS1", className: "Script", name: "Script1", path: ["ReplicatedStorage", "Module", "Script1"], parentGuid: "gM", source: "print(1)" },
+];
+const FOLDER_PLACE = [
+  RS,
+  { guid: "gP", className: "Folder", name: "Parent", path: ["ReplicatedStorage", "Parent"], parentGuid: "rs" },
+  { guid: "gS", className: "Script", name: "S", path: ["ReplicatedStorage", "Parent", "S"], parentGuid: "gP", source: "print(1)" },
+];
+
 test("fullSnapshot writes scripts, generates sourcemap, and removes orphans", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevDeleteOrphansOnConnect = config.deleteOrphansOnConnect;
-  let daemon: SyncDaemon | undefined;
-  try {
-    // Configure daemon to use our temp dir and an ephemeral port
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.deleteOrphansOnConnect = true;
+  // Create an orphan file that should be removed on snapshot
+  const root = makeTempDir();
+  const orphanDir = path.join(root, "extra");
+  fs.mkdirSync(orphanDir, { recursive: true });
+  const orphanPath = path.join(orphanDir, "orphan.luau");
+  fs.writeFileSync(orphanPath, "print('i am orphan')", "utf8");
+  assert.ok(fs.existsSync(orphanPath), "orphan created");
 
-    // Create an orphan file that should be removed on snapshot
-    const orphanDir = path.join(tmp, "extra");
-    fs.mkdirSync(orphanDir, { recursive: true });
-    const orphanPath = path.join(orphanDir, "orphan.luau");
-    fs.writeFileSync(orphanPath, "print('i am orphan')", "utf8");
-    assert.ok(fs.existsSync(orphanPath), "orphan created");
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({ root, deleteOrphansOnConnect: true }, async ({ daemon, tmp }) => {
     const instances = [
       {
         guid: "r1",
@@ -112,14 +116,7 @@ test("fullSnapshot writes scripts, generates sourcemap, and removes orphans", as
 
     // Orphan file should have been removed
     assert.strictEqual(fs.existsSync(orphanPath), false, "orphan file removed");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.deleteOrphansOnConnect = prevDeleteOrphansOnConnect;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("a snapshot without paths (omitPaths) syncs the same files and sourcemap as one with them", async () => {
@@ -134,15 +131,8 @@ test("a snapshot without paths (omitPaths) syncs the same files and sourcemap as
   ];
   const withoutPaths = withPaths.map(({ path: _path, ...rest }) => rest);
 
-  async function syncInto(data: any[]): Promise<{ files: string[]; sourcemap: string }> {
-    const tmp = makeTempDir();
-    const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-    let daemon: SyncDaemon | undefined;
-    try {
-      config.syncDir = tmp;
-      config.sourcemapPath = path.join(tmp, "sourcemap.json");
-      config.port = 0;
-      daemon = new SyncDaemon();
+  const syncInto = (data: any[]): Promise<{ files: string[]; sourcemap: string }> =>
+    withDaemon({}, async ({ daemon, tmp }) => {
       (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: structuredClone(data) });
       const files = (fs.readdirSync(tmp, { recursive: true }) as string[])
         .filter((f) => f.endsWith(".luau"))
@@ -152,12 +142,7 @@ test("a snapshot without paths (omitPaths) syncs the same files and sourcemap as
       const sourcemap = JSON.stringify(await readSettledSourcemap(), (k, v) => (k === "guid" ? undefined : v))
         .replaceAll(tmp.replaceAll("\\", "/"), "<tmp>");
       return { files, sourcemap };
-    } finally {
-      await daemon?.stop();
-      Object.assign(config, prev);
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  }
+    });
 
   const expected = await syncInto(withPaths);
   const actual = await syncInto(withoutPaths);
@@ -208,9 +193,6 @@ test("paths rebuilt from parents: an instance without its parent is dropped, a p
 });
 
 test("same-named sibling scripts keep their file names when the place is reopened (new guids)", async () => {
-  const tmp = makeTempDir();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
   // Studio's debug ids, the guids, change at every session; the files must not
   const session = (ids: string[]) => [
     { guid: ids[0], className: "Workspace", name: "Workspace", parentGuid: "root", path: ["Workspace"] },
@@ -219,15 +201,11 @@ test("same-named sibling scripts keep their file names when the place is reopene
     { guid: ids[3], className: "Script", name: "Script", parentGuid: ids[1], path: ["Workspace", "Mesh", "Script"], source: "print('b')\n" },
     { guid: ids[4], className: "Script", name: "Script", parentGuid: ids[1], path: ["Workspace", "Mesh", "Script"], source: "print('c')\n" },
   ];
-  const files = () =>
-    Object.fromEntries(
-      fs.readdirSync(path.join(tmp, "Workspace", "Mesh")).sort().map((f) => [f, fs.readFileSync(path.join(tmp, "Workspace", "Mesh", f), "utf8")]),
-    );
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
+  await withDaemon({}, async ({ daemon, tmp }) => {
+    const files = () =>
+      Object.fromEntries(
+        fs.readdirSync(path.join(tmp, "Workspace", "Mesh")).sort().map((f) => [f, fs.readFileSync(path.join(tmp, "Workspace", "Mesh", f), "utf8")]),
+      );
     (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: session(["1001", "1002", "183751", "183752", "183753"]) });
     const first = files();
     // Numbered from 2, not named after the session's guid
@@ -247,26 +225,11 @@ test("same-named sibling scripts keep their file names when the place is reopene
     fs.writeFileSync(path.join(tmp, "Workspace", "Mesh", "Script__70742.server.luau"), "print('c')\n");
     (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: session(["3001", "3002", "3003", "3004", "3005"]) });
     assert.deepEqual(Object.keys(files()), ["Script.server.luau", "Script__2.server.luau", "Script__70742.server.luau"]);
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("scriptChanged creates file when node missing", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({}, async ({ daemon, tmp }) => {
     const msg = {
       type: "scriptChanged",
       data: {
@@ -294,28 +257,11 @@ test("scriptChanged creates file when node missing", async () => {
       data: { ...msg.data, source: "print('baz')" },
     });
     assert.equal(fs.readFileSync(expected, "utf8"), "print('baz')");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("deleted removes files and updates sourcemap", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({}, async ({ daemon, tmp }) => {
     // Create snapshot with one script
     const instances = [
       {
@@ -362,57 +308,19 @@ test("deleted removes files and updates sourcemap", async () => {
     assert.strictEqual(fs.existsSync(filePath), false, "file was deleted");
 
     // Sourcemap should also be pruned for the deleted node/path
-    await wait(250);
-    const sourcemapRaw = fs.readFileSync(config.sourcemapPath, "utf8");
-    const sourcemap = JSON.parse(sourcemapRaw);
-    assert.notStrictEqual(sourcemapRaw.includes('"guid":"sdel"'), true);
-    assert.notStrictEqual(sourcemapRaw.includes('"name":"ToDelete"'), true);
-    const hasDeletedPath = (node: any, pathSegments: string[]): boolean => {
-      if (!node || !Array.isArray(node.children)) return false;
-      for (const child of node.children) {
-        if (child.name === pathSegments[0]) {
-          if (pathSegments.length === 1) return true;
-          if (hasDeletedPath(child, pathSegments.slice(1))) return true;
-        }
-        if (hasDeletedPath(child, pathSegments)) return true;
-      }
-      return false;
-    };
+    const sourcemap = await readSettledSourcemap();
+    assert.ok(!JSON.stringify(sourcemap).includes('"sdel"'), "no node left anywhere in the tree");
     assert.strictEqual(
-      hasDeletedPath(sourcemap, ["ReplicatedStorage", "Modules", "ToDelete"]),
-      false,
+      findInSourcemap(sourcemap, ["ReplicatedStorage", "Modules", "ToDelete"]),
+      undefined,
       "deleted path removed from sourcemap",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("filesystem live sync triggers createInstance and deleteInstance IPC messages", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
-
-    const sentMessages: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sentMessages.push(msg);
-      return true;
-    };
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
+    const sentMessages = recordSent(daemon);
 
     // Test handleFileAdd for a Server script
     const serverScriptPath = path.join(
@@ -469,33 +377,11 @@ test("filesystem live sync triggers createInstance and deleteInstance IPC messag
       guid: undefined,
       path: ["ReplicatedStorage", "NewFolder"],
     });
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("a script create Studio never answered is sent again until its answer maps the file", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  const prevAnswerMs = SyncDaemon.createAnswerMs;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-    SyncDaemon.createAnswerMs = 100;
-
-    daemon = new SyncDaemon();
+  await withDaemon({ liveFsSync: true, createAnswerMs: 100 }, async ({ daemon, tmp }) => {
     const d = daemon as any;
     d.ipc.isConnected = () => true;
     // A Studio that makes the script every time but answers only the second create: the
@@ -544,33 +430,11 @@ test("a script create Studio never answered is sent again until its answer maps 
     } finally {
       log.error = error;
     }
-  } finally {
-    await daemon?.stop();
-    SyncDaemon.createAnswerMs = prevAnswerMs;
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("renaming a folder on disk moves the instance and preserves non-script descendants", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     // Studio has: ReplicatedStorage > Parent(Folder) > { Thing(Part), S(Script) }
     const tree = (daemon as any).tree;
     tree.applyFullSnapshot([
@@ -610,11 +474,7 @@ test("renaming a folder on disk moves the instance and preserves non-script desc
     (daemon as any).fileWriter.writeTree(tree.getAllNodes());
     (daemon as any).recordInodes();
 
-    const sentMessages: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sentMessages.push(msg);
-      return true;
-    };
+    const sentMessages = recordSent(daemon);
 
     // Real rename preserves the directory inode.
     const parentDir = path.join(tmp, "ReplicatedStorage", "Parent");
@@ -680,32 +540,11 @@ test("renaming a folder on disk moves the instance and preserves non-script desc
       0,
       "descendant script's add event does not spawn a spurious createInstance",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("moving a script file on disk moves the instance and preserves non-script descendants", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     // ReplicatedStorage > Module(ModuleScript) > Thing(Part, non-script descendant).
     const tree = (daemon as any).tree;
     tree.applyFullSnapshot([
@@ -745,11 +584,7 @@ test("moving a script file on disk moves the instance and preserves non-script d
     (daemon as any).fileWriter.writeTree(tree.getAllNodes());
     (daemon as any).recordInodes();
 
-    const sentMessages: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sentMessages.push(msg);
-      return true;
-    };
+    const sentMessages = recordSent(daemon);
 
     // Real move preserves the file's inode (mirrors the reported bug: moving
     // Module.luau from ReplicatedStorage to Workspace).
@@ -787,199 +622,63 @@ test("moving a script file on disk moves the instance and preserves non-script d
     const part = tree.getNode("gPart");
     assert.ok(part, "Part node still exists");
     assert.deepStrictEqual(part.path, ["Workspace", "Module", "Thing"]);
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
-test("renaming a script's suffix propagates the class change (ModuleScript -> Script)", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
+// Same name and directory, only the suffix (and therefore the implied class) changes.
+for (const { from, to, oldFile, newFile, source } of [
+  { from: "ModuleScript", to: "Script", oldFile: "Foo.luau", newFile: "Foo.server.luau", source: "return {}" },
+  { from: "Script", to: "ModuleScript", oldFile: "Foo.server.luau", newFile: "Foo.luau", source: "print(1)" },
+]) {
+  test(`renaming a script's suffix propagates the class change (${from} -> ${to})`, async () => {
+    await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
+      const tree = (daemon as any).tree;
 
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
+      tree.applyFullSnapshot([RS, { guid: "gF", className: from, name: "Foo", path: ["ReplicatedStorage", "Foo"], parentGuid: "rs", source }]);
 
-    daemon = new SyncDaemon();
-    const tree = (daemon as any).tree;
+      (daemon as any).fileWriter.writeTree(tree.getAllNodes());
+      (daemon as any).recordInodes();
 
-    tree.applyFullSnapshot([
-      { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
-      { guid: "gM", className: "ModuleScript", name: "Foo", path: ["ReplicatedStorage", "Foo"], parentGuid: "rs", source: "return {}" },
-    ]);
+      const sentMessages = recordSent(daemon);
 
-    (daemon as any).fileWriter.writeTree(tree.getAllNodes());
-    (daemon as any).recordInodes();
+      const oldScript = path.join(tmp, "ReplicatedStorage", oldFile);
+      const newScript = path.join(tmp, "ReplicatedStorage", newFile);
+      fs.renameSync(oldScript, newScript);
 
-    const sentMessages: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sentMessages.push(msg);
-      return true;
-    };
+      (daemon as any).handleFileDelete(oldScript);
+      (daemon as any).handleFileAdd(newScript, fs.readFileSync(newScript, "utf8"));
 
-    // Foo.luau -> Foo.server.luau: same name and directory, only the suffix
-    // (and therefore the implied class) changes.
-    const oldScript = path.join(tmp, "ReplicatedStorage", "Foo.luau");
-    const newScript = path.join(tmp, "ReplicatedStorage", "Foo.server.luau");
-    fs.renameSync(oldScript, newScript);
+      const moves = sentMessages.filter((m) => m.type === "moveInstance");
+      assert.strictEqual(moves.length, 1);
+      assert.strictEqual(moves[0].className, to, "class change is sent to Studio");
 
-    (daemon as any).handleFileDelete(oldScript);
-    (daemon as any).handleFileAdd(newScript, fs.readFileSync(newScript, "utf8"));
+      const node = tree.getNode("gF");
+      assert.strictEqual(node.className, to, "daemon tree reflects the new class");
 
-    const moves = sentMessages.filter((m) => m.type === "moveInstance");
-    assert.strictEqual(moves.length, 1);
-    assert.strictEqual(moves[0].className, "Script", "class change is sent to Studio");
+      // FileWriter's mapping matches the actual renamed file, not the old path.
+      const mapping = (daemon as any).fileWriter.getMapping("gF");
+      assert.strictEqual(
+        path.resolve(mapping.filePath),
+        path.resolve(newScript),
+        "file mapping points at the renamed file",
+      );
 
-    const node = tree.getNode("gM");
-    assert.strictEqual(node.className, "Script", "daemon tree reflects the new class");
-
-    // FileWriter's mapping matches the actual renamed file, not the old path.
-    const mapping = (daemon as any).fileWriter.getMapping("gM");
-    assert.strictEqual(
-      path.resolve(mapping.filePath),
-      path.resolve(newScript),
-      "file mapping points at the renamed file",
-    );
-
-    // The dangling buffered-delete timer must not fire and destroy the
-    // instance after the fact.
-    await wait(650);
-    const deletes = sentMessages.filter(
-      (m) => m.type === "deleteInstance" && m.guid === "gM",
-    );
-    assert.strictEqual(deletes.length, 0, "no delayed delete for the renamed instance");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test("renaming a script's suffix propagates the class change (Script -> ModuleScript)", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
-    const tree = (daemon as any).tree;
-
-    tree.applyFullSnapshot([
-      { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
-      { guid: "gS", className: "Script", name: "Foo", path: ["ReplicatedStorage", "Foo"], parentGuid: "rs", source: "print(1)" },
-    ]);
-
-    (daemon as any).fileWriter.writeTree(tree.getAllNodes());
-    (daemon as any).recordInodes();
-
-    const sentMessages: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sentMessages.push(msg);
-      return true;
-    };
-
-    // Foo.server.luau -> Foo.luau: dropping the suffix implies ModuleScript.
-    const oldScript = path.join(tmp, "ReplicatedStorage", "Foo.server.luau");
-    const newScript = path.join(tmp, "ReplicatedStorage", "Foo.luau");
-    fs.renameSync(oldScript, newScript);
-
-    (daemon as any).handleFileDelete(oldScript);
-    (daemon as any).handleFileAdd(newScript, fs.readFileSync(newScript, "utf8"));
-
-    const moves = sentMessages.filter((m) => m.type === "moveInstance");
-    assert.strictEqual(moves.length, 1);
-    assert.strictEqual(moves[0].className, "ModuleScript", "class change is sent to Studio");
-
-    const node = tree.getNode("gS");
-    assert.strictEqual(node.className, "ModuleScript", "daemon tree reflects the new class");
-
-    await wait(650);
-    const deletes = sentMessages.filter(
-      (m) => m.type === "deleteInstance" && m.guid === "gS",
-    );
-    assert.strictEqual(deletes.length, 0, "no delayed delete for the renamed instance");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
+      // The dangling buffered-delete timer must not fire and destroy the
+      // instance after the fact.
+      await wait(650);
+      const deletes = sentMessages.filter(
+        (m) => m.type === "deleteInstance" && m.guid === "gF",
+      );
+      assert.strictEqual(deletes.length, 0, "no delayed delete for the renamed instance");
+    });
+  });
+}
 
 test("moving a script file relocates its nested-scripts children folder alongside it", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     // ReplicatedStorage > Module(ModuleScript) > Script1(Script, nested script descendant).
     const tree = (daemon as any).tree;
-    tree.applyFullSnapshot([
-      {
-        guid: "rs",
-        className: "ReplicatedStorage",
-        name: "ReplicatedStorage",
-        path: ["ReplicatedStorage"],
-        parentGuid: "root",
-      },
-      {
-        guid: "ws",
-        className: "Workspace",
-        name: "Workspace",
-        path: ["Workspace"],
-        parentGuid: "root",
-      },
-      {
-        guid: "gM",
-        className: "ModuleScript",
-        name: "Module",
-        path: ["ReplicatedStorage", "Module"],
-        parentGuid: "rs",
-        source: "return {}",
-      },
-      {
-        guid: "gS1",
-        className: "Script",
-        name: "Script1",
-        path: ["ReplicatedStorage", "Module", "Script1"],
-        parentGuid: "gM",
-        source: "print(1)",
-      },
-    ]);
+    tree.applyFullSnapshot(NESTED_PLACE);
 
     // Write the tree to disk: creates ReplicatedStorage/Module.luau AND the
     // nested-scripts container ReplicatedStorage/Module/Script1.server.luau.
@@ -1026,30 +725,11 @@ test("moving a script file relocates its nested-scripts children folder alongsid
       path.resolve(mapping.filePath),
       path.resolve(newNestedScript),
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("moving a folder to a different parent updates the tree's parent/child linkage, not just its path", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({}, async ({ daemon }) => {
     // ReplicatedStorage > Foo(Folder) > Thing(Part); ServerStorage is the move destination.
     const tree = (daemon as any).tree;
     tree.applyFullSnapshot([
@@ -1119,29 +799,11 @@ test("moving a folder to a different parent updates the tree's parent/child link
       "moved folder survives deletion of its old parent",
     );
     assert.ok(tree.getNode("gPart"), "moved folder's descendant survives too");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("moving a script to become nested under another script resolves the correct parent", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({}, async ({ daemon }) => {
     // ReplicatedStorage > { Module(ModuleScript) > Sub(Script), Other(ModuleScript) }.
     // destinationParent must resolve Other even though it's a script, not a folder.
     const tree = (daemon as any).tree;
@@ -1179,29 +841,11 @@ test("moving a script to become nested under another script resolves the correct
       other.children.has("gSub"),
       "new script parent lists Sub as a child",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("empty folder instances are preserved by cleanupDirectories", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
-
+  await withDaemon({}, async ({ daemon, tmp }) => {
     // Create an empty folder on disk
     const emptyFolderPath = path.join(tmp, "ReplicatedStorage", "MyFolder");
     fs.mkdirSync(emptyFolderPath, { recursive: true });
@@ -1232,59 +876,17 @@ test("empty folder instances are preserved by cleanupDirectories", async () => {
       fs.existsSync(emptyFolderPath),
       "empty Folder instance directory was preserved",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 // --- Sourcemap staleness after external (filesystem) actions ---
 
 test("sourcemap has no stale entries after a folder is renamed on disk", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     const tree = (daemon as any).tree;
 
     // ReplicatedStorage > Parent(Folder) > S(Script)
-    tree.applyFullSnapshot([
-      {
-        guid: "rs",
-        className: "ReplicatedStorage",
-        name: "ReplicatedStorage",
-        path: ["ReplicatedStorage"],
-        parentGuid: "root",
-      },
-      {
-        guid: "gP",
-        className: "Folder",
-        name: "Parent",
-        path: ["ReplicatedStorage", "Parent"],
-        parentGuid: "rs",
-      },
-      {
-        guid: "gS",
-        className: "Script",
-        name: "S",
-        path: ["ReplicatedStorage", "Parent", "S"],
-        parentGuid: "gP",
-        source: "print(1)",
-      },
-    ]);
+    tree.applyFullSnapshot(FOLDER_PLACE);
 
     (daemon as any).fileWriter.writeTree(tree.getAllNodes());
     (daemon as any).recordInodes();
@@ -1330,31 +932,11 @@ test("sourcemap has no stale entries after a folder is renamed on disk", async (
       path.resolve(newScriptPath),
       "descendant script's filePaths point at its new location, not the old one",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("sourcemap has no stale entries after a folder is moved to a different parent on disk", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     const tree = (daemon as any).tree;
 
     // ReplicatedStorage > Foo(Folder) > S(Script); ServerStorage is the destination.
@@ -1432,57 +1014,14 @@ test("sourcemap has no stale entries after a folder is moved to a different pare
       path.resolve(newScriptPath),
       "descendant script's filePaths point at its new location",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("sourcemap prunes the entry when a folder is deleted on disk", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     const tree = (daemon as any).tree;
 
-    tree.applyFullSnapshot([
-      {
-        guid: "rs",
-        className: "ReplicatedStorage",
-        name: "ReplicatedStorage",
-        path: ["ReplicatedStorage"],
-        parentGuid: "root",
-      },
-      {
-        guid: "gP",
-        className: "Folder",
-        name: "Parent",
-        path: ["ReplicatedStorage", "Parent"],
-        parentGuid: "rs",
-      },
-      {
-        guid: "gS",
-        className: "Script",
-        name: "S",
-        path: ["ReplicatedStorage", "Parent", "S"],
-        parentGuid: "gP",
-        source: "print(1)",
-      },
-    ]);
+    tree.applyFullSnapshot(FOLDER_PLACE);
 
     (daemon as any).fileWriter.writeTree(tree.getAllNodes());
     (daemon as any).recordInodes();
@@ -1516,50 +1055,14 @@ test("sourcemap prunes the entry when a folder is deleted on disk", async () => 
       undefined,
       "descendant script entry pruned too",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("sourcemap has no stale entry after a script is renamed on disk", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     const tree = (daemon as any).tree;
 
-    tree.applyFullSnapshot([
-      {
-        guid: "rs",
-        className: "ReplicatedStorage",
-        name: "ReplicatedStorage",
-        path: ["ReplicatedStorage"],
-        parentGuid: "root",
-      },
-      {
-        guid: "gM",
-        className: "ModuleScript",
-        name: "Module",
-        path: ["ReplicatedStorage", "Module"],
-        parentGuid: "rs",
-        source: "return {}",
-      },
-    ]);
+    tree.applyFullSnapshot(MODULE_PLACE);
 
     (daemon as any).fileWriter.writeTree(tree.getAllNodes());
     (daemon as any).recordInodes();
@@ -1596,66 +1099,15 @@ test("sourcemap has no stale entry after a script is renamed on disk", async () 
       path.resolve(newScript),
       "filePaths point at the renamed file",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("sourcemap has no stale entries after a script (with a nested descendant) is moved on disk", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     const tree = (daemon as any).tree;
 
     // ReplicatedStorage > Module(ModuleScript) > Script1(Script, nested).
-    tree.applyFullSnapshot([
-      {
-        guid: "rs",
-        className: "ReplicatedStorage",
-        name: "ReplicatedStorage",
-        path: ["ReplicatedStorage"],
-        parentGuid: "root",
-      },
-      {
-        guid: "ws",
-        className: "Workspace",
-        name: "Workspace",
-        path: ["Workspace"],
-        parentGuid: "root",
-      },
-      {
-        guid: "gM",
-        className: "ModuleScript",
-        name: "Module",
-        path: ["ReplicatedStorage", "Module"],
-        parentGuid: "rs",
-        source: "return {}",
-      },
-      {
-        guid: "gS1",
-        className: "Script",
-        name: "Script1",
-        path: ["ReplicatedStorage", "Module", "Script1"],
-        parentGuid: "gM",
-        source: "print(1)",
-      },
-    ]);
+    tree.applyFullSnapshot(NESTED_PLACE);
 
     (daemon as any).fileWriter.writeTree(tree.getAllNodes());
     (daemon as any).recordInodes();
@@ -1717,50 +1169,14 @@ test("sourcemap has no stale entries after a script (with a nested descendant) i
       path.resolve(newNestedPath),
       "nested descendant's filePaths point at its relocated file, not the old one",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("sourcemap prunes the entry when a script is deleted on disk", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevLiveFsSync = config.liveFsSync;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prevLiveFsSync, enabled: true };
-
-    daemon = new SyncDaemon();
+  await withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
     const tree = (daemon as any).tree;
 
-    tree.applyFullSnapshot([
-      {
-        guid: "rs",
-        className: "ReplicatedStorage",
-        name: "ReplicatedStorage",
-        path: ["ReplicatedStorage"],
-        parentGuid: "root",
-      },
-      {
-        guid: "gM",
-        className: "ModuleScript",
-        name: "Module",
-        path: ["ReplicatedStorage", "Module"],
-        parentGuid: "rs",
-        source: "return {}",
-      },
-    ]);
+    tree.applyFullSnapshot(MODULE_PLACE);
 
     (daemon as any).fileWriter.writeTree(tree.getAllNodes());
     (daemon as any).recordInodes();
@@ -1785,29 +1201,11 @@ test("sourcemap prunes the entry when a script is deleted on disk", async () => 
       undefined,
       "script entry pruned",
     );
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.liveFsSync = prevLiveFsSync;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("live sync stamps _quack.placeId on the sourcemap and keeps it when an unsaved place connects", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
+  await withDaemon({}, async ({ daemon }) => {
     (daemon as any).ipc.send = () => true;
 
     const snapshot = [
@@ -1838,28 +1236,11 @@ test("live sync stamps _quack.placeId on the sourcemap and keeps it when an unsa
     });
 
     assert.strictEqual(readSourcemap()._quack?.placeId, 123456789);
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("a burst of Studio changes produces one sourcemap write and one directory cleanup, and identical regens skip the write", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
+  await withDaemon({}, async ({ daemon }) => {
     (daemon as any).ipc.send = () => true;
 
     (daemon as any).handleStudioMessage({
@@ -1913,22 +1294,10 @@ test("a burst of Studio changes produces one sourcemap write and one directory c
     await wait(20);
     (daemon as any).regenerateSourcemap();
     assert.equal(fs.statSync(config.sourcemapPath).mtimeMs, mtimeBefore);
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("same-name siblings stay separate in the sourcemap through duplicate, rename, and delete", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-
   const guidsAt = (sourcemap: any, name: string): string[] =>
     findInSourcemap(sourcemap, ["ReplicatedStorage"])
       .children.filter((c: any) => c.name === name)
@@ -1944,12 +1313,7 @@ test("same-name siblings stay separate in the sourcemap through duplicate, renam
     source: `return "${guid}"`,
   });
 
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
+  await withDaemon({}, async ({ daemon }) => {
     (daemon as any).ipc.send = () => true;
 
     (daemon as any).handleStudioMessage({
@@ -2001,13 +1365,7 @@ test("same-name siblings stay separate in the sourcemap through duplicate, renam
     after = await readSettledSourcemap();
     assert.deepEqual(guidsAt(after, "Mod"), ["c"]);
     assert.deepEqual(guidsAt(after, "Other"), ["b"]);
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("isVersionCompatible only cares about major.minor", () => {
@@ -2017,23 +1375,8 @@ test("isVersionCompatible only cares about major.minor", () => {
 });
 
 test("a snapshot from a different place is refused before anything is written", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sent.push(msg);
-      return true;
-    };
+  await withDaemon({}, async ({ daemon, tmp }) => {
+    const sent = recordSent(daemon);
     (daemon as any).ipc.sendError = (message: string) => {
       sent.push({ type: "error", message });
       return true;
@@ -2068,12 +1411,7 @@ test("a snapshot from a different place is refused before anything is written", 
     sent.length = 0;
     (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeA, placeId: 111 });
     assert.ok(!sent.some((m) => m.type === "daemonBusy" || m.type === "daemonDisconnect"));
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-  }
+  });
 });
 
 async function withMergeDaemon(
@@ -2085,21 +1423,8 @@ async function withMergeDaemon(
     waitMerge: () => Promise<Record<string, unknown>>;
   }) => Promise<void>,
 ): Promise<void> {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sent.push(msg);
-      return true;
-    };
+  await withDaemon({ syncDir: "sync" }, async ({ daemon, tmp }) => {
+    const sent = recordSent(daemon);
     // Real git merge-file; the analyzer finds nothing, so the text merge stands
     // Never this machine's config.json or AI CLIs: Claude is the one AI there
     daemon.mergeTools = {
@@ -2122,12 +1447,7 @@ async function withMergeDaemon(
     });
     const file = path.join(tmp, "sync", "ServerStorage", "Cfg.luau");
     await body({ daemon, tmp, file, sent, waitMerge });
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-  }
+  });
 }
 
 test("a Studio edit racing a disk edit is merged, and both sides get the merge", async () => {
@@ -2304,7 +1624,7 @@ test("Studio closing the place does not end the daemon", async () => {
 });
 
 test("after a refused place, that Studio's changes are ignored, batch entries included", async () => {
-  await withMergeDaemon(async ({ daemon, file, tmp }) => {
+  await withMergeDaemon(async ({ daemon, file }) => {
     const before = fs.readFileSync(file, "utf8");
     (daemon as any).handleStudioMessage({ type: "fullSnapshot", placeId: 999, data: [] });
     (daemon as any).handleStudioMessage({
@@ -2331,7 +1651,6 @@ test("after a refused place, that Studio's changes are ignored, batch entries in
       data: { guid: "cfg", path: ["ServerStorage", "Cfg"], className: "ModuleScript", source: "return 'right place'\n" },
     });
     assert.equal(fs.readFileSync(file, "utf8"), "return 'right place'\n");
-    void tmp;
   });
 });
 
@@ -2364,20 +1683,8 @@ test("a reconnect does not rewrite scripts that are already identical on disk", 
 });
 
 test("renaming a folder whose scripts sit under Models and Parts sends one move and creates nothing", async () => {
-  const tmp = makeTempDir();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port, live: config.liveFsSync };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prev.live, enabled: true };
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sent.push(msg);
-      return true;
-    };
+  await withDaemon({ syncDir: "sync", liveFsSync: true }, async ({ daemon, tmp }) => {
+    const sent = recordSent(daemon);
     (daemon as any).ipc.deleteInstance = (guid?: string, p?: string[]) => {
       sent.push({ type: "deleteInstance", guid, path: p });
       return true;
@@ -2405,28 +1712,13 @@ test("renaming a folder whose scripts sit under Models and Parts sends one move 
     assert.deepEqual(sent.filter((m) => m.type === "createInstance"), [], summary.join("\n"));
     assert.deepEqual(sent.filter((m) => m.type === "deleteInstance"), [], summary.join("\n"));
     assert.equal(sent.filter((m) => m.type === "moveInstance").length >= 1, true, summary.join("\n"));
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prev.syncDir;
-    config.sourcemapPath = prev.sourcemapPath;
-    config.port = prev.port;
-    config.liveFsSync = prev.live;
-  }
+  });
 });
 
 test("renaming a folder creates nothing when the Models with scripts sit under one of several same-name siblings", async () => {
   // The Anime Astral copy: 9 UnionOperations named AuraCirculo side by side, one holding Models
-  const tmp = makeTempDir();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port, live: config.liveFsSync };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prev.live, enabled: true };
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => (sent.push(msg), true);
+  await withDaemon({ syncDir: "sync", liveFsSync: true }, async ({ daemon, tmp }) => {
+    const sent = recordSent(daemon);
     (daemon as any).ipc.deleteInstance = (guid?: string, p?: string[]) => (sent.push({ type: "deleteInstance", guid, path: p }), true);
     const map = ["ServerStorage", "Map"];
     (daemon as any).handleStudioMessage({
@@ -2454,13 +1746,7 @@ test("renaming a folder creates nothing when the Models with scripts sit under o
     assert.deepEqual(sent.filter((m) => m.type === "createInstance"), [], summary.join("\n"));
     assert.deepEqual(sent.filter((m) => m.type === "deleteInstance"), [], summary.join("\n"));
     assert.equal(sent.filter((m) => m.type === "moveInstance").length >= 1, true, summary.join("\n"));
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prev.syncDir;
-    config.sourcemapPath = prev.sourcemapPath;
-    config.port = prev.port;
-    config.liveFsSync = prev.live;
-  }
+  });
 });
 
 test("instances that arrive before their parent are adopted when the parent arrives", async () => {
@@ -2487,21 +1773,12 @@ test("instances that arrive before their parent are adopted when the parent arri
 });
 
 test("a folder stamped by the Azul-era daemon (_azul) still refuses another place", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    // A sourcemap as folders synced before Quack 1.0 have it
-    fs.writeFileSync(config.sourcemapPath, JSON.stringify({ name: "Game", className: "DataModel", children: [], _azul: { placeId: 111 } }));
+  const root = makeTempDir();
+  // A sourcemap as folders synced before Quack 1.0 have it
+  fs.writeFileSync(path.join(root, "sourcemap.json"), JSON.stringify({ name: "Game", className: "DataModel", children: [], _azul: { placeId: 111 } }));
 
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => (sent.push(msg), true);
+  await withDaemon({ root }, async ({ daemon }) => {
+    const sent = recordSent(daemon);
     (daemon as any).ipc.sendError = (message: string) => (sent.push({ type: "error", message }), true);
     (daemon as any).handleStudioMessage({
       type: "fullSnapshot",
@@ -2509,13 +1786,7 @@ test("a folder stamped by the Azul-era daemon (_azul) still refuses another plac
       data: [{ guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" }],
     });
     assert.ok(sent.some((m) => m.type === "daemonBusy" && /place 111/.test(m.message)), JSON.stringify(sent));
-  } finally {
-    await daemon?.stop?.();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("the 2.4 plugin from before Quack's own numbering is accepted by Quack 1.0, both ways", () => {
@@ -2529,16 +1800,7 @@ test("the 2.4 plugin from before Quack's own numbering is accepted by Quack 1.0,
 test("a script's text changing does not rebuild the sourcemap; a rename does", async () => {
   // The sourcemap holds names, classes and files, never text: rebuilding it on every save held
   // the daemon ~0.5 s per edit on a 262k-instance place
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
+  await withDaemon({}, async ({ daemon, tmp }) => {
     const d = daemon as any;
     d.handleStudioMessage({
       type: "fullSnapshot",
@@ -2566,13 +1828,7 @@ test("a script's text changing does not rebuild the sourcemap; a rename does", a
     assert.equal(rebuilds, 1, "a rename rebuilds it");
     const sourcemap = fs.readFileSync(config.sourcemapPath, "utf8");
     assert.match(sourcemap, /"Bar"/);
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 function gitIn(cwd: string, ...args: string[]): string {
@@ -2597,23 +1853,8 @@ function changesProject(files: Record<string, string>): { root: string; sync: st
   return { root, sync };
 }
 
-async function withChangesDaemon(root: string, sync: string, fn: (daemon: SyncDaemon) => Promise<void>): Promise<void> {
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port, orphans: config.deleteOrphansOnConnect };
-  config.syncDir = sync;
-  config.sourcemapPath = path.join(root, "sourcemap.json");
-  config.port = 0;
-  config.deleteOrphansOnConnect = false;
-  const daemon = new SyncDaemon();
-  try {
-    await fn(daemon);
-  } finally {
-    await daemon.stop();
-    config.syncDir = prev.syncDir;
-    config.sourcemapPath = prev.sourcemapPath;
-    config.port = prev.port;
-    config.deleteOrphansOnConnect = prev.orphans;
-  }
-}
+const withChangesDaemon = (root: string, sync: string, fn: (daemon: SyncDaemon) => Promise<void>): Promise<void> =>
+  withDaemon({ root, syncDir: path.relative(root, sync), deleteOrphansOnConnect: false }, ({ daemon }) => fn(daemon));
 
 const changesOf = async (daemon: SyncDaemon, args: Record<string, unknown> = {}): Promise<any> => (daemon as any).studioTools.call("changes", args);
 const byPath = (result: any) => Object.fromEntries(result.files.map((f: any) => [f.path, f]));
@@ -2943,16 +2184,7 @@ test("changes: a merge is mixed until committed; a Studio write during the git c
 });
 
 test("case-only rename in Studio keeps script files on disk (Windows NTFS)", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
+  await withDaemon({ syncDir: "sync" }, async ({ daemon }) => {
     (daemon as any).handleStudioMessage({
       type: "fullSnapshot",
       data: [
@@ -2977,13 +2209,7 @@ test("case-only rename in Studio keeps script files on disk (Windows NTFS)", asy
     const underRenamed = path.join(config.syncDir, "ReplicatedStorage", "Utils", "MyMod.luau");
     assert.ok(fs.existsSync(underRenamed), "script must still exist after parent folder case-only rename");
     assert.equal(fs.readFileSync(underRenamed, "utf8"), "return 1");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("FileWriter keeps disambiguated mapping during concurrent edit and sanitizes path separators", async () => {
@@ -3030,16 +2256,7 @@ test("FileWriter keeps disambiguated mapping during concurrent edit and sanitize
 
 test("case-only sibling scripts on Windows are disambiguated instead of overwriting each other", async () => {
   if (process.platform !== "win32") return;
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
+  await withDaemon({ syncDir: "sync" }, async ({ daemon }) => {
     (daemon as any).handleStudioMessage({
       type: "fullSnapshot",
       data: [
@@ -3054,36 +2271,20 @@ test("case-only sibling scripts on Windows are disambiguated instead of overwrit
     assert.notEqual(m1.toLowerCase(), m2.toLowerCase(), "case-colliding siblings must not share one file on Windows");
     assert.equal(fs.readFileSync(m1, "utf8"), "return 'upper'");
     assert.equal(fs.readFileSync(m2, "utf8"), "return 'lower'");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("cleanupOrphanFiles suppresses watcher echoes and preserves differently-cased live files on Windows", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  const prevOrphans = config.deleteOrphansOnConnect;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.deleteOrphansOnConnect = true;
-    const dir = path.join(config.syncDir, "ReplicatedStorage");
-    fs.mkdirSync(dir, { recursive: true });
-    // Pre-existing lowercase filename with identical content to Studio's Utils
-    const lowerFile = path.join(dir, "utils.luau");
-    fs.writeFileSync(lowerFile, "return 'ok'");
-    const orphanFile = path.join(dir, "Stale.luau");
-    fs.writeFileSync(orphanFile, "return 'stale'");
+  const root = makeTempDir();
+  const dir = path.join(root, "sync", "ReplicatedStorage");
+  fs.mkdirSync(dir, { recursive: true });
+  // Pre-existing lowercase filename with identical content to Studio's Utils
+  const lowerFile = path.join(dir, "utils.luau");
+  fs.writeFileSync(lowerFile, "return 'ok'");
+  const orphanFile = path.join(dir, "Stale.luau");
+  fs.writeFileSync(orphanFile, "return 'stale'");
 
-    daemon = new SyncDaemon();
+  await withDaemon({ root, syncDir: "sync", deleteOrphansOnConnect: true }, async ({ daemon }) => {
     const suppressed: Array<{ file: string; event: string }> = [];
     const origSuppress = (daemon as any).fileWatcher.suppressNextEvent.bind((daemon as any).fileWatcher);
     (daemon as any).fileWatcher.suppressNextEvent = (file: string, event: string) => {
@@ -3105,32 +2306,12 @@ test("cleanupOrphanFiles suppresses watcher echoes and preserves differently-cas
     if (process.platform === "win32") {
       assert.ok(fs.existsSync(lowerFile), "live script with different disk casing must not be deleted as an orphan");
     }
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    config.deleteOrphansOnConnect = prevOrphans;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("handleFileAdd for an already-mapped file with newer content forwards the edit, and moving into an untracked folder detaches from the old parent", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sent.push(msg);
-      return true;
-    };
+  await withDaemon({ syncDir: "sync" }, async ({ daemon }) => {
+    const sent = recordSent(daemon);
     (daemon as any).handleStudioMessage({
       type: "fullSnapshot",
       data: [
@@ -3154,13 +2335,7 @@ test("handleFileAdd for an already-mapped file with newer content forwards the e
     (daemon as any).handleStudioMessage({ type: "deleted", data: { guid: "old" } });
     assert.ok(fs.existsSync(newFile), "deleting OldDir must not cascade-delete Foo already moved to NewDir");
     assert.ok((daemon as any).tree.getNode("s1"), "moved script stays in tree after OldDir is deleted");
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("stripScriptDisambiguationSuffix strips numeric __2/__10 and legacy guid suffixes", async () => {
@@ -3177,21 +2352,8 @@ test("stripScriptDisambiguationSuffix strips numeric __2/__10 and legacy guid su
 });
 
 test("handleInstanceUpdated does not overwrite a newer disk edit made before Studio answered createInstance", async () => {
-  const tmp = makeTempDir();
-  const prevSyncDir = config.syncDir;
-  const prevSourcemapPath = config.sourcemapPath;
-  const prevPort = config.port;
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => {
-      sent.push(msg);
-      return true;
-    };
+  await withDaemon({ syncDir: "sync" }, async ({ daemon }) => {
+    const sent = recordSent(daemon);
     (daemon as any).handleStudioMessage({
       type: "fullSnapshot",
       data: [{ guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" }],
@@ -3209,13 +2371,7 @@ test("handleInstanceUpdated does not overwrite a newer disk edit made before Stu
     });
     assert.equal(fs.readFileSync(file, "utf8"), "return 'v2'", "newer disk edit must survive Studio's create reply");
     assert.ok(sent.some((m) => m.type === "patchScript" && m.guid === "fresh1" && m.source === "return 'v2'"), JSON.stringify(sent));
-  } finally {
-    await daemon?.stop();
-    config.syncDir = prevSyncDir;
-    config.sourcemapPath = prevSourcemapPath;
-    config.port = prevPort;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("a map being built writes the sourcemap once a second; a new script does not wait for it", async () => {

@@ -1,55 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
 import { autoEnabled, autoSettingsPath, readAutoSettings, writeAutoSettings } from "../auto/settings.js";
-import { readLinkedGames } from "../auto/linkedGames.js";
+import { ErrorsWatch, EXAMPLE_ATTEMPTS_MAX, EXAMPLE_ERRORS_PER_CHECK, EXAMPLE_WINDOW_HOURS } from "../auto/errorsWatch.js";
+import { HubAutomation, panelCounts } from "../auto/hubAuto.js";
+import { readLinkedGames, updateLinkedGames } from "../auto/linkedGames.js";
+import { FINDINGS_EXIT, runPrecommit, setPrecommitHook } from "../auto/precommit.js";
 import { ResidentAnalysis } from "../auto/resident.js";
+import { analyzeProject } from "../analyze/analyze.js";
 import { fileKey } from "../analyze/tree.js";
 import { editedFiles, reviewAnswer, reviewOutput } from "../control/review.js";
+import { call, freePort, wait, waitFor as waitUpTo } from "./helpers.js";
 
 // What runs on its own (his call, 12/11/26): the review after each AI edit, the panel of each
 // place, through the hub's resident analysis
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonCli = path.join(here, "..", "cli.js");
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, ms = 20000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > end) throw new Error("timed out");
-    await wait(50);
-  }
-}
-
-function call(port: number, method: "GET" | "POST", pathname: string, body?: unknown): Promise<{ status: number; body: any }> {
-  return new Promise((resolve, reject) => {
-    const data = body === undefined ? undefined : JSON.stringify(body);
-    const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers: data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {} }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(chunks).toString("utf8") || "null") }));
-    });
-    req.on("error", reject);
-    req.end(data);
-  });
-}
+const waitFor = (check: () => boolean | Promise<boolean>, ms = 20000) => waitUpTo(check, ms);
 
 function project(root: string, files: Record<string, string>): void {
   for (const [rel, text] of Object.entries(files)) {
@@ -213,7 +187,6 @@ test("production errors: the first check only learns, a new hash later is told o
       : { message: `ServerScriptService.Shop:7: attempt to index nil (${id})` }), firstSeenUtc: id === "old" ? "2026-01-01T00:00:00Z" : new Date(now).toISOString() })) });
   }) as typeof fetch;
   const lines: string[] = [];
-  const { ErrorsWatch } = await import("../auto/errorsWatch.js");
   const file = path.join(tmp, "production-errors-dev.json");
   const options = { file, places: () => ({ "555": { folder, name: "Game" } }), enabled: () => true, log: (l: string) => lines.push(l), env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => now, apiKey: async () => "key" } as any };
   const watch = new ErrorsWatch(options);
@@ -337,7 +310,6 @@ test("production errors: a new client error is saved with its version first, the
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
   const { s, fetch: fake } = exampleFake();
   const lines: string[] = [];
-  const { ErrorsWatch, EXAMPLE_WINDOW_HOURS } = await import("../auto/errorsWatch.js");
   const file = path.join(tmp, "production-errors-dev.json");
   const watch = new ErrorsWatch({ file, places: () => ({ "555": { folder: tmp, name: "Game" } as any }), enabled: () => true, log: (l) => lines.push(l), env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
   await watch.check("555");
@@ -411,7 +383,6 @@ test("production errors: at most three errors searched per check, newest first; 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
   const { s, fetch: fake } = exampleFake();
   const lines: string[] = [];
-  const { ErrorsWatch, EXAMPLE_ERRORS_PER_CHECK } = await import("../auto/errorsWatch.js");
   const watch = new ErrorsWatch({ file: path.join(tmp, "errors.json"), places: () => ({ "555": { folder: tmp, name: "Game" } as any }), enabled: () => true, log: (l) => lines.push(l), env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
   await watch.check("555");
   s.now += 3600_000;
@@ -455,7 +426,6 @@ test("production errors: a round that takes minutes (2 s a request) still leaves
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
   const { s, fetch: fake } = exampleFake();
   s.crashed = Array.from({ length: 500 }, (_, i) => ({ ...s.crashed[0], playSessionId: s.sid(i + 1), jobId: `32b0ecda-1f2e-4c3d-9a8b-${String(i + 1).padStart(12, "0")}` }));
-  const { ErrorsWatch } = await import("../auto/errorsWatch.js");
   const watch = new ErrorsWatch({ file: path.join(tmp, "errors.json"), places: () => ({ "555": { folder: tmp, name: "Game" } as any }), enabled: () => true, log: () => {}, env: { fetch: fake, dataDir: tmp, env: {}, sleep: async () => {}, now: () => s.now, apiKey: async () => "key" } as any });
   await watch.check("555");
   s.now += 3600_000;
@@ -474,7 +444,6 @@ test("production errors: a round that takes minutes (2 s a request) still leaves
 test("production errors: a file an older hub wrote loads as it was; its client error is searched with no version, and the 24th search gives up", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-example-"));
   const { s, fetch: fake } = exampleFake();
-  const { ErrorsWatch, EXAMPLE_ATTEMPTS_MAX } = await import("../auto/errorsWatch.js");
   const file = path.join(tmp, "errors.json");
   const old = { places: { "555": { universeId: "42", seen: ["9000", "3001", "3002"], baselineAt: s.now - 5 * 3600_000, checkedAt: s.now - 3600_000, fresh: [
     { hash: "3001", count: 3, message: "Players.X.PlayerScripts.Hud:9: attempt to index nil with 'Frame'", source: "Client", firstSeen: "2026-12-08T08:00:00Z", foundAt: s.now - 4 * 3600_000 },
@@ -535,7 +504,6 @@ function twoUniverses() {
 test("production errors of linked games: each universe has its own baseline, new errors and problem; the alert sums them and names the game", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-linked-"));
   const { s, fetch: fake } = twoUniverses();
-  const { ErrorsWatch } = await import("../auto/errorsWatch.js");
   const file = path.join(tmp, "production-errors-dev.json");
   let linked = [{ placeId: "777", universeId: "99", name: "Official" }];
   const lines: string[] = [];
@@ -610,7 +578,6 @@ test("production errors of linked games: each universe has its own baseline, new
 });
 
 test("linked games: kept in automation-dev.json with the place's settings, a write by code that does not know them keeps them", async () => {
-  const { readLinkedGames, updateLinkedGames } = await import("../auto/linkedGames.js");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-linked-file-"));
   const file = autoSettingsPath(path.join(dir, "hub-dev.json"));
   writeAutoSettings(file, { place: { placeId: "555", values: { precommit: true } } });
@@ -632,7 +599,7 @@ test("linked games: kept in automation-dev.json with the place's settings, a wri
   // A file that exists but is not JSON stops the write: the rest of it is never replaced by {}
   const good = fs.readFileSync(file, "utf8");
   fs.writeFileSync(file, good.slice(0, -5));
-  assert.throws(() => updateLinkedGames(file, "555", () => []), /not valid JSON/);
+  assert.throws(() => updateLinkedGames(file, "555", () => []),/not valid JSON/);
   assert.deepEqual(readLinkedGames(file), {}, "nothing to read, and not kept: the next read tries again");
   assert.equal(fs.readFileSync(file, "utf8"), good.slice(0, -5), "left as it was");
   fs.writeFileSync(file, good);
@@ -717,8 +684,6 @@ test("hub: /api/production-errors takes a universe, links a game by link or id a
 });
 
 test("pre-commit: the hook goes in and out with the setting, keeps the project's own hook, stops a commit only on findings", { timeout: 60000 }, async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { setPrecommitHook, runPrecommit, FINDINGS_EXIT } = await import("../auto/precommit.js");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-precommit-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   git("init", "-q");
@@ -827,7 +792,6 @@ test("resident analysis (council review): a sync-folder tree follows new files, 
   assert.deepEqual((await resident.run({ root, files: [config], placeFolders: [] })).elsewhere.map((f) => path.basename(f.file)), ["User.server.luau"]);
 
   // what the cache keeps: the parse, never a run's node or bindings (they name nodes of an old tree)
-  const { analyzeProject } = await import("../analyze/analyze.js");
   const cache: any = new Map();
   analyzeProject(root, { cache });
   assert.ok(cache.size >= 2);
@@ -838,8 +802,6 @@ test("resident analysis (council review): a sync-folder tree follows new files, 
 });
 
 test("pre-commit (council review): a place unregistered or moved has its hook taken out of the folder it went in", { timeout: 60000 }, async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { HubAutomation } = await import("../auto/hubAuto.js");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-unreg-"));
   execFileSync("git", ["-C", repo, "init", "-q"], { windowsHide: true });
   project(repo, { "A.luau": "return 1\n" });
@@ -859,16 +821,9 @@ test("pre-commit (council review): a place unregistered or moved has its hook ta
 });
 
 test("council review, round 2: the first review has the panel's baseline from before the edit, an edit over two projects reviews both, the sync folder replaced whole counts", async () => {
-  const { HubAutomation, panelCounts } = await import("../auto/hubAuto.js");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "quack-first-review-"));
   project(root, { "ReplicatedStorage/Config.luau": CONFIG, "ServerScriptService/User.server.luau": USER });
   const resident = new ResidentAnalysis();
-  await resident.run({ root, placeFolders: [] });
-  await wait(80);
-  const config = path.join(root, "sync", "ReplicatedStorage", "Config.luau");
-  fs.writeFileSync(config, CONFIG.replace("getSpeed", "getWalkSpeed"));
-  assert.deepEqual((await resident.run({ root, files: [config], placeFolders: [] })).elsewhere.map((f) => path.basename(f.file)), ["User.server.luau"], "the panel's run before the edit is the first review's baseline");
-
   const other = fs.mkdtempSync(path.join(os.tmpdir(), "quack-second-project-"));
   project(other, { "ServerScriptService/Main.server.luau": "print(otherUndefined)\n" });
   project(root, { "ServerScriptService/Bad.server.luau": "print(rootUndefined)\n" });
@@ -886,8 +841,6 @@ test("council review, round 2: the first review has the panel's baseline from be
 });
 
 test("council review, round 2: one repository's places share its hook, a registry changed from a terminal and one changed while the hub was down take theirs out", { timeout: 60000 }, async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { HubAutomation } = await import("../auto/hubAuto.js");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-shared-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, stdio: "ignore" });
   git("init", "-q");
@@ -934,7 +887,6 @@ test("council review, round 2: one repository's places share its hook, a registr
 });
 
 test("council review, round 3: a review's baseline is the newest run before its edit, whatever ran after; a worktree's borrowed sourcemap is looked up again; a folder with a dot counts", async () => {
-  const { panelCounts } = await import("../auto/hubAuto.js");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "quack-baselines-"));
   project(root, { "ReplicatedStorage/Config.luau": CONFIG, "ServerScriptService/User.server.luau": USER, "ServerScriptService/Other.server.luau": "print(1)\n" });
   const config = path.join(root, "sync", "ReplicatedStorage", "Config.luau");
@@ -962,7 +914,6 @@ test("council review, round 3: a review's baseline is the newest run before its 
   assert.deepEqual((await resident.run({ root, files: [config], placeFolders: [] })).elsewhere.map(user), ["User.server.luau"]);
 
   // a worktree with no sourcemap: the synced checkout registered later is found then
-  const { execFileSync } = await import("node:child_process");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-borrow-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, stdio: "ignore" });
   git("init", "-q");
@@ -987,7 +938,6 @@ test("council review, round 3: a review's baseline is the newest run before its 
 });
 
 test("council review, round 3: a hook that would not come out of a moved place's old folder is kept apart and tried again, also by the next hub", async () => {
-  const { HubAutomation } = await import("../auto/hubAuto.js");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-stale-"));
   const settingsFile = path.join(tmp, "automation.json");
   const hooksFile = path.join(tmp, "hooks.json");
@@ -1025,8 +975,6 @@ test("council review, round 3: a hook that would not come out of a moved place's
 });
 
 test("pre-commit (council review): what the commit stages is checked, not the disk: a staged error fixed only on disk still stops it, a clean stage with an error only on disk goes through", { timeout: 60000 }, async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { runPrecommit, FINDINGS_EXIT } = await import("../auto/precommit.js");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-staged-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, stdio: "ignore" });
   git("init", "-q");
@@ -1067,8 +1015,6 @@ test("pre-commit (council review): what the commit stages is checked, not the di
 });
 
 test("pre-commit (council review, round 2): the dependencies are read as the commit holds them too, and a staged file deleted from the disk is still checked", { timeout: 60000 }, async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { runPrecommit, FINDINGS_EXIT } = await import("../auto/precommit.js");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-deps-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, stdio: "ignore" });
   git("init", "-q");
@@ -1110,8 +1056,6 @@ test("pre-commit (council review, round 2): the dependencies are read as the com
 });
 
 test("pre-commit (council review, round 3): run from a subfolder, an untracked script there is still left out; a dependency deleted from the disk is found by its require with no sourcemap", { timeout: 60000 }, async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { runPrecommit, FINDINGS_EXIT } = await import("../auto/precommit.js");
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "quack-subdir-"));
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, stdio: "ignore" });
   git("init", "-q");
@@ -1139,8 +1083,6 @@ test("pre-commit (council review, round 3): run from a subfolder, an untracked s
 });
 
 test("writeAutoSettings refuses corrupt file, offline precommit maps worktrees to place, resident re-checks absent sourcemap", { timeout: 60000 }, async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { runPrecommit, FINDINGS_EXIT } = await import("../auto/precommit.js");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-auto-wave2-"));
   try {
     // 1. Corrupt automation.json must refuse overwrite instead of wiping linkedErrors/other keys

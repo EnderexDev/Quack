@@ -12,9 +12,8 @@ import path from "node:path";
 import { PlaceQueue, type StudioPort } from "../queue/queue.js";
 import { DEFAULT_SETTINGS, type QueueSettings } from "../queue/settings.js";
 import { RUNNER } from "../queue/lock.js";
-import { removeDir } from "./removeDir.js";
+import { endQueue, wait } from "./helpers.js";
 
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const FAST = { windowMs: 30, tickMs: 5, lockRetryMs: 20, syncWaitMs: 50, startRetryMs: 300, phaseTimeoutMs: 2000, capPlayMs: 100 };
 const FAST_SETTINGS: QueueSettings = { ...DEFAULT_SETTINGS, lingerSec: 0.3, holdSec: 0, readySec: 0.3, infraWaitSec: [0.05, 0.1], infraTries: 3 };
 
@@ -146,11 +145,7 @@ test("B1a: a session ends its turn with its solo play up (Stop hook: release-all
     );
   } finally {
     stopTicks();
-    queue.stop();
-    await queue.idle();
-    // The runner schedules a save on its way out: stop() again runs it now, before the folder goes
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -171,11 +166,7 @@ test("B1b: a holder idle 3 min while a job waits loses Studio (idle-waiting): th
     assert.ok(verdict?.pass === true, `B's job never ran (verdict: ${verdict ? verdict.reason ?? "fail" : "none"}): phase "${queue.status().phase}", play still up: ${s.playing}, stops: ${s.stops}`);
   } finally {
     stopTicks();
-    queue.stop();
-    await queue.idle();
-    // The runner schedules a save on its way out: stop() again runs it now, before the folder goes
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -193,11 +184,7 @@ test("B1c: after the app's 'free the lock' button (force-release) the queue stop
     const verdict = await verdictWithin(queue, j.id, 4000);
     assert.ok(verdict?.pass === true, `B's job never ran after force-release (verdict: ${verdict ? verdict.reason ?? "fail" : "none"}): phase "${queue.status().phase}", play still up: ${s.playing}`);
   } finally {
-    queue.stop();
-    await queue.idle();
-    // The runner schedules a save on its way out: stop() again runs it now, before the folder goes
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -215,10 +202,7 @@ test("B1d: a play started in Studio by hand (no startedBy) is still never stoppe
     assert.equal(s.stops, 0);
     assert.equal(s.playing, true);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -237,8 +221,7 @@ test("B2a: release-all of a session that only waits keeps its place in line (kee
     queue.lock.releaseAll(sessionB.id, true);
     assert.equal(queue.lock.state.waiters.length, 1, "B lost its place in line while its wait process still runs");
   } finally {
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -268,11 +251,7 @@ test("B2b: an exclusive waiter whose turn ends while the runner is busy still ge
     }
     assert.ok(claimed && !secondRan, `B never got Studio: the runner ran the second job first (${secondRan}); B in line: ${queue.lock.state.waiters.length}, holder ${queue.lock.state.holder?.client.id}, plays started: ${s.starts}`);
   } finally {
-    queue.stop();
-    await queue.idle();
-    // The runner schedules a save on its way out: stop() again runs it now, before the folder goes
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -309,11 +288,7 @@ test("B3: a waiter (studio-lock.mjs wait joins exclusive) gets Studio within a f
     assert.ok(got, `a RUSH critical waiter never got Studio in 4 s; the holder each time: ${holder} (the runner skips the line and only yields to exclusive waiters)`);
   } finally {
     feeding = false;
-    queue.stop();
-    await queue.idle();
-    // The runner schedules a save on its way out: stop() again runs it now, before the folder goes
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -338,11 +313,7 @@ test("B5: after a job's phase times out, the next job gets a play of its own, ne
       `B ran in the play where A's check still runs (${s.running.join(", ")}); plays started ${s.starts}, stops ${s.stops}`,
     );
   } finally {
-    queue.stop();
-    await queue.idle();
-    // The runner schedules a save on its way out: stop() again runs it now, before the folder goes
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -367,10 +338,6 @@ test("B6: the runner keeps Studio while one of its jobs runs a long phase", { ti
     assert.equal(queue.lock.state.holder?.client.id === RUNNER.id || queue.lock.state.holder === null, true);
   } finally {
     stopTicks();
-    queue.stop();
-    await queue.idle();
-    // The runner schedules a save on its way out: stop() again runs it now, before the folder goes
-    queue.stop();
-    await removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });

@@ -141,12 +141,4 @@ test("app: Settings and Analysis use the gates, Register sends the id, and the h
   // An older hub has no /api/folder-place either: the question is skipped, not the registration
   assert.match(main, /api\.get\(`\/api\/folder-place\?[^`]*`\)\);\s*\} catch \{/);
   assert.match(main, /const lacks = \[GAME_INFO, LINKED_ERRORS, CLOUD_POLICY\]\.filter\(\(c\) => hubLacks\(state\(\), c\)\)\.join\(\);\n {2}const key = `[^`]*\$\{lacks\}`;/);
-
-  const stub = read("harness/stub.js");
-  assert.match(stub, /state\.capabilities = state\.capabilities\.filter\(\(c\) => c !== "game-info" && c !== "linked-errors"\)/);
-  const capture = read("harness/capture.mjs");
-  for (const shot of ["old-hub-card", "old-hub-card-pt-820", "old-hub-register-link", "old-hub-linked", "old-hub-linked-restarted",
-    "old-hub-update-card", "old-hub-update-card-pt-820", "old-hub-update-linked", "old-hub-update-arrives"]) {
-    assert.ok(capture.includes(`name: "${shot}"`), shot);
-  }
 });

@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   buildInstancesFromSourcemap,
   applySourcemapProperties,
+  findNodeForFilepath,
   loadSourcemapPropertyIndex,
 } from "../sourcemap/propertyLoader.js";
 
@@ -72,7 +73,6 @@ test("buildInstancesFromSourcemap reads file contents and applySourcemapProperti
 });
 
 test("propertyLoader resolves relative filePaths against sourcemap directory and matches case-insensitively on Windows", async () => {
-  const { findNodeForFilepath } = await import("../sourcemap/propertyLoader.js");
   const tmp = makeTempDir();
   try {
     const syncDir = path.join(tmp, "sync", "ReplicatedStorage");

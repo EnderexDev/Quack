@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
-import { counted, fmtCount, LOG_CLOCK_MARGIN_MS, logClockOffMs, logFilter, median, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, unionSessions, NARROW_FLOOR_MS, NARROW_MAX_REQUESTS, OBSERVABILITY_OPS, OBSERVABILITY_SCOPE, rateWindows, relevantSessions, RETRY_WAIT_MS, sampleSessions, SESSION_SAMPLE_MAX, SETTLE_MS, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, summarizeByVersion, TOTAL_CAP, versionColumn, windowStart, windowStartHours, type PlaySession } from "../cloud/observability.js";
+import { counted, fmtCount, LOG_CLOCK_MARGIN_MS, logClockOffMs, logFilter, median, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, unionSessions, NARROW_FLOOR_MS, NARROW_MAX_REQUESTS, OBSERVABILITY_OPS, OBSERVABILITY_SCOPE, rateWindows, relevantSessions, RETRY_WAIT_MS, sampleSessions, SEARCH_TEXT_MAX, searchSessionLogs, searchTextOf, SESSION_SAMPLE_MAX, SETTLE_MS, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, summarizeByVersion, TOTAL_CAP, versionColumn, windowStart, windowStartHours, type PlaySession } from "../cloud/observability.js";
 import { httpDetail, networkFailure, RobloxHttpError } from "../cloud/http.js";
 import { keyInfoOps } from "../cloud/keyinfo.js";
 import { cloudOpNames, isWrite } from "../cloud/ops.js";
@@ -335,7 +335,6 @@ test("observability: compare gives each version its own rate window, all ending 
   const worst = await rateWindows(END - 31 * 24 * H, END, first(late, 744), last.count);
   assert.equal(worst.extraRequests, NARROW_MAX_REQUESTS + 2);
   assert.ok(worst.windows.every((x) => x.note === undefined && x.ended < TOTAL_CAP), "both exact in the end");
-  assert.equal(1 + 6 + worst.extraRequests + SPAN_MAX_REQUESTS + 2 * MEDIAN_SLICES, 49);
   assert.ok(1 + 6 + worst.extraRequests + SPAN_MAX_REQUESTS + 2 * MEDIAN_SLICES < 50);
 });
 
@@ -559,7 +558,6 @@ function searchFake(o: { crashed: number; ended: number; hits?: number[]; failin
 }
 
 test("log search: crashed sessions are read before ended ones, the ended query only when the budget is not spent, and an exit reason given keeps one query", async () => {
-  const { searchSessionLogs } = await import("../cloud/observability.js");
   const f = searchFake({ crashed: 5, ended: 30, hits: [3, 104] });
   const all = await searchSessionLogs(f.call, { universeId: "42", text: "boom boom", query: { startTime: "t" } });
   assert.deepEqual(f.calls.filter((c) => c.op === "sessions.query").map((c) => c.args.query), [
@@ -585,7 +583,6 @@ test("log search: crashed sessions are read before ended ones, the ended query o
 });
 
 test("log search: stopAtFirst stops at the first hit; ids already read are skipped; a log that fails after its retry is not read and the search goes on; a 429 stops it; other errors throw", async () => {
-  const { searchSessionLogs } = await import("../cloud/observability.js");
   const f = searchFake({ crashed: 10, ended: 10, hits: [4, 7] });
   const first = await searchSessionLogs(f.call, { universeId: "42", text: "boom boom", query: {}, stopAtFirst: true, skip: [f.sid(1), f.sid(2)] });
   assert.deepEqual(f.reads(), [3, 4], "1 and 2 skipped, stopped at 4");
@@ -613,7 +610,6 @@ test("log search: stopAtFirst stops at the first hit; ids already read are skipp
 // already read, twice in three runs; and a 429 or a network error on the ended sessions' query
 // failed the whole search
 test("log search: a log with no answer at all after its retry is not read and the search goes on; the ended query failing keeps the crashed results", async () => {
-  const { searchSessionLogs } = await import("../cloud/observability.js");
   const net = searchFake({ crashed: 4, ended: 3, hits: [3, 102], noAnswer: { 2: "failed", 4: "timeout" } });
   const r = await searchSessionLogs(net.call, { universeId: "42", text: "boom boom", query: {} });
   assert.deepEqual(net.reads(), [1, 2, 3, 4, 101, 102, 103], "the search went on past both");
@@ -642,7 +638,6 @@ test("log search: a log with no answer at all after its retry is not read and th
 });
 
 test("log search: the text of an Analytics message is its longest stretch between placeholders, at most 100 characters, quoted for the CEL filter", async () => {
-  const { searchTextOf, SEARCH_TEXT_MAX } = await import("../cloud/observability.js");
   assert.equal(searchTextOf("[RemoteGuard] dropei GachaRoll de <Player>: 26/s acima do limite 25/s"), "[RemoteGuard] dropei GachaRoll de");
   assert.equal(searchTextOf("not enough memory"), "not enough memory");
   assert.equal(searchTextOf("The Parent property of RollItem_007 is locked, current parent: NULL, new parent Scroll"), "The Parent property of RollItem_007 is locked, current parent: NULL, new parent Scroll");

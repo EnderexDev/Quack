@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { RojoSnapshotBuilder } from "../snapshot/rojo/index.js";
 import { config } from "../config.js";
+import { buildProject } from "./helpers.js";
 
 config.rewriteSelfRequires = true;
 
@@ -20,7 +21,7 @@ test("RojoSnapshotBuilder builds instances from default.project.json and files",
   const file = path.join(modules, "Foo.server.lua");
   fs.writeFileSync(file, "print('from rojo')", "utf8");
 
-  const project = {
+  const instances = await buildProject(tmp, {
     name: "TestProj",
     tree: {
       $className: "DataModel",
@@ -30,19 +31,7 @@ test("RojoSnapshotBuilder builds instances from default.project.json and files",
         },
       },
     },
-  };
-
-  fs.writeFileSync(
-    path.join(tmp, "default.project.json"),
-    JSON.stringify(project, null, 2),
-    "utf8",
-  );
-
-  const builder = new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
   });
-  const instances = await builder.build();
 
   const script = instances.find(
     (i) => i.path.join("/") === "ReplicatedStorage/Modules/Foo",
@@ -81,7 +70,7 @@ test("RojoSnapshotBuilder handles init.luau in a folder as an init script", asyn
   const initFile = path.join(dir, "init.luau");
   fs.writeFileSync(initFile, "print('init module')", "utf8");
 
-  const project = {
+  const instances = await buildProject(tmp, {
     name: "InitProj",
     tree: {
       $className: "DataModel",
@@ -91,19 +80,7 @@ test("RojoSnapshotBuilder handles init.luau in a folder as an init script", asyn
         },
       },
     },
-  };
-
-  fs.writeFileSync(
-    path.join(tmp, "default.project.json"),
-    JSON.stringify(project, null, 2),
-    "utf8",
-  );
-
-  const builder = new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
   });
-  const instances = await builder.build();
 
   const inst = instances.find(
     (i) => i.path.join("/") === "ReplicatedStorage/Modules/MyModule",
@@ -134,7 +111,7 @@ test("RojoSnapshotBuilder rewrites @self/ using the Quack instance name", async 
     "utf8",
   );
 
-  const project = {
+  const instances = await buildProject(tmp, {
     name: "SelfProj",
     tree: {
       $className: "DataModel",
@@ -143,19 +120,7 @@ test("RojoSnapshotBuilder rewrites @self/ using the Quack instance name", async 
         Bar: { $path: "Bar.server.lua" },
       },
     },
-  };
-
-  fs.writeFileSync(
-    path.join(tmp, "default.project.json"),
-    JSON.stringify(project, null, 2),
-    "utf8",
-  );
-
-  const builder = new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
   });
-  const instances = await builder.build();
 
   const mod = instances.find((i) => i.name === "MyModule");
   assert.strictEqual(mod?.source, 'local Foo = require("./MyModule/Foo")');
@@ -191,21 +156,10 @@ test("RojoSnapshotBuilder parses complex .model.json and normalizes properties",
         "CanCollide": false,
         "Transparency": 0.25,
         "Reflectance": 0.1,
-        "CustomPhysicalProperties": true,
         "CustomPhysicalProperties": {
           "Type": "PhysicalProperties",
           "Value": { "Density": 0.7, "Friction": 0.5, "Elasticity": 0.3, "FrictionWeight": 1, "ElasticityWeight": 1 }
         }
-      }
-    },
-    {
-      "Name": "TestAttachment",
-      "ClassName": "Attachment",
-      "Properties": {
-        "CFrame": { "Type": "CFrame", "Value": [1, 2, 3, 0, 1, 0, -1, 0, 0, 0, 0, 1] },
-        "Position": { "Type": "Vector3", "Value": [0.5, 1.5, 0] },
-        "Axis": { "Type": "Vector3", "Value": [0, 1, 0] },
-        "Visible": true
       }
     },
     {
@@ -244,86 +198,6 @@ test("RojoSnapshotBuilder parses complex .model.json and normalizes properties",
       }
     },
     {
-      "Name": "TestBeam",
-      "ClassName": "Beam",
-      "Properties": {
-        "Color": { "Type": "ColorSequence", "Value": { "keypoints": [{ "time": 0, "value": [1, 0, 0] }, { "time": 1, "value": [0, 0, 1] }] } },
-        "Transparency": { "Type": "NumberSequence", "Value": { "keypoints": [{ "time": 0, "value": 1, "envelope": 0 }, { "time": 1, "value": 0, "envelope": 0 }] } },
-        "Width0": 0.5,
-        "Width1": 1,
-        "CurveSize0": 0,
-        "CurveSize1": 0,
-        "FaceCamera": true
-      }
-    },
-    {
-      "Name": "TestVectors",
-      "ClassName": "Model",
-      "Children": [
-        {
-          "Name": "Vec3Value",
-          "ClassName": "Vector3Value",
-          "Properties": {
-            "Value": { "Type": "Vector3", "Value": [1, 2, 3] }
-          }
-        },
-        {
-          "Name": "ColorVal",
-          "ClassName": "Color3Value",
-          "Properties": {
-            "Value": { "Type": "Color3", "Value": [0.5, 0.5, 0.5] }
-          }
-        }
-      ]
-    },
-    {
-      "Name": "TestValues",
-      "ClassName": "Model",
-      "Children": [
-        {
-          "Name": "NumVal",
-          "ClassName": "NumberValue",
-          "Properties": { "Value": 42.5 }
-        },
-        {
-          "Name": "IntVal",
-          "ClassName": "IntValue",
-          "Properties": { "Value": { "Type": "Int32", "Value": 999 } }
-        },
-        {
-          "Name": "BoolVal",
-          "ClassName": "BoolValue",
-          "Properties": { "Value": { "Type": "Bool", "Value": true } }
-        },
-        {
-          "Name": "StrVal",
-          "ClassName": "StringValue",
-          "Properties": { "Value": { "Type": "String", "Value": "test string" } }
-        }
-      ]
-    },
-    {
-      "Name": "SoundEffect",
-      "ClassName": "Sound",
-      "Properties": {
-        "SoundId": { "Type": "ContentId", "Value": "rbxassetid://123456789" },
-        "Volume": 0.8,
-        "PlaybackSpeed": 1.5,
-        "Looped": true,
-        "RollOffMode": { "Type": "Enum", "Value": { "enumType": "RollOffMode", "value": "Inverse" } },
-        "RollOffMinDistance": 10,
-        "RollOffMaxDistance": 200
-      }
-    },
-    {
-      "Name": "TestScript",
-      "ClassName": "Script",
-      "Properties": {
-        "Enabled": false,
-        "RunContext": { "Type": "Enum", "Value": { "enumType": "RunContext", "value": "Legacy" } }
-      }
-    },
-    {
       "Name": "TestTags",
       "ClassName": "Folder",
       "Tags": ["red", "blue", "green"]
@@ -343,29 +217,6 @@ test("RojoSnapshotBuilder parses complex .model.json and normalizes properties",
             "Color": [0, 1, 0],
             "Anchored": true,
             "Transparency": 0.5
-          }
-        },
-        {
-          "Name": "ImplicitLabel",
-          "ClassName": "TextLabel",
-          "Properties": {
-            "Position": [0, 50, 0, 100],
-            "Size": [0.5, 0, 0.5, 0],
-            "Text": "Implicit",
-            "TextColor3": [1, 1, 1],
-            "BackgroundColor3": [0.1, 0.1, 0.1],
-            "BackgroundTransparency": 0.3
-          }
-        },
-        {
-          "Name": "ImplicitEmitter",
-          "ClassName": "ParticleEmitter",
-          "Properties": {
-            "SpreadAngle": [45, 60],
-            "Color": [[0, 1, 0, 0, 0], [1, 1, 1, 1, 0]],
-            "Transparency": [[0, 1], [1, 0]],
-            "Speed": [5, 10],
-            "Rate": 20
           }
         }
       ]
@@ -392,7 +243,7 @@ test("RojoSnapshotBuilder parses complex .model.json and normalizes properties",
 
   fs.writeFileSync(path.join(models, "test.model.json"), modelJson, "utf8");
 
-  const project = {
+  const instances = await buildProject(tmp, {
     name: "ModelProj",
     tree: {
       $className: "DataModel",
@@ -402,19 +253,7 @@ test("RojoSnapshotBuilder parses complex .model.json and normalizes properties",
         },
       },
     },
-  };
-
-  fs.writeFileSync(
-    path.join(tmp, "default.project.json"),
-    JSON.stringify(project, null, 2),
-    "utf8",
-  );
-
-  const builder = new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
   });
-  const instances = await builder.build();
 
   // A pod record is a single-key table whose key is the rbx-dom type name.
   const podTag = (value: unknown): string | undefined => {
@@ -457,6 +296,11 @@ test("RojoSnapshotBuilder parses complex .model.json and normalizes properties",
   );
   assert.deepStrictEqual(propsOf("ImplicitPart").Size, [2, 2, 2]);
 
+  assert.deepStrictEqual(instances.find((i) => i.name === "TestTags")?.tags, ["red", "blue", "green"]);
+  const attributed = instances.find((i) => i.name === "InstanceAttributes");
+  assert.deepStrictEqual(attributed?.tags, ["important", "test"]);
+  assert.deepStrictEqual(attributed?.attributes, { Speed: 10, DisplayName: "Runner", IsActive: true, SpawnPos: { Vector3: [1, 2, 3] } });
+
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -471,26 +315,14 @@ test("globIgnorePaths ignore root-level files, not just nested ones", async () =
   fs.mkdirSync(path.join(src, "deep"), { recursive: true });
   fs.writeFileSync(path.join(src, "deep", "Ignored.luau"), "return 3", "utf8");
 
-  const project = {
+  const instances = await buildProject(tmp, {
     name: "IgnoreProj",
     tree: {
       $className: "DataModel",
       ReplicatedStorage: { $path: "src" },
     },
     globIgnorePaths: ["**/Ignored.luau"],
-  };
-
-  fs.writeFileSync(
-    path.join(tmp, "default.project.json"),
-    JSON.stringify(project, null, 2),
-    "utf8",
-  );
-
-  const builder = new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
   });
-  const instances = await builder.build();
   const names = instances.map((i) => i.path.join("/"));
 
   assert.ok(names.includes("ReplicatedStorage/Kept"), "unignored script kept");

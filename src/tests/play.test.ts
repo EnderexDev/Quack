@@ -5,9 +5,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { SyncDaemon } from "../index.js";
-import { config } from "../config.js";
+import type { SyncDaemon } from "../index.js";
 import { computePlayOverlay, textHash, worktreeOf } from "../play/overlay.js";
+import { recordSent, withDaemon } from "./daemonFixture.js";
+import { runCli } from "./helpers.js";
 
 // `quackdev play`: a playtest of a git worktree's scripts, the place in edit mode untouched
 
@@ -53,22 +54,23 @@ const placeData = [
   { guid: "map", className: "Script", name: "Spinner", path: ["Workspace", "Spinner"], parentGuid: "ws", source: "print('spin')" },
 ];
 
-test("play: only the branch's tracked scripts are swapped, and the play session's check comes back", async () => {
-  const { root, repo, worktree } = fixture();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
+/** The fixture's place synced by a daemon that has a Studio connected */
+async function withPlayDaemon(data: any[], body: (ctx: ReturnType<typeof fixture> & { daemon: SyncDaemon; sent: any[] }) => Promise<void>): Promise<void> {
+  const made = fixture();
   try {
-    config.syncDir = path.join(repo, "sync");
-    config.sourcemapPath = path.join(repo, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    (daemon as any).ipc.isConnected = () => true;
-    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeData, placeId: 5 });
+    await withDaemon({ root: made.repo, syncDir: "sync" }, async ({ daemon }) => {
+      const sent = recordSent(daemon);
+      (daemon as any).ipc.isConnected = () => true;
+      (daemon as any).handleStudioMessage({ type: "fullSnapshot", data, placeId: 5 });
+      await body({ ...made, daemon, sent });
+    });
+  } finally {
+    fs.rmSync(made.root, { recursive: true, force: true });
+  }
+}
+
+test("play: only the branch's tracked scripts are swapped, and the play session's check comes back", async () => {
+  await withPlayDaemon(placeData, async ({ repo, worktree, daemon, sent }) => {
     assert.ok(fs.existsSync(path.join(repo, "sync", "Workspace", "Spinner.server.luau")));
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "place");
@@ -123,37 +125,19 @@ test("play: only the branch's tracked scripts are swapped, and the play session'
     // The registered folder is untouched: the disk keeps the place's scripts
     assert.equal(fs.readFileSync(path.join(repo, "sync", "ReplicatedStorage", "Config.luau"), "utf8"), before);
     assert.equal(git(repo, "status", "--porcelain").trim(), "");
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 // 24/10/26, Anime Astral: the balancer edited AccessoryConfig in Studio without a commit, and every
 // worktree's play tried to swap it back, since every tracked script that differed from Studio
 // was swapped. Only what the branch changed since it forked is the branch's
 test("play: only what the branch changed since it forked is swapped; Studio's and main's own edits stay", async () => {
-  const { root, repo, worktree } = fixture();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(repo, "sync");
-    config.sourcemapPath = path.join(repo, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    (daemon as any).ipc.isConnected = () => true;
-    const data = [
-      ...placeData,
-      { guid: "acc", className: "ModuleScript", name: "AccessoryConfig", path: ["ReplicatedStorage", "AccessoryConfig"], parentGuid: "rs", source: "return { power = 1 }" },
-      { guid: "late", className: "Script", name: "MainSystem", path: ["ServerScriptService", "MainSystem"], parentGuid: "sss", source: "print('main')" },
-    ];
-    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data, placeId: 5 });
+  const data = [
+    ...placeData,
+    { guid: "acc", className: "ModuleScript", name: "AccessoryConfig", path: ["ReplicatedStorage", "AccessoryConfig"], parentGuid: "rs", source: "return { power = 1 }" },
+    { guid: "late", className: "Script", name: "MainSystem", path: ["ServerScriptService", "MainSystem"], parentGuid: "sss", source: "print('main')" },
+  ];
+  await withPlayDaemon(data, async ({ repo, worktree, daemon, sent }) => {
     const sync = path.join(repo, "sync");
     const mainSystem = path.join("sync", "ServerScriptService", "MainSystem.server.luau");
     git(repo, "add", "-A");
@@ -209,32 +193,14 @@ test("play: only what the branch changed since it forked is swapped; Studio's an
     assert.deepEqual([none.patches, none.creates, none.disables], [[], [], []]);
     (daemon as any).handleStudioMessage({ type: "playOverlayResult", id: none.id, ok: true, windowMs: 1 });
     assert.equal((await empty).checks, 0);
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 // 10/11/26, Anime Astral (Team Create): a play's swap came back in the edit DataModel ~3 s after
 // the restore, the sync wrote the branch's text of two conflicting scripts to the place's folder,
 // and a land committed it to main as Studio's edits (637f3ac8)
 test("play: the branch's text coming back from Studio after the swap never reaches the place's folder", async () => {
-  const { root, repo, worktree } = fixture();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(repo, "sync");
-    config.sourcemapPath = path.join(repo, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    (daemon as any).ipc.isConnected = () => true;
-    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeData, placeId: 5 });
+  await withPlayDaemon(placeData, async ({ root, repo, worktree, daemon, sent }) => {
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "place");
     git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
@@ -296,29 +262,11 @@ test("play: the branch's text coming back from Studio after the swap never reach
     for (const r of (daemon as any).playEcho.get("cfg")) r.until = Date.now() - 1;
     (daemon as any).handleStudioMessage({ type: "scriptChanged", data: { ...branchBack, base: "return { damage = 13 }" } });
     assert.equal(fs.readFileSync(config_, "utf8"), "return { damage = 25 }");
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test("play: Studio failing to swap leaves the play failed, and a second play waits for the first", async () => {
-  const { root, repo, worktree } = fixture();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(repo, "sync");
-    config.sourcemapPath = path.join(repo, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    (daemon as any).ipc.isConnected = () => true;
-    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeData, placeId: 5 });
+  await withPlayDaemon(placeData, async ({ repo, worktree, daemon, sent }) => {
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "place");
     git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
@@ -334,11 +282,7 @@ test("play: Studio failing to swap leaves the play failed, and a second play wai
     const state = await first;
     assert.equal(state.result?.ok, false);
     assert.match(state.result?.error ?? "", /already running/);
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test("play refuses a folder of another repository, the place's own folder, and no Studio", async () => {
@@ -357,18 +301,10 @@ test("play refuses a folder of another repository, the place's own folder, and n
     git(a.repo, "worktree", "add", "-q", "-b", "f", a.worktree);
     assert.equal(worktreeOf(path.join(a.worktree), a.repo), a.worktree);
 
-    const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-    config.syncDir = path.join(a.repo, "sync");
-    config.sourcemapPath = path.join(a.repo, "sourcemap.json");
-    config.port = 0;
-    const daemon = new SyncDaemon();
-    try {
+    await withDaemon({ root: a.repo, syncDir: "sync" }, async ({ daemon }) => {
       await assert.rejects(daemon.startPlay(a.worktree), /no Studio is synced/);
       await assert.rejects(daemon.startPlay("relative/path"), /absolute path/);
-    } finally {
-      await daemon.stop();
-      Object.assign(config, prev);
-    }
+    });
   } finally {
     fs.rmSync(a.root, { recursive: true, force: true });
     fs.rmSync(b.root, { recursive: true, force: true });
@@ -393,21 +329,7 @@ test("play knows the place's own folder when it is registered by its 8.3 short n
 });
 
 test("play: a branch script that cannot be read is left as the place has it, never turned off", async () => {
-  const { root, repo, worktree } = fixture();
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(repo, "sync");
-    config.sourcemapPath = path.join(repo, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    (daemon as any).ipc.isConnected = () => true;
-    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeData, placeId: 5 });
+  await withPlayDaemon(placeData, async ({ repo, worktree, daemon, sent }) => {
     git(repo, "add", "sync", ".gitignore");
     git(repo, "commit", "-q", "-m", "place");
     git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
@@ -423,18 +345,15 @@ test("play: a branch script that cannot be read is left as the place has it, nev
     (daemon as any).handleStudioMessage({ type: "playOverlayResult", id: swap.id, ok: true, windowMs: 1 });
     const state = await playing;
     assert.ok(state.skipped.some((line) => /OldSystem\.server\.luau: could not be read/.test(line)));
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
+/** `quackdev play 5 ...` against a hub that is only the client given */
+const runPlay = (argv: string[], client: object) =>
+  runCli(["play", "5", ...argv], { info: { flavor: "dev", command: "quackdev", appName: "Quack Dev", port: 0 } as any, client: client as any, cwd: os.tmpdir(), pollMs: 1 });
+
 test("quackdev play: says the branch is there only when the check passed, and keeps removed scripts apart", async () => {
-  const { runControl } = await import("../control/commands.js");
   const run = async (verify: any, laterId?: string, change: Record<string, unknown> = {}) => {
-    const out: string[] = [];
-    const err: string[] = [];
     const started = {
       id: "p1",
       worktree: "W",
@@ -455,19 +374,7 @@ test("quackdev play: says the branch is there only when the check passed, and ke
       },
       post: async () => ({ play: started }),
     };
-    const code = await runControl(["play", "5", "-w", os.tmpdir()], {
-      info: { flavor: "dev", command: "quackdev", appName: "Quack Dev", port: 0 } as any,
-      client: client as any,
-      out: (l) => out.push(l),
-      err: (l) => err.push(l),
-      confirm: async () => false,
-      interactive: false,
-      color: false,
-      cwd: os.tmpdir(),
-      openUri: async () => {},
-      pollMs: 1,
-    });
-    return { code, out: out.join("\n"), err: err.join("\n") };
+    return runPlay(["-w", os.tmpdir()], client);
   };
 
   const ok = await run({ ok: true, passed: 2, failed: [], unverified: ["ServerScriptService.Gone"] });
@@ -509,22 +416,8 @@ test("quackdev play: says the branch is there only when the check passed, and ke
 
 // 08/11/26: several worktrees in one play (Anime Astral: 346 of 355 branch plays carried one job)
 test("play of several worktrees: one swap in the plugin's order, each check owned by its worktree, the answer split", async () => {
-  const { root, repo, worktree } = fixture();
-  const other = path.join(root, "Game-other");
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(repo, "sync");
-    config.sourcemapPath = path.join(repo, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    (daemon as any).ipc.isConnected = () => true;
-    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeData, placeId: 5 });
+  await withPlayDaemon(placeData, async ({ root, repo, worktree, daemon, sent }) => {
+    const other = path.join(root, "Game-other");
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "place");
 
@@ -577,30 +470,12 @@ test("play of several worktrees: one swap in the plugin's order, each check owne
     const [a, b] = state.worktrees;
     assert.deepEqual(a.verify, { ok: true, passed: 1, failed: [], unverified: ["ServerScriptService.Guilds"] });
     assert.deepEqual(b.verify, { ok: false, passed: 2, failed: ["ReplicatedStorage.Same has the place's text, not the branch's"], unverified: [] });
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test("play of several worktrees: two that change the same script are refused, by file and by instance", async () => {
-  const { root, repo, worktree } = fixture();
-  const other = path.join(root, "Game-other");
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(repo, "sync");
-    config.sourcemapPath = path.join(repo, "sourcemap.json");
-    config.port = 0;
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    (daemon as any).ipc.isConnected = () => true;
-    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: placeData, placeId: 5 });
+  await withPlayDaemon(placeData, async ({ root, repo, worktree, daemon, sent }) => {
+    const other = path.join(root, "Game-other");
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "place");
     git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
@@ -625,11 +500,7 @@ test("play of several worktrees: two that change the same script are refused, by
     const swap = sent.find((m) => m.type === "playOverlay");
     (daemon as any).handleStudioMessage({ type: "playOverlayResult", id: swap.id, ok: true, windowMs: 1 });
     assert.equal((await once).worktrees.length, 1);
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  });
 });
 
 test("play of several worktrees: a swap Studio refused names the worktree whose script it was", async () => {
@@ -659,31 +530,16 @@ test("play of several worktrees: a swap Studio refused names the worktree whose 
 });
 
 test("quackdev play -w a -w b: one line per worktree, ok only when both are in the play, and an old hub is named", async () => {
-  const { runControl } = await import("../control/commands.js");
   const { HubError } = await import("../control/hubClient.js");
   const A = path.join(os.tmpdir(), "A");
   const B = path.join(os.tmpdir(), "B");
   const run = async (answer: any, verify: any, post?: () => Promise<any>) => {
-    const out: string[] = [];
-    const err: string[] = [];
     const bodies: any[] = [];
     const client = {
       get: async (pathname: string) => pathname === "/api/state" ? { places: [{ placeId: "5", name: "Game", folder: os.tmpdir() }] } : ({ play: { ...answer, verify, worktrees: answer.worktrees?.map((w: any, i: number) => ({ ...w, verify: verify?.parts?.[i] })) } }),
       post: post ?? (async (_: string, body: any) => (bodies.push(body), { play: answer })),
     };
-    const code = await runControl(["play", "5", "-w", A, "-w", B], {
-      info: { flavor: "dev", command: "quackdev", appName: "Quack Dev", port: 0 } as any,
-      client: client as any,
-      out: (l) => out.push(l),
-      err: (l) => err.push(l),
-      confirm: async () => false,
-      interactive: false,
-      color: false,
-      cwd: os.tmpdir(),
-      openUri: async () => {},
-      pollMs: 1,
-    });
-    return { code, out: out.join("\n"), err: err.join("\n"), bodies };
+    return { ...(await runPlay(["-w", A, "-w", B], client)), bodies };
   };
   const answer = {
     id: "p1",

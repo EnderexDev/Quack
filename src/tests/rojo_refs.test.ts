@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { RojoSnapshotBuilder } from "../snapshot/rojo/index.js";
 import type { InstanceData } from "../ipc/messages.js";
+import { buildProject } from "./helpers.js";
 
 function makeTempDir(prefix = "quack-refs-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -42,7 +43,7 @@ test("RojoSnapshotBuilder links refs declared with $id, id and Rojo_Id", async (
     ],
   });
 
-  write(tmp, "default.project.json", {
+  const instances = await buildProject(tmp, {
     name: "refs",
     tree: {
       $className: "DataModel",
@@ -68,11 +69,6 @@ test("RojoSnapshotBuilder links refs declared with $id, id and Rojo_Id", async (
       },
     },
   });
-
-  const instances = await new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
-  }).build();
 
   const projectTarget = byName(instances, "ProjectTarget");
   const modelTarget = byName(instances, "ModelTarget");
@@ -107,7 +103,7 @@ test("RojoSnapshotBuilder honours both ids when a $path model root also declares
   // instance, so a pointer may use either id.
   write(tmp, "Target.model.json", { id: "model id", className: "Folder" });
 
-  write(tmp, "default.project.json", {
+  const instances = await buildProject(tmp, {
     name: "refs",
     tree: {
       $className: "DataModel",
@@ -124,11 +120,6 @@ test("RojoSnapshotBuilder honours both ids when a $path model root also declares
       },
     },
   });
-
-  const instances = await new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
-  }).build();
 
   const target = byName(instances, "Target");
   const expected = { Ref: { guid: target.guid, path: target.path } };
@@ -148,7 +139,7 @@ test("RojoSnapshotBuilder honours both ids when a $path model root also declares
 test("RojoSnapshotBuilder strips the ref attributes once they are linked", async () => {
   const tmp = makeTempDir();
 
-  write(tmp, "default.project.json", {
+  const instances = await buildProject(tmp, {
     name: "refs",
     tree: {
       $className: "DataModel",
@@ -169,11 +160,6 @@ test("RojoSnapshotBuilder strips the ref attributes once they are linked", async
     },
   });
 
-  const instances = await new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
-  }).build();
-
   // The link is carried by the property, so the directive attribute goes away.
   const pointer = byName(instances, "Pointer");
   assert.ok(pointer.properties?.Value, "the ref should still be linked");
@@ -193,7 +179,7 @@ test("RojoSnapshotBuilder strips the ref attributes once they are linked", async
 test("RojoSnapshotBuilder skips dangling and malformed refs without failing", async () => {
   const tmp = makeTempDir();
 
-  write(tmp, "default.project.json", {
+  const instances = await buildProject(tmp, {
     name: "refs",
     tree: {
       $className: "DataModel",
@@ -215,11 +201,6 @@ test("RojoSnapshotBuilder skips dangling and malformed refs without failing", as
     },
   });
 
-  const instances = await new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
-  }).build();
-
   assert.strictEqual(byName(instances, "Dangling").properties, undefined);
   assert.strictEqual(byName(instances, "Malformed").properties, undefined);
   assert.strictEqual(byName(instances, "BarePrefix").properties, undefined);
@@ -230,7 +211,7 @@ test("RojoSnapshotBuilder skips dangling and malformed refs without failing", as
 test("RojoSnapshotBuilder resolves a ref pointing forward to a later instance", async () => {
   const tmp = makeTempDir();
 
-  write(tmp, "default.project.json", {
+  const instances = await buildProject(tmp, {
     name: "refs",
     tree: {
       $className: "DataModel",
@@ -245,11 +226,6 @@ test("RojoSnapshotBuilder resolves a ref pointing forward to a later instance", 
     },
   });
 
-  const instances = await new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
-  }).build();
-
   const target = byName(instances, "ZLater");
   assert.deepStrictEqual(byName(instances, "Pointer").properties?.Value, {
     Ref: { guid: target.guid, path: target.path },
@@ -261,7 +237,7 @@ test("RojoSnapshotBuilder resolves a ref pointing forward to a later instance", 
 test("RojoSnapshotBuilder keeps the first of two identical ref ids", async () => {
   const tmp = makeTempDir();
 
-  write(tmp, "default.project.json", {
+  const instances = await buildProject(tmp, {
     name: "refs",
     tree: {
       $className: "DataModel",
@@ -275,11 +251,6 @@ test("RojoSnapshotBuilder keeps the first of two identical ref ids", async () =>
       },
     },
   });
-
-  const instances = await new RojoSnapshotBuilder({
-    cwd: tmp,
-    projectFile: "default.project.json",
-  }).build();
 
   const first = byName(instances, "AFirst");
   assert.deepStrictEqual(byName(instances, "Pointer").properties?.Value, {

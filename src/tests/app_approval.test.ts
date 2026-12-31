@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { APP_HEADER, APPROVAL_TOKEN_HEADER } from "../cloud/approve.js";
-import { appCss } from "./app_css.js";
+import { appCss, keysOf } from "./app_css.js";
 
 // 10/11/26: a write to the live game is answered in the app's own popup (Ender: the PowerShell
 // window "looked like a virus"). These read the app's real code: the Rust side holds the token,
@@ -18,14 +18,6 @@ const between = (text: string, from: string, to: string) => {
   const end = text.indexOf(to, start + from.length);
   return text.slice(start, end < 0 ? undefined : end);
 };
-
-/** The keys of one language's block in i18n.js */
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("ui/i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
 
 test("app approval: the hub gets the token on stdin, the answer carries it from Rust, and the windows never reach it", () => {
   const main = read("src-tauri/src/main.rs");

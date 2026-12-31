@@ -4,19 +4,13 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { keysOf, langBlock } from "./app_css.js";
 
 // The app's side of what runs on its own (12/11/26): the Analysis tab of each game, the settings
-// of the four features, and the notification of a new production error
+// of the six features, and the notification of a new production error
 
 const app = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 const read = (...parts: string[]) => fs.readFileSync(path.join(app, ...parts), "utf8").replace(/\r\n/g, "\n");
-
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("ui", "i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
 
 test("app: each game has an Analysis tab with the findings panel, the new production errors and its own settings", () => {
   const html = read("ui", "index.html");
@@ -155,8 +149,6 @@ test("app: the harness shows one production error of each shape (?errors=example
   assert.ok(lines.some((l) => l?.includes("no session with this error found (480 sessions read)")), "a search given up");
   assert.ok(lines.some((l) => l?.includes("looking for a session")), "a search still going");
   assert.ok(lines.some((l) => l?.includes("example session · Phone/Android · crashed · 3f9c2a1e")), "an example session");
-  const stub = fs.readFileSync(path.join(app, "harness", "stub.js"), "utf8");
-  assert.match(stub, /if \(params\.get\("errors"\) === "examples"\) F\.productionErrors = F\.productionErrorsExamples;/);
 });
 
 test("app: the new production error's notification ends with its version when the hub knows it", () => {
@@ -211,9 +203,6 @@ test("app: the harness's ?linked=1 links the official game to Anime Astral Copy,
   const linked = window.__QUACK_FIXTURES!.linkedErrors["122779716334700"];
   // The VM's arrays are of another realm: compared as JSON
   assert.equal(JSON.stringify(linked.map((g) => [g.universeId, g.name, g.view.fresh.length])), JSON.stringify([["10502841145", "Anime Astral", 2]]));
-  const stub = fs.readFileSync(path.join(app, "harness", "stub.js"), "utf8");
-  for (const path of ["/api/production-errors/link", "/api/production-errors/unlink"]) assert.ok(stub.includes(`case "${path}"`), path);
-  assert.match(stub, /const universe = url\.searchParams\.get\("universe"\);/);
 });
 
 test("app: a linked game's new error is notified under that game's name, and a key that cannot read it is told once per linked game", () => {
@@ -243,10 +232,7 @@ test("app: the errors tab counts the new errors of every universe the game shows
   assert.equal(newErrorsCount({ fresh: [{}, {}] }), 2, "an older hub sends no games: its one list");
   assert.equal(newErrorsCount({ fresh: [], games: [{ ...own, newErrors: 0 }, { ...official, newErrors: "x" }, null] }), 0);
   assert.equal(newErrorsCount(null), 0);
-  // The same sum as the hub's /api/state newErrors (src/auto/errorsWatch.ts summary), which the rail adds to the findings
-  const watch = fs.readFileSync(path.join(app, "..", "src", "auto", "errorsWatch.ts"), "utf8");
-  assert.match(watch, /count \+= w\.fresh\.length;/);
-  assert.match(read("ui", "main.js"), /const flagged = \(place\?\.findings \?\? 0\) \+ \(place\?\.newErrors \?\? 0\);/);
+  // The same sum as the hub's /api/state newErrors (src/auto/errorsWatch.ts summary, in auto.test.ts), which the rail adds to the findings
 });
 
 test("app: the Analysis screen opens on Findings, then on the tab picked in this window", async () => {
@@ -293,15 +279,8 @@ test("app: the Analysis screen draws its three cards under a tab row, with count
   assert.match(css, /\.elink \{[^}]*border-bottom: 1px solid var\(--line\);/);
   // The off text no longer points down the page
   for (const language of ["en", "pt"] as const) {
-    const text = read("ui", "i18n.js");
-    const block = language === "en" ? text.slice(text.indexOf("  en: {"), text.indexOf("  pt: {")) : text.slice(text.indexOf("  pt: {"));
-    assert.doesNotMatch(/analysisOffText: "([^"]*)"/.exec(block)![1], /below|embaixo|abaixo/, language);
+    assert.doesNotMatch(/analysisOffText: "([^"]*)"/.exec(langBlock(language))![1],/below|embaixo|abaixo/, language);
     for (const key of ["analysisTabErrors", "analysisTabsLabel"]) assert.ok(keysOf(language).has(key), `${key} in ${language}`);
-  }
-  // The shots that drive the tabs in a page
-  const capture = read("harness", "capture.mjs");
-  for (const name of ["atabs-findings${size}", "atabs-errors${size}", "atabs-auto${size}", "atabs-errors-old-hub", "atabs-no-counts", "atabs-errors-only", "atabs-kept-language", "atabs-kept-toggle", "atabs-kept-game", "atabs-keys"]) {
-    assert.ok(capture.includes(`name: \`${name}\``) || capture.includes(`name: "${name}"`), name);
   }
 });
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { keysOf } from "./app_css.js";
 
 // The app's UI inventory, frozen before the Quackify redesign (18/11/26). A restyle may move any
 // of these, but none may go: each command the windows call, each hub path, each view of the
@@ -125,14 +126,6 @@ const KEYS_BUILT = [
   "conflictsMany", "hunksMany", "linesAroundMany", "justNow", "min", "hours",
 ];
 
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  assert.ok(start >= 0 && end > start, `i18n.js has no "${language}" block where this test looks for it`);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
-
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 test("app inventory: every command, event and hub path the windows used is still called", () => {
@@ -184,7 +177,6 @@ test("app inventory: every string is still shown, in English and Portuguese", ()
   assert.deepEqual(lostIndirect, [], `strings no longer picked: ${lostIndirect.join(", ")}`);
   // The built ones, where they are built: the automation rows, tn's "Many" twin, duration()
   assert.ok(read("main.js").includes("t(`auto_${f}`), h(\"span\", { class: \"hint\" }, t(`auto_${f}_hint`))"), "the automation rows build their strings");
-  assert.ok(read("main.js").includes(`const AUTO_FEATURES = ["review", "panel", "errors", "precommit", "tests", "playTests"]`), "the six automation features (Quack Test's two last)");
   const i18n = read("i18n.js");
   assert.ok(i18n.includes("return t(n === 1 ? key : `${key}Many`, { n });"), "tn picks the Many twin");
   for (const key of ["conflicts", "hunks", "linesAround"]) assert.ok(code.includes(`tn("${key}"`), `tn("${key}") is still shown`);

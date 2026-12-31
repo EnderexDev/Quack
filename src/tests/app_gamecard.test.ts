@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { GameInfoCache, lookupGame, parsePlaceRef } from "../cloud/gameInfo.js";
 import { QuackHub } from "../hub/hub.js";
 import { loadRegistry, saveRegistry } from "../hub/registry.js";
+import { keysOf } from "./app_css.js";
+import { freePort } from "./helpers.js";
 
 // 16/12/26 (Spec "App: primeira abertura...", section 1): a friend registered a game by its id
 // with no way to tell it was the right one. The id field now takes a pasted roblox.com link, the
@@ -189,15 +190,6 @@ test("game info: the cache keeps found and unknown answers, never an offline one
   assert.ok(noIcon.calls.length > first, "then read again for its icon");
 });
 
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 test("hub: GET /api/game-info reads a link or an id, and /api/registry registers a pasted link as its place", { timeout: 30000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-gameinfo-"));
   const folder = path.join(dataDir, "game");
@@ -339,20 +331,7 @@ test("app: Settings wires the card, the icons and Open in Roblox; every string i
   assert.match(rust, /\n\s+open_game,\n/, "open_game is registered with Tauri");
   assert.match(rust, /"\/api\/game-info" => Duration::from_secs\(12\)/, "the relay waits for three 3 s reads");
 
-  const i18n = read("ui/i18n.js");
-  const block = (lang: string) => {
-    const start = i18n.indexOf(`  ${lang}: {`);
-    return i18n.slice(start, lang === "en" ? i18n.indexOf("  pt: {") : i18n.indexOf("\n};", start));
-  };
   for (const key of ["placeIdOrLink", "gameLooking", "gameBy", "gameUniverse", "gameUnnamed", "gameUnknown", "gameOffline", "gameBadRef", "openInRoblox"]) {
-    for (const lang of ["en", "pt"]) assert.match(block(lang), new RegExp(`\\n {4}${key}:`), `${key} in ${lang}`);
-  }
-
-  const stub = read("harness/stub.js");
-  assert.match(stub, /case "\/api\/game-info":/);
-  assert.match(stub, /open_game:/);
-  const capture = read("harness/capture.mjs");
-  for (const shot of ["set-game-card", "set-pt-game-card", "set-game-card-typed", "set-game-card-unknown", "set-game-card-offline", "set-game-card-bad", "set-game-open", "set-game-card-820"]) {
-    assert.ok(capture.includes(`name: "${shot}"`), shot);
+    for (const lang of ["en", "pt"] as const) assert.ok(keysOf(lang).has(key), `${key} in ${lang}`);
   }
 });

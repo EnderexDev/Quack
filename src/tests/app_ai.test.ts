@@ -5,16 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { codexDefaultModel, codexModels } from "../merge/ai.js";
+import { keysOf } from "./app_css.js";
 
 const ui = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "ui");
 const read = (name: string) => fs.readFileSync(path.join(ui, name), "utf8");
-
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
 
 // 14/11/26: the AI merge card showed the model as a read-only pill. It is now a choice: Sonnet,
 // Opus or Haiku for Claude Code; for Codex, the models its own cache lists, plus its default.

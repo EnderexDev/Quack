@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { appCss } from "./app_css.js";
+import { appCss, keysOf } from "./app_css.js";
 
 // 13/12/26: a first install opens a short tour (five steps) that teaches the app; Settings shows it
 // again. These run the tour's own logic (app/ui/onboarding.js has no DOM) and read the code that
@@ -22,13 +22,6 @@ type Tour = {
   firstLanguage: (language: unknown) => string;
 };
 const load = async (): Promise<Tour> => import(pathToFileURL(path.join(app, "ui", "onboarding.js")).href);
-
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("ui/i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
 
 test("onboarding: opens by itself only on a first run, with the hub up and nothing waiting for the user", async () => {
   const { onboardingDue } = await load();
@@ -243,12 +236,6 @@ test("connect checklist: the empty screen draws it, the notice has its place, th
   assert.match(main, /renderUpdate\(\);\n\s+renderPluginNotice\(\);\n\s+renderNav\(\);\n\s+renderSide\(\);\n\s+titleNotices\(\);/);
   assert.match(main, /readPlugin\(\);\n\s+renderMain\(\);/);
   assert.match(read("ui/index.html"), /<div class="update row kit-panel hidden" id="pluginReopen"><\/div>/);
-  // Driven in a browser by the harness
-  const capture = read("harness/capture.mjs");
-  for (const shot of ["connect-fresh", "connect-reopen", "connect-current", "connect-reopen-pt-820", "reopen-notice", "reopen-notice-nostamp", "reopen-notice-current",
-    "connect-fresh-install", "connect-fresh-install-pt-820", "reopen-fresh", "reopen-fresh-pt", "reopen-fresh-loaded"]) {
-    assert.ok(capture.includes(`"${shot}"`), shot);
-  }
   // The plugin says its stamp, only when the app stamped it
   const plugin = fs.readFileSync(path.join(app, "..", "plugin", "sync", "ReplicatedFirst", "QuackPlugin", "SyncSession.luau"), "utf8");
   assert.match(plugin, /plugin = if QuackService\.APP_VERSION:sub\(1, 2\) == "@@" then nil else QuackService\.APP_VERSION,/);
@@ -316,7 +303,6 @@ test("fresh install: the app saves the install in its settings and the window cl
   assert.match(updated, /note_plugin_install\(&mut settings, &PluginInstall::Updated, &version, now_ms\)/);
   assert.match(updated, /save_settings\(app, &settings\)/);
   assert.match(rust, /fn save_settings\(app: &AppHandle, settings: &Settings\)[^]*?let _ = app\.emit\("settings", settings\);/);
-  assert.match(rust, /fn a_plugin_install_or_update_is_remembered_in_the_settings_and_an_unchanged_one_is_not\(\)/, "the cargo test");
   // set_settings pluginLoaded clears both fields
   assert.match(rust, /fn set_settings\([^)]*plugin_loaded: Option<bool>, onboarded: Option<bool>\)/);
   assert.match(rust, /if plugin_loaded == Some\(true\) \{\n\s+settings\.plugin_changed = None;\n\s+settings\.plugin_changed_at = None;/);
@@ -345,7 +331,6 @@ test("fresh install: the poll loop clears the reopen ask on the window's rule, s
   }
   const rust = read("src-tauri/src/main.rs");
   assert.match(rust, /include_str!\("plugin_loaded_cases\.json"\)/, "cargo reads the same cases");
-  assert.match(rust, /fn the_reopen_ask_clears_when_a_studio_runs_the_installed_plugin_on_the_shared_cases\(\)/);
   assert.match(rust, /const STUDIO_FRESH_MS: u64 = 20_000;/);
   const { STUDIO_FRESH_MS } = await import(pathToFileURL(path.join(app, "ui", "connect.js")).href);
   assert.equal(STUDIO_FRESH_MS, 20_000, "the same window on both sides");

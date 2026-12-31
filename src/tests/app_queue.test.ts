@@ -3,18 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { appCss } from "./app_css.js";
+import { keysOf } from "./app_css.js";
 
 const ui = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app", "ui");
 const read = (name: string) => fs.readFileSync(path.join(ui, name), "utf8");
-
-/** The keys of one language's block in i18n.js */
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
 
 test("app: the Queue tab and the Queue settings have every string in English and Portuguese", () => {
   // The Queue is a rail icon (04/12/26): its name comes from viewName(), the title and aria-label
@@ -154,9 +146,6 @@ test("app queue: the running test comes first, the queued ones keep their order,
 // whole screen) and draw their blocks as loose cards on the stage, as the game's numbers above
 test("app layout: the Queue and the Folder are loose cards on the stage, Today the kit's big numbers", () => {
   const main = read("main.js");
-  // The #content frame is gone (task D): #content is made bare and nothing makes it a card
-  assert.ok(main.includes(`h("div", { id: "content", class: "content" })`), "#content is made with no card class");
-  assert.doesNotMatch(main, /getElementById\("content"\)\.classList\.(toggle|add)\("kit-card"/, "nothing makes #content a card");
   const queue = main.slice(main.indexOf("async function renderQueue("), main.indexOf("function renderFolder("));
   const folder = main.slice(main.indexOf("function renderFolder("), main.indexOf("function nameField("));
   // No card of the old frame's look is left: every block is the kit's card
@@ -180,9 +169,6 @@ test("app layout: the Queue and the Folder are loose cards on the stage, Today t
   // Folder: one loose card, the armed warning brought into view
   assert.ok(folder.includes('h("div", { class: "kit-card fcard" },'));
   assert.ok(folder.includes('sure.scrollIntoView({ block: "nearest" });'));
-  // The old tile rules are gone from every sheet (shell.css kept them for the Queue until now)
-  const css = appCss().replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.doesNotMatch(css, /(^|[\s,}])\.stats?(\s|\.|,|\{)/m, "an old .stat or .stats rule is left");
   // Six tiles, three on a narrow page, and the brand stays off the tab
   const own = read("views-queue.css");
   assert.match(own, /\.queue \.qstats \{ display: grid; grid-template-columns: repeat\(6, minmax\(0, 1fr\)\);/);

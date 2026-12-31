@@ -5,14 +5,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { verdictText } from "../control/commands.js";
-import { fnv1a, inferJobFiles, jobFingerprint, planGroups, playTestFiles } from "../queue/disk.js";
+import { QuackHub } from "../hub/hub.js";
+import { saveRegistry } from "../hub/registry.js";
+import { fnv1a, foreignIn, inferJobFiles, jobFingerprint, planGroups, playTestFiles } from "../queue/disk.js";
+import { HubQueues } from "../queue/hubQueues.js";
 import { RUNNER, StudioLock, rankWaiters, type GrantRecord, type Waiter } from "../queue/lock.js";
-import { PRELUDE } from "../queue/prelude.js";
+import { luaString, PRELUDE } from "../queue/prelude.js";
+import { PublishLine } from "../queue/publish.js";
 import { collectionMs, PlaceQueue, queueDir, type StudioPort, type Verdict } from "../queue/queue.js";
-import { DEFAULT_SETTINGS, effectiveSettings, loadSettings, saveSettings, type QueueSettings } from "../queue/settings.js";
+import { DEFAULT_SETTINGS, effectiveSettings, loadSettings, readGameConfig, saveSettings, type QueueSettings } from "../queue/settings.js";
+import { call as api, endQueue, freePort, wait } from "./helpers.js";
 import { removeDir } from "./removeDir.js";
-
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 test("the verdict distinguishes a completed job that skipped all its checks", () => {
   const job = { name: "profile", pass: true, phases: { check: { checks: [] } } };
@@ -327,8 +330,6 @@ test("planGroups: disjoint worktrees share a play, overlapping ones do not, one 
 // A fake Studio behind the place's daemon
 
 interface FakeOptions {
-  /** Job phase behaviour from markers in the job's source */
-  failShared?: boolean;
   readyAfter?: number;
   infraFirst?: number;
   /** Called as each job phase starts, before it answers (a test edits a file mid-run there) */
@@ -974,7 +975,7 @@ test("queue: a hold past the cap while a job waits is ended and the job runs", {
   }
 });
 
-test("queue: history older than historyDays is pruned, 0 keeps it", () => {
+test("queue: history older than historyDays is pruned, 0 keeps it", async () => {
   const { tmp, folder } = makeGame();
   const { port } = fakeStudio(folder);
   try {
@@ -993,38 +994,7 @@ test("queue: history older than historyDays is pruned, 0 keeps it", () => {
 // ---------------------------------------------------------------------------------------
 // Through the hub's API
 
-async function freePort(): Promise<number> {
-  const net = await import("node:net");
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as import("node:net").AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function api(port: number, method: "GET" | "POST", pathname: string, body?: unknown): Promise<{ status: number; body: any }> {
-  const http = await import("node:http");
-  const payload = body === undefined ? undefined : JSON.stringify(body);
-  // A fresh connection each call: a kept-alive one dies with the hub a test restarts
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      { host: "127.0.0.1", port, method, path: pathname, agent: false, headers: payload ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } : {} },
-      (res) => {
-        let text = "";
-        res.setEncoding("utf8");
-        res.on("data", (c) => (text += c));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(text || "null") }));
-      },
-    );
-    req.on("error", reject);
-    req.end(payload);
-  });
-}
-
 test("hub API: capability, settings, the lock and its line, a job kept over a hub restart", { timeout: 60_000 }, async () => {
-  const { QuackHub } = await import("../hub/hub.js");
-  const { saveRegistry } = await import("../hub/registry.js");
   const { tmp, folder } = makeGame();
   const registryFile = path.join(tmp, "hub.json");
   saveRegistry(registryFile, { places: { "555": { folder, name: "Game" } } });
@@ -1098,7 +1068,6 @@ test("hub API: capability, settings, the lock and its line, a job kept over a hu
 });
 
 test("luaString: a text ending in ] (or ]=) still round-trips whole", async () => {
-  const { luaString } = await import("../queue/prelude.js");
   const decode = (lua: string) => {
     const m = /^\[(=*)\[\n([\s\S]*)\]\1\]$/.exec(lua)!;
     // The first closing bracket of that level is where Luau ends the string
@@ -1123,7 +1092,6 @@ test("settings: a settings file holding null or a list is replaced on the next s
 });
 
 test("hub queues: a hold asked as an absurd number is kept in range, and the line stays in arrival order", async () => {
-  const { HubQueues } = await import("../queue/hubQueues.js");
   const { tmp, folder } = makeGame();
   const { port } = fakeStudio(folder);
   const queues = new HubQueues({ registryFile: path.join(tmp, "hub.json"), places: () => ({ "9": { folder } }), port: () => port, log: () => {}, settingsFile: path.join(tmp, "s.json") });
@@ -1166,7 +1134,6 @@ test("queue: a play left up is still adopted when Studio answers only after a mo
 });
 
 test("hub queues: a job's name from its header is cut to 200 characters", async () => {
-  const { HubQueues } = await import("../queue/hubQueues.js");
   const { tmp, folder } = makeGame();
   const { port } = fakeStudio(folder);
   const queues = new HubQueues({ registryFile: path.join(tmp, "hub.json"), places: () => ({ "9": { folder } }), port: () => port, log: () => {}, settingsFile: path.join(tmp, "s.json") });
@@ -1204,7 +1171,6 @@ test("queue: a holder's Studio calls do not rewrite the state file each time; a 
 });
 
 test("settings: a game's file is read again only when it changes", async () => {
-  const { readGameConfig } = await import("../queue/settings.js");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-gc-"));
   try {
     fs.mkdirSync(path.join(tmp, ".claude"));
@@ -1245,7 +1211,6 @@ test("lock: a second client capped does not free the first one before the batch"
 });
 
 test("disk: an instance whose name holds a space is read whole in a traceback", async () => {
-  const { foreignIn } = await import("../queue/disk.js");
   const sourcemap = {
     ok: true,
     byFile: new Map([["sync/ServerStorage/Inventory Config.luau", ["ServerStorage", "Inventory Config"]]]),
@@ -1722,10 +1687,7 @@ test("queue: Studio refusing the play start spends no try: the jobs wait with `s
     assert.equal(queue.status().stuck, null);
     assert.equal(queue.stats().notRun, 0);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -1741,10 +1703,7 @@ test("queue: three refusals with infraTries 3 still run the job, with no try spe
     assert.equal(v.infraRetried, undefined);
     assert.equal(s.attempts.length, 4);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -1776,10 +1735,7 @@ test("queue: refused past stuckGiveUpMin, the jobs that waited are answered as i
     assert.equal(today.failures.infra, undefined);
     assert.equal(lines.filter((l) => / INFRA/.test(l)).length, 2, "each answered once");
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -1807,10 +1763,7 @@ test("queue: unstick ends the test Studio thinks is running through its play ser
     assert.equal(v.pass, true, JSON.stringify(v.reason));
     assert.equal(queue.status().stuck, null);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -1852,10 +1805,7 @@ test("queue: today leaves infra out of jobs and passed; recent lists the day's a
     assert.equal(recent.length, 15);
     assert.equal(recent[0].name, "more 14");
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -1873,10 +1823,7 @@ test("queue: while stuck, another failure (Studio gone) still spends the infra t
     assert.equal(v.infra, true);
     assert.match(v.reason!, /^infra \(after 3 tries\): the queue failed: Studio is not connected/);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -1908,10 +1855,7 @@ test("queue stuck: a foreign play between refusals starts the refusal clock over
     s.phantom = false;
     assert.equal((await verdictOf(queue, j.id)).pass, true);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -1937,10 +1881,7 @@ test("queue stuck: a session holding Studio longer than two retries starts the r
     s.phantom = false;
     assert.equal((await verdictOf(queue, j.id)).pass, true);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -2008,10 +1949,7 @@ test("queue stuck: the last job dropped ends the stuck state, with its one verdi
     assert.ok(queue.jobStatus(j.id).verdict?.dropped);
     assert.equal(queue.status().today.notRun, 0);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -2035,10 +1973,7 @@ test("queue stuck: each job is answered only after it waited stuckGiveUpMin itse
     assert.equal(vb.infra, true);
     assert.ok(vb.queuedMs >= 1100, `B answered after ${vb.queuedMs} ms`);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -2069,10 +2004,7 @@ test("queue stuck: a play Quack did not start (Local Server test) shows as stuck
     assert.equal(v.pass, true, JSON.stringify(v.reason));
     assert.equal(queue.status().stuck, null);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -2122,10 +2054,7 @@ test("queue stuck: a foreign play is watched without the lock: no grant row per 
     assert.equal(queue.status().stuck, null);
     assert.equal(queue.stats().grants, 10, "the session's holds, no more");
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -2156,10 +2085,7 @@ test("queue stuck: a job given up says the refusals it waited through, not the w
     const gaveUp = historyRows(folder).filter((r) => r.kind === "stuck" && r.gaveUp);
     assert.ok(gaveUp.at(-1)!.tries > tb + 2, `the streak's count ${gaveUp.at(-1)!.tries} against B's ${tb}`);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -2195,10 +2121,7 @@ test("queue: a job dropped while its play starts gets no second verdict, and is 
     assert.equal(st.today.notRun, 0);
     assert.deepEqual(st.recent, []);
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
@@ -2259,15 +2182,11 @@ test("queue: failed 0-job batch does not lift active cap, and second fresh job d
     assert.ok(!v2.play?.includes("joined the running play"), `second fresh job must get its own play: ${v2.play}`);
     assert.ok(s.plays.length > startsBefore, "second fresh job triggered a fresh play start");
   } finally {
-    queue.stop();
-    await queue.idle();
-    queue.stop();
-    removeDir(tmp);
+    await endQueue(queue, tmp);
   }
 });
 
 test("publish queue: concurrent claim waits for git validation and join checks publish is still current", async () => {
-  const { PublishLine } = await import("../queue/publish.js");
   let releaseHead!: () => void;
   let releaseAnc!: () => void;
   const headGate = new Promise<void>((r) => (releaseHead = r));
@@ -2282,7 +2201,6 @@ test("publish queue: concurrent claim waits for git validation and join checks p
   let headCalls = 0;
   let blockHead = false;
   let failAncestor = false;
-  let blockSlowRider = false;
   const pq = new PublishLine({
     folder: "D:\\fake",
     now: () => now,
@@ -2298,11 +2216,6 @@ test("publish queue: concurrent claim waits for git validation and join checks p
       },
       isAncestor: async (_f: string, commit: string) => {
         if (commit === "missing-commit" && failAncestor) return false;
-        if (commit === "slow-rider" && blockSlowRider) {
-          blockSlowRider = false;
-          await ancGate;
-          return true;
-        }
         return true;
       },
     },

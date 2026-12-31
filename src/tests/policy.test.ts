@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +11,7 @@ import type { Dpapi } from "../cloud/vault.js";
 import { robloxEnv } from "../control/roblox.js";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
+import { freePort } from "./helpers.js";
 
 // Ender's call, 17/12/26: per kind of cloud write, Allow (no Accept), Ask (the default) or
 // Forbid, set only in the app; his correction the same day: a default every game follows, and a
@@ -254,17 +254,6 @@ test("policy: a file changed by hand, signed with another key, or unreadable is 
     s.done();
   }
 });
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as net.AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-}
 
 test("policy: only the app's token saves it through the hub; anyone reads it", { timeout: 30000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-policy-hub-"));

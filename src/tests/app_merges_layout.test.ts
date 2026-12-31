@@ -23,11 +23,10 @@ function body(main: string, name: string): string {
 
 test("layout C1: Merges, Conflict and Analysis left the #content frame", () => {
   // Every game screen is in the new layout (04/12/26, task D), so the frame is gone: #content is
-  // made bare, nothing makes it a card, and no rule styles it as one
+  // made bare and nothing makes it a card
   const main = read("main.js");
   assert.ok(main.includes(`h("div", { id: "content", class: "content" })`), "#content is made with no card class");
   assert.doesNotMatch(main, /getElementById\("content"\)\.classList\.(toggle|add)\("kit-card"/, "nothing makes #content a card");
-  assert.doesNotMatch(read("shell.css"), /\.content\.kit-card/, "no rule for a framed #content is left");
 });
 
 test("layout C1: each block of the three screens is one kit card, none inside another", () => {

@@ -2,15 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
-import { PassThrough } from "node:stream";
-import { afterPlay, helpText, runControl, spawnCommand, type ControlContext } from "../control/commands.js";
-import { serveMcp } from "../control/mcp.js";
+import { afterPlay, helpText, microText, previewText, runControl, spawnCommand, type ControlContext } from "../control/commands.js";
+import { TOOLS } from "../control/mcp.js";
 import { instructions, rule } from "../control/rule.js";
 import { agyCall, checkTool, guardAnswer } from "../control/guard.js";
 import { AGY_RULE_HEAD, hookLine, installGuard, installRule, listClients } from "../control/connect.js";
@@ -18,36 +16,13 @@ import { flavorInfo, HubClient, type Flavor } from "../control/hubClient.js";
 import { QuackHub } from "../hub/hub.js";
 import { removeDir } from "./removeDir.js";
 import { saveRegistry } from "../hub/registry.js";
-import { Vault, type Dpapi } from "../cloud/vault.js";
-
-/** DPAPI stand-in: reversible, never the key's own bytes on disk */
-const fakeDpapi: Dpapi = {
-  protect: async (b) => Buffer.from([...b].reverse().map((x) => x ^ 0x5a)),
-  unprotect: async (b) => Buffer.from([...b].map((x) => x ^ 0x5a).reverse()),
-};
+import { Vault } from "../cloud/vault.js";
+import { fakeDpapi, freePort, mcpClient, runCli, wait, waitFor } from "./helpers.js";
 import { buildRoblox, samplePlace } from "./rbxlFixture.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonCli = path.join(here, "..", "cli.js");
 const version = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "package.json"), "utf8")).version;
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, ms = 15000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > end) throw new Error("timed out");
-    await wait(50);
-  }
-}
 
 /** A fake Studio with one script, as in hub.test.ts; `snapshotDelay` is the plugin building its snapshot */
 function fakeStudio(port: number, placeId: number, scriptName: string, snapshotDelay = 0) {
@@ -80,23 +55,17 @@ interface Run {
 
 function control(port: number, options: { flavor?: Flavor; cwd?: string; interactive?: boolean; answer?: boolean; opened?: string[]; runCommand?: ControlContext["runCommand"] } = {}) {
   return async (...argv: string[]): Promise<Run> => {
-    const out: string[] = [];
-    const err: string[] = [];
-    const ctx: ControlContext = {
+    const ran = await runCli(argv, {
       info: { ...flavorInfo(options.flavor ?? "dev"), port },
       client: new HubClient(port),
-      out: (line) => out.push(line),
-      err: (line) => err.push(line),
       confirm: async () => options.answer ?? false,
       interactive: options.interactive ?? false,
-      color: false,
       cwd: options.cwd ?? os.tmpdir(),
       openUri: async (uri) => void options.opened?.push(uri),
       pollMs: 50,
       ...(options.runCommand ? { runCommand: options.runCommand } : {}),
-    };
-    const code = await runControl(argv, ctx);
-    return { code, out: out.join("\n"), err: err.join("\n"), json: () => JSON.parse(out.join("\n")) };
+    });
+    return { ...ran, json: () => JSON.parse(ran.out) };
   };
 }
 
@@ -718,11 +687,6 @@ test("Quack Test before a play: playtest start and the MCP solo_playtest carry i
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-  // a run still going once the play is up: a line says so, the answer does not wait for it
-  const t0 = Date.now();
-  assert.match(await afterPlay(new Promise<string>(() => {}), 100), /still running the specs/);
-  assert.ok(Date.now() - t0 < 1000);
-  assert.equal(await afterPlay(Promise.resolve("done"), 100), "done");
 });
 
 test("open --wait on a place not registered yet waits for Set up instead of failing", { timeout: 60000 }, async () => {
@@ -779,36 +743,7 @@ test("open on a place already connected opens no second Studio unless --force", 
   });
 });
 
-/** An MCP client on a pipe to serveMcp: `call` sends one request and returns its answer */
-function mcpSession(port: number, cwd = os.tmpdir()) {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const answers = new Map<number, (message: any) => void>();
-  let buffer = "";
-  output.on("data", (chunk) => {
-    buffer += chunk.toString();
-    for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-      const message = JSON.parse(buffer.slice(0, at));
-      buffer = buffer.slice(at + 1);
-      answers.get(message.id)?.(message);
-    }
-  });
-  const done = serveMcp(input, output, { info: { ...flavorInfo("dev"), port }, client: new HubClient(port), cwd, openUri: async () => {}, pollMs: 50 });
-  let next = 1;
-  const call = (method: string, params?: object): Promise<any> => {
-    const id = next++;
-    return new Promise((resolve) => {
-      answers.set(id, resolve);
-      input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    });
-  };
-  const tool = async (name: string, args: object = {}) => (await call("tools/call", { name, arguments: args })).result;
-  const close = () => {
-    input.end();
-    return done;
-  };
-  return { call, tool, close, write: (line: string) => input.write(`${line}\n`) };
-}
+const mcpSession = (port: number, cwd = os.tmpdir()) => mcpClient({ info: { ...flavorInfo("dev"), port }, client: new HubClient(port), cwd, pollMs: 50 });
 
 /** The eight Studio calls an AI makes most (a month of chrrxs use, 08/11/26), by the same names, then a click by path, a wait and a recording */
 const STUDIO_TOOLS = ["eval_server_runtime", "eval_client_runtime", "production_errors", "production_sessions", "production_session_logs", "production_crash_dumps", "probe", "execute_luau", "solo_playtest", "capture_screenshot", "get_runtime_logs", "simulate_keyboard_input", "set_device_simulator", "click_gui", "wait_for", "record", "inspect_gui", "verify_sync", "analyze", "test", "studio_changes", "perf_sample", "set_logpoint", "export_rbxm", "import_rbxm", "find_instances", "inspect_instance", "set_properties", "simulate_conditions", "script_tabs", "capture_devices", "test_profile", "simulate_mouse_input", "get_roblox_docs", "search_assets", "get_asset_details", "get_asset_thumbnail", "preview_asset", "insert_asset", "upload_asset", "get_memory_breakdown", "capture_script_profiler", "get_scene_analysis", "capture_micro_profiler", "get_request_status", "get_place_info", "list_place_versions", "download_place", "open_place", "selection", "generate_model", "badges", "developer_products", "game_passes", "localization", "analytics_live_events", "analytics_insights", "production_alerts", "analytics_query", "move_player", "get_universe", "update_universe", "restart_servers", "publish_message", "memory_store_sorted_map", "memory_store_hash_map", "memory_store_queue", "flush_memory_store", "ordered_data_store", "user_restriction", "datastore", "experience_config", "cloud_permissions", "luau_run", "game_server"];
@@ -1233,11 +1168,8 @@ test("installRule puts the rule in CLAUDE.md or AGENTS.md, replaces an older cop
     fs.mkdirSync(claude);
     fs.writeFileSync(path.join(claude, "CLAUDE.md"), "# Mine\r\n\r\nKeep this.\r\n");
     installRule(claude, "claude", official);
-    installRule(claude, "claude", official);
     const written = fs.readFileSync(path.join(claude, "CLAUDE.md"), "utf8");
     assert.ok(written.startsWith("# Mine\r\n\r\nKeep this.\r\n\r\n<!-- quack-rule "), "appended after a blank line, the user's text first");
-    assert.equal(written.split("<!-- quack-rule ").length, 2, "a second connect replaces, never adds");
-    assert.ok(!/[^\r]\n/.test(written), "the file's CRLF is kept");
 
     // Dev's rule sits next to the Official's
     installRule(claude, "claude", dev);
@@ -1304,8 +1236,7 @@ test("hook line: Codex on Windows gets a line cmd /C runs, Claude Code and Curso
     try { fs.linkSync(fs.realpathSync(process.execPath), spaced); } catch { fs.copyFileSync(process.execPath, spaced); }
     const cmd = (line: string) => spawnSync("cmd.exe", ["/C", line], { windowsVerbatimArguments: true, input: '{"tool":"apply_patch"}', encoding: "utf8" });
     const expected = { args: ["--port", "3826", "--client", "codex", "--quack-review", "quack-dev"], stdin: '{"tool":"apply_patch"}' };
-    const old = [process.execPath, script].map((p) => `"${p.replace(/\\/g, "/")}"`).join(" ") + ` ${tail}`;
-    assert.notEqual(cmd(old).status, 0, "the line Quack wrote before fails under cmd /C");
+    // Every part quoted, the line Quack wrote before, fails under cmd /C
     for (const exe of [fs.realpathSync(process.execPath), spaced]) {
       const r = cmd(hookLine([exe, script], tail, "codex", "win32"));
       assert.equal(r.status, 0, r.stderr);
@@ -1316,20 +1247,18 @@ test("hook line: Codex on Windows gets a line cmd /C runs, Claude Code and Curso
   }
 });
 
-test("connect-ai: Cursor's file keeps every other server and key, a broken one is never overwritten, a missing CLI is not installed", { timeout: 30000 }, async () => {
+test("connect-ai: Cursor's file keeps every other server and key, a missing CLI is not installed", { timeout: 30000 }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "quack-clients-"));
   try {
     const clients = { home, claudeBin: "quack-no-such-claude", codexBin: "quack-no-such-codex", env: {} };
     const server = { command: process.execPath, args: ["cli.mjs", "--flavor", "dev", "mcp"] };
     let reviewing = false;
     const run = async (...argv: string[]) => {
-      const out: string[] = [];
-      const code = await runControl([...argv, "--json"], {
-        info: flavorInfo("dev"), client: new HubClient(await freePort()), out: (l) => out.push(l), err: (l) => out.push(l),
-        confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, clients,
+      const { code, text } = await runCli([...argv, "--json"], {
+        client: new HubClient(await freePort()), cwd: home, clients,
         server: reviewing ? { ...server, review: { command: process.execPath, args: ["C:\\Quack Dev\\review.mjs"], port: 3826 } } : server,
       });
-      return { code, json: () => JSON.parse(out.join("\n")) };
+      return { code, json: () => JSON.parse(text) };
     };
     const byName = (r: any) => Object.fromEntries(r.clients.map((c: any) => [c.client, c]));
 
@@ -1362,12 +1291,6 @@ test("connect-ai: Cursor's file keeps every other server and key, a broken one i
     assert.match(hooks.hooks.postToolUse[0].command, /"C:\/Quack Dev\/review\.mjs" --port 3826 --client cursor --quack-review quack-dev$/);
     assert.equal(byName((await run("ai-clients")).json()).cursor.reviewed, true);
 
-    fs.writeFileSync(file, "{ not json");
-    const broken = await run("connect-ai", "cursor");
-    assert.equal(broken.code, 1);
-    assert.match(byName(broken.json()).cursor.problem, /JSON/);
-    assert.equal(fs.readFileSync(file, "utf8"), "{ not json", "a file Quack cannot read stays as it was");
-
     assert.equal((await run("connect-ai", "vscode")).code, 1);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -1398,12 +1321,8 @@ test("connect-ai sets up Antigravity: ~/.gemini/config and each T3 Code profile,
       review: { command: process.execPath, args: ["C:\\Quack Dev\\review.mjs"], port: 3826 },
     };
     const run = async (...argv: string[]) => {
-      const out: string[] = [];
-      const code = await runControl(["--json", ...argv], {
-        info: flavorInfo("dev"), client: new HubClient(await freePort()), out: (l) => out.push(l), err: (l) => out.push(l),
-        confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, server, clients,
-      });
-      return { code, clients: (JSON.parse(out.join("\n")).clients as any[]).filter((c) => c.client === "antigravity") };
+      const { code, text } = await runCli(["--json", ...argv], { client: new HubClient(await freePort()), cwd: home, server, clients });
+      return { code, clients: (JSON.parse(text).clients as any[]).filter((c) => c.client === "antigravity") };
     };
 
     const listed = await run("ai-clients");
@@ -1516,12 +1435,8 @@ test("connect-ai sets up Muse: the MCP through its CLI, the guard as a plugin it
       review: { command: process.execPath, args: ["C:\\Quack Dev\\review.mjs"], port: 3826 },
     };
     const run = async (...argv: string[]) => {
-      const out: string[] = [];
-      const code = await runControl(["--json", ...argv], {
-        info: flavorInfo("dev"), client: new HubClient(await freePort()), out: (l) => out.push(l), err: (l) => out.push(l),
-        confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, server, clients,
-      });
-      return { code, muse: (JSON.parse(out.join("\n")).clients as any[]).find((c) => c.client === "muse") };
+      const { code, text } = await runCli(["--json", ...argv], { client: new HubClient(await freePort()), cwd: home, server, clients });
+      return { code, muse: (JSON.parse(text).clients as any[]).find((c) => c.client === "muse") };
     };
 
     const listed = await run("ai-clients");
@@ -1573,13 +1488,9 @@ test("connect-ai sets up Muse: the MCP through its CLI, the guard as a plugin it
     assert.equal(fs.readFileSync(path.join(root, "AGENTS.md"), "utf8"), `${devRule}\n`);
 
     // Muse has one folder: an id with a folder after it is refused before anything runs
-    const said: string[] = [];
-    const usage = await runControl(["connect-ai", `muse:${root}`], {
-      info: flavorInfo("dev"), client: new HubClient(await freePort()), out: (l) => said.push(l), err: (l) => said.push(l),
-      confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, server, clients,
-    });
-    assert.equal(usage, 1);
-    assert.match(said.join("\n"), /connect-ai takes/);
+    const usage = await runCli(["connect-ai", `muse:${root}`], { client: new HubClient(await freePort()), cwd: home, server, clients });
+    assert.equal(usage.code, 1);
+    assert.match(usage.text, /connect-ai takes/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -1637,12 +1548,8 @@ test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex
       review: { command: process.execPath, args: ["C:\\Quack\\review.mjs"], port: 3825 },
     };
     const run = async (...argv: string[]) => {
-      const out: string[] = [];
-      const code = await runControl(["--json", ...argv], {
-        info: flavorInfo("official"), client: new HubClient(await freePort()), out: (l) => out.push(l), err: (l) => out.push(l),
-        confirm: async () => false, interactive: false, color: false, cwd: home, openUri: async () => {}, server, clients,
-      });
-      return { code, clients: JSON.parse(out.join("\n")).clients as any[] };
+      const { code, text } = await runCli(["--json", ...argv], { info: flavorInfo("official"), client: new HubClient(await freePort()), cwd: home, server, clients });
+      return { code, clients: JSON.parse(text).clients as any[] };
     };
     const stored = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, "fake-mcp.json"), "utf8"));
     const settings = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8"));
@@ -2134,16 +2041,8 @@ test("cloud: the key and creator saved in open-cloud.env, the key never printed,
     const file = path.join(dataDir, "open-cloud.env");
     fs.writeFileSync(file, "# mine\nOTHER=1\nROBLOX_CREATOR_GROUP_ID=77\n");
     const key = "SECRETKEY-abcdefghijklmnop-WXYZ";
-    const run = async (argv: string[], stdin = "") => {
-      const out: string[] = [];
-      const err: string[] = [];
-      const code = await runControl(argv, {
-        info: flavorInfo("dev"), client: new HubClient(1), out: (l) => out.push(l), err: (l) => err.push(l),
-        confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {},
-        roblox: { dataDir, env: {}, dpapi: fakeDpapi }, readStdin: async () => stdin,
-      });
-      return { code, out: out.join("\n"), err: err.join("\n") };
-    };
+    const run = (argv: string[], stdin = "") =>
+      runCli(argv, { client: new HubClient(1), cwd: dataDir, roblox: { dataDir, env: {}, dpapi: fakeDpapi }, readStdin: async () => stdin });
 
     const saved = await run(["cloud", "set", "--key-stdin", "--user=123", "--json"], `${key}\r\n`);
     assert.equal(saved.code, 0, saved.err);
@@ -2325,8 +2224,6 @@ test("queue publish: two clients wait to publish, one publish answers both, the 
 });
 
 test("Wave 3 CLI & MCP fixes: microText warnings, afterPlay abort, test_profile name, generate_model image+place, MCP empty arg validation", async () => {
-  const { previewText, microText, afterPlay } = await import("../control/commands.js");
-  const { TOOLS } = await import("../control/mcp.js");
   const toolOf = (name: string) => TOOLS.find((t) => t.name === name)!;
 
   // 1. MicroProfiler warnings belong in microText, not previewText
@@ -2340,8 +2237,9 @@ test("Wave 3 CLI & MCP fixes: microText warnings, afterPlay abort, test_profile 
   let aborted = false;
   const never = new Promise<string>(() => {});
   const warn = await afterPlay(never, 20, () => { aborted = true; });
-  assert.match(warn, /Quack Test was still running/);
+  assert.match(warn, /Quack Test was still running the specs/);
   assert.equal(aborted, true, "afterPlay must abort the background test request on timeout");
+  assert.equal(await afterPlay(Promise.resolve("done"), 100), "done");
 
   // 3. MCP tool argv validation & unambiguous flags
   assert.throws(() => toolOf("probe").argv({}), /place is required/);

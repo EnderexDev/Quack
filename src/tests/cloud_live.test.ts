@@ -1,18 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { placeCloudLines, runControl } from "../control/commands.js";
-import { flavorInfo, HubClient } from "../control/hubClient.js";
+import { placeCloudLines } from "../control/commands.js";
+import { HubClient } from "../control/hubClient.js";
 import { TOOLS } from "../control/mcp.js";
 import { parseDuration } from "../control/live.js";
 import { cloudOpNames, isWrite } from "../cloud/ops.js";
-import type { Dpapi } from "../cloud/vault.js";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
+import { fakeDpapi, freePort, runCli } from "./helpers.js";
 
 // The live game's Open Cloud (09/11/26): servers and settings, MessagingService, MemoryStore,
 // ordered data stores and bans, each a named operation the hub runs with its key; every change
@@ -21,20 +20,6 @@ import { saveRegistry } from "../hub/registry.js";
 
 const KEY = "sk-live-secret-0123456789";
 const UNIVERSE = "10";
-
-const fakeDpapi: Dpapi = {
-  protect: async (b) => Buffer.from([...b].reverse().map((x) => x ^ 0x5a)),
-  unprotect: async (b) => Buffer.from([...b].map((x) => x ^ 0x5a).reverse()),
-};
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
@@ -241,13 +226,7 @@ async function withLive(body: (h: { run: (...argv: string[]) => Promise<{ code: 
   await hub.start();
   const client = new HubClient(port);
   const run = async (...argv: string[]) => {
-    const out: string[] = [];
-    const code = await runControl(argv, {
-      info: flavorInfo("dev"), client, out: (l) => out.push(l), err: (l) => out.push(l),
-      confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {},
-      roblox: { dataDir, fetch: web.fetch, env: {}, sleep: async () => {} },
-    });
-    const text = out.join("\n");
+    const { code, text } = await runCli(argv, { client, cwd: dataDir, roblox: { dataDir, fetch: web.fetch, env: {}, sleep: async () => {} } });
     assert.ok(!text.includes(KEY), `the key never shows: ${text}`);
     return { code, out: text };
   };
