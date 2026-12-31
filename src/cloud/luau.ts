@@ -47,7 +47,7 @@ export const luauOps: Record<string, CloudOp> = {
       const version = a.version === undefined || a.version === null ? undefined : wholeId(a.version, "version");
       if (typeof a.script !== "string" || !a.script.trim()) throw new RobloxError("script is required");
       // The user approves exactly what runs: a script the dialog cannot show whole never runs
-      const lines = a.script.replace(/\r?\n$/, "").split(/\r?\n/);
+      const lines = a.script.replace(/(\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/);
       // A NUL cuts the window's text, bidi and zero-width characters disguise what runs
       if (hasHiddenCharacters(a.script)) throw new RobloxError("the script has hidden characters (controls, bidi or other format characters, variation selectors): the approval must show exactly what runs, so they are refused");
       if (lines.length > MAX_LINES || a.script.length > MAX_CHARS) {

@@ -2402,6 +2402,8 @@ test("a cloud Luau run waits out a rate limit and a dropped answer: the script a
       const forty = Array.from({ length: 40 }, (_, i) => `print(${i})`).join("\n");
       assert.equal((await run(`${forty}\n`)).error, undefined);
       assert.match((await run(`${forty}\nprint(41)`)).error, /41 lines/);
+      // A lone \r breaks a line too: 41 of them were counted as one
+      assert.match((await run(`${forty}\nprint(41)`.replaceAll("\n", "\r"))).error, /41 lines/);
     }, async () => true);
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
