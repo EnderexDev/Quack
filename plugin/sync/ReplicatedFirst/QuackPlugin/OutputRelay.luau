@@ -106,17 +106,10 @@ function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): ((message: { [
 		table.clear(pending)
 	end
 
-	local function relay(message: string, messageType: Enum.MessageType, timestamp: number)
+	local function sendPayload(message: { [string]: any })
 		if stopped then return end
-		local encOk, encoded = pcall(HttpService.JSONEncode, HttpService, {
-			type = "studioOutput",
-			message = message,
-			messageType = messageType.Name,
-			source = source,
-			timestamp = timestamp, -- Taken when logged so buffered messages keep their real time
-		})
+		local encOk, encoded = pcall(HttpService.JSONEncode, HttpService, message)
 		if not encOk then return end
-
 		if isOpen then
 			send(encoded)
 		else
@@ -124,6 +117,16 @@ function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): ((message: { [
 			if #pending >= MAX_PENDING_MESSAGES then table.remove(pending, 1) end
 			table.insert(pending, encoded)
 		end
+	end
+
+	local function relay(message: string, messageType: Enum.MessageType, timestamp: number)
+		sendPayload({
+			type = "studioOutput",
+			message = message,
+			messageType = messageType.Name,
+			source = source,
+			timestamp = timestamp, -- Taken when logged so buffered messages keep their real time
+		})
 	end
 
 	-- Previous messages are removed when a playtest is started, so getting the log history is fine
@@ -165,17 +168,6 @@ function OutputRelay.start(wsUrl: string, logToDaemon: boolean?): ((message: { [
 	end)
 	if client.ConnectionState == Enum.WebStreamClientState.Open then flush() end
 
-	local function sendPayload(message: { [string]: any })
-		if stopped then return end
-		local encOk, encoded = pcall(HttpService.JSONEncode, HttpService, message)
-		if not encOk then return end
-		if isOpen then
-			send(encoded)
-		elseif messageConnection.Connected then
-			if #pending >= MAX_PENDING_MESSAGES then table.remove(pending, 1) end
-			table.insert(pending, encoded)
-		end
-	end
 	return sendPayload, stop
 end
 

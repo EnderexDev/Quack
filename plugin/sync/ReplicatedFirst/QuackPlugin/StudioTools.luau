@@ -517,6 +517,15 @@ end
 -- One per DataModel, shared with the keys: a key pressed in one call is released by the next
 local virtualInput: any = nil
 
+local function getVirtualInput(): any
+	if not virtualInput then
+		local ok, made = pcall(function() return (UserInputService :: any):CreateVirtualInput() end)
+		if not ok or not made then error(`UserInputService:CreateVirtualInput() is not available here: {made}`, 0) end
+		virtualInput = made
+	end
+	return virtualInput
+end
+
 --[=[
 	The instance a path names, read from the play client: "Players.LocalPlayer.PlayerGui.Shop.Buy",
 	"PlayerGui.Shop.Buy", or "StarterGui.Shop.Buy" (the player's copy in PlayerGui). A name with
@@ -708,11 +717,7 @@ local function click(args: { [string]: any }): { [string]: any }
 	local used = method
 	local sendError: string? = nil
 	local clickOk, clickErr = pcall(function()
-		if not virtualInput then
-			local ok, made = pcall(function() return (UserInputService :: any):CreateVirtualInput() end)
-			if not ok or not made then error(`UserInputService:CreateVirtualInput() is not available here: {made}`, 0) end
-			virtualInput = made
-		end
+		getVirtualInput()
 		if method ~= "select" then
 			used = "input"
 			-- Where the engine saw the press, in GUI space: a press anywhere but the button's center
@@ -784,15 +789,6 @@ end
 --------------------------------------------------------------------------------------------
 -- Reading a GUI: the tree under a path as the player sees it. Sessions read PlayerGui in two of
 -- every three client evals (4732 of 6934, 05/10-07/11), each building its own table.concat.
-
-local function getVirtualInput(): any
-	if not virtualInput then
-		local ok, made = pcall(function() return (UserInputService :: any):CreateVirtualInput() end)
-		if not ok or not made then error(`UserInputService:CreateVirtualInput() is not available here: {made}`, 0) end
-		virtualInput = made
-	end
-	return virtualInput
-end
 
 local function isModifier(instance: Instance): boolean
 	return instance:IsA("UIComponent") or instance:IsA("UIStroke") or instance:IsA("UIGradient") or instance:IsA("UICorner")
@@ -1120,7 +1116,7 @@ function StudioTools.setGuidResolver(resolve: (guid: string) -> Instance?)
 end
 
 --- FNV-1a, 32 bits, over the bytes: h * 16777619 is h * 2^24 + h * 403, kept below 2^53
-local function fnv(text: string): number
+function StudioTools.fnv(text: string): number
 	local data = buffer.fromstring(text)
 	local h = 2166136261
 	for i = 0, buffer.len(data) - 1 do
@@ -1133,7 +1129,7 @@ end
 --- The daemon reads files with CRLF as LF (the sync counts them the same): Studio's text too
 local function sameText(text: string, len: number, hash: number): boolean
 	if string.find(text, "\r", 1, true) then text = (string.gsub(text, "\r\n", "\n")) end
-	return #text == len and fnv(text) == hash
+	return #text == len and StudioTools.fnv(text) == hash
 end
 
 local function sourceCheck(args: { [string]: any }): { [string]: any }
@@ -1744,12 +1740,6 @@ local function inspectInstance(args: { [string]: any }): { [string]: any }
 	return result
 end
 
---[=[
-	A value from JSON for a property or attribute: { Vector3 = {1, 2, 3} }, { Color3 = "#ff8800" },
-	{ UDim2 = {0, 10, 0.5, 0} }, { CFrame = {x, y, z} or {x, y, z, rx, ry, rz} }, { Enum = "Name" },
-	{ Instance = "Workspace.Part" }..., or a plain number, string, boolean or nil, which takes the
-	type of what is there now (a string on an enum property is that enum's item).
-]=]
 local function enumByName(enum: Enum, raw: string, label: string): EnumItem
 	local name = string.match(raw, "([^%.]+)$") or raw
 	local names = {}
@@ -1760,6 +1750,12 @@ local function enumByName(enum: Enum, raw: string, label: string): EnumItem
 	error(`{label} "{raw}" is not one of: {table.concat(names, ", ")}`, 0)
 end
 
+--[=[
+	A value from JSON for a property or attribute: { Vector3 = {1, 2, 3} }, { Color3 = "#ff8800" },
+	{ UDim2 = {0, 10, 0.5, 0} }, { CFrame = {x, y, z} or {x, y, z, rx, ry, rz} }, { Enum = "Name" },
+	{ Instance = "Workspace.Part" }..., or a plain number, string, boolean or nil, which takes the
+	type of what is there now (a string on an enum property is that enum's item).
+]=]
 local function parseValue(raw: any, current: any, label: string): any
 	local function numbers(list: any, count: number, kind: string): { number }
 		if type(list) == "string" then
@@ -2003,11 +1999,7 @@ end
 local function key(args: { [string]: any }): { [string]: any }
 	local why = notRendering()
 	if why then error(why, 0) end
-	if not virtualInput then
-		local ok, made = pcall(function() return (UserInputService :: any):CreateVirtualInput() end)
-		if not ok or not made then error(`UserInputService:CreateVirtualInput() is not available here: {made}`, 0) end
-		virtualInput = made
-	end
+	getVirtualInput()
 	if type(args.text) == "string" then
 		local ok, err = pcall(function() virtualInput:SendTextInput(args.text) end)
 		if not ok then error(`could not send the text: {err}`, 0) end
@@ -2041,16 +2033,6 @@ local function plain(value: any): any
 	if typeof(value) == "Vector2" then return { width = value.X, height = value.Y } end
 	if typeof(value) == "EnumItem" then return value.Name end
 	return value
-end
-
-local function enumNamed(enum: Enum, raw: string, label: string): EnumItem
-	local name = string.match(raw, "([^%.]+)$") or raw
-	local names = {}
-	for _, item in enum:GetEnumItems() do
-		if item.Name == name then return item end
-		table.insert(names, item.Name)
-	end
-	error(`{label} "{raw}" is not one of: {table.concat(names, ", ")}`, 0)
 end
 
 local function device(args: { [string]: any }): { [string]: any }
@@ -2099,7 +2081,7 @@ local function device(args: { [string]: any }): { [string]: any }
 			applied.deviceId = settings.deviceId
 		end
 		if settings.orientation then
-			local item = enumNamed(Enum.ScreenOrientation, settings.orientation, "orientation")
+			local item = enumByName(Enum.ScreenOrientation, settings.orientation, "orientation")
 			simulator:SetOrientationAsync(item)
 			applied.orientation = item.Name
 		end
@@ -2112,7 +2094,7 @@ local function device(args: { [string]: any }): { [string]: any }
 			applied.pixelDensity = settings.pixelDensity
 		end
 		if settings.scalingMode then
-			local item = enumNamed((Enum :: any).DeviceSimulatorScalingMode, settings.scalingMode, "scalingMode")
+			local item = enumByName((Enum :: any).DeviceSimulatorScalingMode, settings.scalingMode, "scalingMode")
 			simulator:SetScalingModeAsync(item)
 			applied.scalingMode = item.Name
 		end

@@ -54,13 +54,7 @@ return function(outerScope: Scope, props: Props): Instance
 	local isExpanded = scope:Value(props.Expanded or false)
 	local absoluteSize = scope:Value(Vector2.zero)
 
-	local isHovered = scope:Value(false)
-	local isPressed = scope:Value(false)
-
-	local state = getState(scope, {
-		Hovered = isHovered,
-		Pressed = isPressed,
-	})
+	local state, inputBegan, inputEnded = getState(scope)
 
 	local color = animate(
 		scope,
@@ -87,20 +81,8 @@ return function(outerScope: Scope, props: Props): Instance
 				AutoButtonColor = false,
 				Size = UDim2.new(1, 0, 0, Theme.CompSizeY.Large),
 				BackgroundColor3 = color,
-				[OnEvent "InputBegan"] = function(input)
-					if input.UserInputType == Enum.UserInputType.MouseMovement then
-						isHovered:set(true)
-					elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-						isPressed:set(true)
-					end
-				end,
-				[OnEvent "InputEnded"] = function(input)
-					if input.UserInputType == Enum.UserInputType.MouseMovement then
-						isHovered:set(false)
-					elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-						isPressed:set(false)
-					end
-				end,
+				[OnEvent "InputBegan"] = inputBegan,
+				[OnEvent "InputEnded"] = inputEnded,
 				[OnEvent "Activated"] = function() isExpanded:set(not peek(isExpanded)) end,
 				[Children] = {
 					scope:Corner {},

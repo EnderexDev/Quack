@@ -49,6 +49,8 @@ export type SettingsStore = {
 local SYNCED_PLACES_KEY = "QUACK_SYNCED_PLACES"
 -- Places the user said should never connect (no auto-connect, no Quack pop-ups)
 local IGNORED_PLACES_KEY = "QUACK_IGNORED_PLACES"
+-- Always saved to and read from the global level, whatever the scope
+local GLOBAL_KEYS = { "DEBUG_MODE", "SILENT_MODE", "AUTO_OPEN_MODAL", "SYNC_REMINDERS", "DAEMON_OUTPUT" }
 
 --[=[
 	Constructor for SettingsStore.
@@ -122,14 +124,11 @@ function SettingsStore:saveSettings()
 		scopedCopy[key] = value
 	end
 
-	-- Always persist debug/silent at the global level.
 	local globalScoped = allSettings[self.scopeEnum.GLOBAL]
 	if type(globalScoped) ~= "table" then globalScoped = {} end
-	globalScoped.DEBUG_MODE = self.config.DEBUG_MODE
-	globalScoped.SILENT_MODE = self.config.SILENT_MODE
-	globalScoped.AUTO_OPEN_MODAL = self.config.AUTO_OPEN_MODAL
-	globalScoped.SYNC_REMINDERS = self.config.SYNC_REMINDERS
-	globalScoped.DAEMON_OUTPUT = self.config.DAEMON_OUTPUT
+	for _, key in GLOBAL_KEYS do
+		globalScoped[key] = self.config[key]
+	end
 	allSettings[self.scopeEnum.GLOBAL] = globalScoped
 
 	allSettings[scopeKey] = scopedCopy
@@ -179,12 +178,9 @@ function SettingsStore:loadSettings()
 		if value ~= nil then self.config[key] = value end
 	end
 
-	-- DEBUG_MODE, SILENT_MODE, AUTO_OPEN_MODAL, SYNC_REMINDERS and DAEMON_OUTPUT always come from global.
-	if globalScoped.DEBUG_MODE ~= nil then self.config.DEBUG_MODE = globalScoped.DEBUG_MODE end
-	if globalScoped.SILENT_MODE ~= nil then self.config.SILENT_MODE = globalScoped.SILENT_MODE end
-	if globalScoped.AUTO_OPEN_MODAL ~= nil then self.config.AUTO_OPEN_MODAL = globalScoped.AUTO_OPEN_MODAL end
-	if globalScoped.SYNC_REMINDERS ~= nil then self.config.SYNC_REMINDERS = globalScoped.SYNC_REMINDERS end
-	if globalScoped.DAEMON_OUTPUT ~= nil then self.config.DAEMON_OUTPUT = globalScoped.DAEMON_OUTPUT end
+	for _, key in GLOBAL_KEYS do
+		if globalScoped[key] ~= nil then self.config[key] = globalScoped[key] end
+	end
 end
 
 function SettingsStore:getScope(): string return self.scope end

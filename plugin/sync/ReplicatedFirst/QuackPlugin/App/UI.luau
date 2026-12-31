@@ -201,12 +201,7 @@ local function settingRow(scope: Scope, label: string, hint: string?, control: I
 		Size = UDim2.fromScale(1, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		[Children] = {
-			scope:New "UIPadding" {
-				PaddingTop = UDim.new(0, 10),
-				PaddingBottom = UDim.new(0, 10),
-				PaddingLeft = UDim.new(0, 12),
-				PaddingRight = UDim.new(0, 12),
-			},
+			scope:Padding { Top = 10, Bottom = 10, Left = 12, Right = 12 },
 			scope:Container {
 				Size = UDim2.new(1, -56, 0, 0),
 				AutomaticSize = Enum.AutomaticSize.Y,
@@ -438,12 +433,7 @@ local function listEditor(self, scope: Scope, options: ListEditorOptions)
 			Size = UDim2.fromScale(1, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			[Children] = {
-				innerScope:New "UIPadding" {
-					PaddingTop = UDim.new(0, 6),
-					PaddingBottom = UDim.new(0, 6),
-					PaddingLeft = UDim.new(0, 12),
-					PaddingRight = UDim.new(0, 8),
-				},
+				innerScope:Padding { Top = 6, Bottom = 6, Left = 12, Right = 8 },
 				innerScope:Text {
 					Text = item,
 					Font = Theme.Fonts.Mono,
@@ -505,11 +495,7 @@ local function listEditor(self, scope: Scope, options: ListEditorOptions)
 						Size = UDim2.fromScale(1, 0),
 						AutomaticSize = Enum.AutomaticSize.Y,
 						Visible = scope:Computed(function(use) return #use(options.list) == 0 end),
-						[Children] = scope:New "UIPadding" {
-							PaddingTop = UDim.new(0, 10),
-							PaddingBottom = UDim.new(0, 10),
-							PaddingLeft = UDim.new(0, 12),
-						},
+						[Children] = scope:Padding { Top = 10, Bottom = 10, Left = 12 },
 					},
 				},
 			},
@@ -564,12 +550,7 @@ local function trashSection(self, scope: Scope)
 			Size = UDim2.fromScale(1, 0),
 			AutomaticSize = Enum.AutomaticSize.Y,
 			[Children] = {
-				innerScope:New "UIPadding" {
-					PaddingTop = UDim.new(0, 8),
-					PaddingBottom = UDim.new(0, 8),
-					PaddingLeft = UDim.new(0, 12),
-					PaddingRight = UDim.new(0, 8),
-				},
+				innerScope:Padding { Top = 8, Bottom = 8, Left = 12, Right = 8 },
 				innerScope:Container {
 					Size = UDim2.new(1, -86, 0, 0),
 					AutomaticSize = Enum.AutomaticSize.Y,

@@ -264,27 +264,7 @@ function QuackService.getOrCreateGUID(
 end
 
 --- Utility: Get instance path
-function QuackService.getInstancePath(instance: Instance): { string }?
-	local path = {}
-	local current: Instance? = instance
-	local len = 0
-
-	while current and current ~= game do
-		len += 1
-		path[len] = current.Name
-		current = current.Parent
-	end
-
-	-- If current became nil, the instance is no longer under DataModel
-	if current ~= game then return nil end
-
-	for i = 1, len // 2 do
-		local j = len - i + 1
-		path[i], path[j] = path[j], path[i]
-	end
-
-	return path
-end
+QuackService.getInstancePath = Serializer.getInstancePathSegments
 
 --- Convert instance to data format
 function QuackService.instanceToData(
