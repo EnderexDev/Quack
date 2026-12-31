@@ -6,8 +6,6 @@ import { config } from "../config.js";
 import { diskText } from "../util/scriptFile.js";
 import { loadBackstop, type BackstopSubscription } from "./backstopWatcher.js";
 
-export type FileChangeHandler = (filePath: string, source: string) => void;
-
 export type FileEventType =
   | "change"
   | "add"
@@ -26,7 +24,6 @@ export type FileEventHandler = (
  */
 export class FileWatcher {
   private watcher: chokidar.FSWatcher | null = null;
-  private changeHandler: FileChangeHandler | null = null;
   private eventHandler: FileEventHandler | null = null;
   private debounceTimers: Map<string, NodeJS.Timeout | NodeJS.Immediate> =
     new Map();
@@ -638,13 +635,6 @@ export class FileWatcher {
   ): void {
     if (this.eventHandler) {
       this.eventHandler(event, normalizedPath, source);
-    } else if (
-      this.changeHandler &&
-      event === "change" &&
-      source !== undefined
-    ) {
-      // Legacy fallback for existing onChange handler
-      this.changeHandler(normalizedPath, source);
     }
   }
 
@@ -653,13 +643,6 @@ export class FileWatcher {
    */
   private isScriptFile(filePath: string): boolean {
     return filePath.endsWith(".lua") || filePath.endsWith(".luau");
-  }
-
-  /**
-   * Register a handler for file changes (legacy, content-change only)
-   */
-  public onChange(handler: FileChangeHandler): void {
-    this.changeHandler = handler;
   }
 
   /**

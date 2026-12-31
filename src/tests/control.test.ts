@@ -2212,7 +2212,7 @@ test("changes: the terminal and the MCP say which uncommitted files Studio wrote
     assert.deepEqual(json.files.map((f: any) => [f.path, f.origin, f.numbersOnly]), [["sync/ServerStorage/AlphaScript.luau", "studio", false], ["sync/ServerStorage/Note.luau", "other", undefined]]);
 
     const mcp = mcpSession(port, path.join(folder, "sync"));
-    const answer = await mcp.tool("studio_changes", { numbersOnly: true });
+    const answer = await mcp.tool("studio_changes", { balance: true });
     assert.equal(answer.isError, undefined, answer.content[0].text);
     assert.match(answer.content[0].text, /studio \?\? {2}sync\/ServerStorage\/AlphaScript\.luau {2}made by Studio \[Studio wrote it [^\]]+\]; not only numbers: a new file/);
     assert.match(answer.content[0].text, /\nBalance: none \(no file from Studio changed only in numbers\)\.$/);

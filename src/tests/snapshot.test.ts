@@ -95,7 +95,7 @@ test("@self/ requires are left untouched when rewriteSelfRequires is disabled", 
   }
 });
 
-test("SnapshotBuilder honours skipSymlinks (skips when true, follows when false)", async () => {
+test("SnapshotBuilder skips symlinks",async () => {
   const tmp = makeTempDir();
   try {
     const src = path.join(tmp, "src");
@@ -105,11 +105,8 @@ test("SnapshotBuilder honours skipSymlinks (skips when true, follows when false)
     fs.writeFileSync(path.join(target, "Shared.luau"), "return 42", "utf8");
     fs.symlinkSync(target, path.join(src, "ReplicatedStorage", "Linked"), "junction");
 
-    const skipped = await new SnapshotBuilder({ sourceDir: src, skipSymlinks: true }).build();
-    assert.equal(skipped.some((i) => i.name === "Shared"), false, "skipSymlinks=true must skip linked dir");
-
-    const followed = await new SnapshotBuilder({ sourceDir: src, skipSymlinks: false }).build();
-    assert.equal(followed.some((i) => i.name === "Shared" && i.source === "return 42"), true, "skipSymlinks=false must follow linked dir");
+    const skipped = await new SnapshotBuilder({ sourceDir: src }).build();
+    assert.equal(skipped.some((i) => i.name === "Shared"), false, "must skip linked dir");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

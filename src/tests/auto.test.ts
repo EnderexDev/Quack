@@ -610,11 +610,11 @@ test("production errors of linked games: each universe has its own baseline, new
 });
 
 test("linked games: kept in automation-dev.json with the place's settings, a write by code that does not know them keeps them", async () => {
-  const { readLinkedGames, writeLinkedGames } = await import("../auto/linkedGames.js");
+  const { readLinkedGames, updateLinkedGames } = await import("../auto/linkedGames.js");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-linked-file-"));
   const file = autoSettingsPath(path.join(dir, "hub-dev.json"));
   writeAutoSettings(file, { place: { placeId: "555", values: { precommit: true } } });
-  writeLinkedGames(file, "555", [{ placeId: "777", universeId: "99", name: "Official" }, { placeId: "778", universeId: "99", name: "Same experience" }, { placeId: "x", universeId: "1", name: "bad" } as any]);
+  updateLinkedGames(file, "555", () => [{ placeId: "777", universeId: "99", name: "Official" }, { placeId: "778", universeId: "99", name: "Same experience" }, { placeId: "x", universeId: "1", name: "bad" } as any]);
   assert.deepEqual(readLinkedGames(file), { "555": [{ placeId: "777", universeId: "99", name: "Official" }] }, "one entry per experience, ids only");
   assert.equal(readAutoSettings(file).places["555"].precommit, true, "the place's own flags stay");
   // The automation writer knows nothing of linkedErrors: a global change, the place's flag
@@ -632,17 +632,17 @@ test("linked games: kept in automation-dev.json with the place's settings, a wri
   // A file that exists but is not JSON stops the write: the rest of it is never replaced by {}
   const good = fs.readFileSync(file, "utf8");
   fs.writeFileSync(file, good.slice(0, -5));
-  assert.throws(() => writeLinkedGames(file, "555", []), /not valid JSON/);
+  assert.throws(() => updateLinkedGames(file, "555", () => []), /not valid JSON/);
   assert.deepEqual(readLinkedGames(file), {}, "nothing to read, and not kept: the next read tries again");
   assert.equal(fs.readFileSync(file, "utf8"), good.slice(0, -5), "left as it was");
   fs.writeFileSync(file, good);
   // A long name is cut; a caller cannot change the cached list
-  writeLinkedGames(file, "556", [{ placeId: "9", universeId: "90", name: "x".repeat(500) }]);
+  updateLinkedGames(file, "556", () => [{ placeId: "9", universeId: "90", name: "x".repeat(500) }]);
   assert.equal(readLinkedGames(file)["556"][0].name.length, 100);
   assert.throws(() => (readLinkedGames(file)["556"] as unknown[]).push({}));
-  writeLinkedGames(file, "556", []);
+  updateLinkedGames(file, "556", () => []);
   // Emptied: the key goes, and with nothing else the place's entry
-  writeLinkedGames(file, "555", []);
+  updateLinkedGames(file, "555", () => []);
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).places["555"], undefined);
 });
 

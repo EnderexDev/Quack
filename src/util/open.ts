@@ -82,16 +82,10 @@ function launchOutsideJob(target: string): Promise<void> {
 /** Opens a file or a URI (roblox-studio:...) with whatever the system has for it */
 export async function openWithDefaultApp(target: string): Promise<void> {
   if (process.platform === "win32") {
-    if (!windowsLaunchable(target)) throw new Error(`cannot open a target with a line break: ${JSON.stringify(target)}`);
     return launchOutsideJob(target);
   }
   return new Promise((resolvePromise, rejectPromise) => {
     const currentPlatform = process.platform;
-
-    const argsByPlatform: Record<string, string[]> = {
-      darwin: [target],
-      linux: [target],
-    };
 
     const commandByPlatform: Record<string, string> = {
       darwin: "open",
@@ -99,14 +93,13 @@ export async function openWithDefaultApp(target: string): Promise<void> {
     };
 
     const commandName = commandByPlatform[currentPlatform];
-    const commandArgs = argsByPlatform[currentPlatform];
 
-    if (!commandName || !commandArgs) {
+    if (!commandName) {
       rejectPromise(new Error(`Unsupported platform: ${currentPlatform}`));
       return;
     }
 
-    const child = spawn(commandName, commandArgs, {
+    const child = spawn(commandName, [target], {
       detached: true,
       stdio: "ignore",
     });

@@ -1176,7 +1176,6 @@ export async function runControl(argv: string[], ctx: ControlContext): Promise<n
     }
     if (error instanceof Timeout) return EXIT.timeout;
     if (error instanceof RobloxError && error.pending) return EXIT.timeout;
-    if (error instanceof UsageError) return EXIT.error;
     return EXIT.error;
   }
 }

@@ -101,14 +101,4 @@ export class HubClient {
   post(pathname: string, body: Record<string, unknown> = {}, timeoutMs?: number, signal?: AbortSignal): Promise<any> {
     return this.call("POST", pathname, body, timeoutMs, signal);
   }
-
-  /** True when something accepts a connection on the port, hub or not */
-  async online(): Promise<boolean> {
-    try {
-      await this.get("/api/state");
-      return true;
-    } catch (error) {
-      return !(error instanceof HubOffline);
-    }
-  }
 }

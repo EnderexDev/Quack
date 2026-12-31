@@ -39,11 +39,6 @@ export class AnalysisService {
 
   constructor(private readonly options: AnalysisServiceOptions = {}) {}
 
-  /** Whether the worker is running (holding parses) */
-  get loaded(): boolean {
-    return !!this.worker;
-  }
-
   run(request: ResidentRequest, timeoutMs = 60_000): Promise<ResidentAnswer> {
     return this.send({ request }, timeoutMs);
   }

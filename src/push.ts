@@ -373,7 +373,6 @@ export class PushCommand {
       const builder = new SnapshotBuilder({
         sourceDir: childDir,
         destPrefix: containerPath,
-        skipSymlinks: true,
       });
       instances.push(...(await builder.build()));
     }
@@ -833,23 +832,18 @@ export class PushCommand {
       .split("/")
       .filter(Boolean);
 
-    let best: string[] | null = null;
+    // Longest suffix first: the first match is the best
     for (let start = 0; start < normalized.length; start++) {
       const candidate = normalized.slice(start);
-      if (candidate.length === 0) continue;
 
       const matches = instances.some((instance) =>
         this.pathStartsWith(instance.path, candidate),
       );
 
-      if (!matches) continue;
-
-      if (!best || candidate.length > best.length) {
-        best = candidate;
-      }
+      if (matches) return candidate;
     }
 
-    return best;
+    return null;
   }
 
   private pathStartsWith(pathSegments: string[], prefix: string[]): boolean {

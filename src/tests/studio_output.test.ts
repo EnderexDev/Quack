@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
 import { createServer, type Server } from "node:http";
 import { WebSocket } from "ws";
@@ -40,49 +37,23 @@ function output(
   };
 }
 
-test("rewrites Studio script locations using the sourcemap", () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "quack-output-"));
-  const sourcemapPath = path.join(directory, "sourcemap.json");
-
-  try {
-    fs.writeFileSync(
-      sourcemapPath,
-      JSON.stringify({
-        name: "Game",
-        className: "DataModel",
-        children: [
-          {
-            name: "ServerScriptService",
-            className: "ServerScriptService",
-            children: [
-              {
-                name: "MyModule",
-                className: "Script",
-                filePaths: ["sync\\ServerScriptService\\MyModule.server.luau"],
-              },
-            ],
-          },
-        ],
-      }),
-    );
-
-    const formatter = new StudioOutputFormatter(sourcemapPath);
-    assert.equal(
-      formatter.format(
-        output(
-          "Script 'game.ServerScriptService.MyModule', Line 42 - attempt to index nil",
-          "MessageOutput",
-        ),
+test("rewrites Studio script locations using the resolver", () => {
+  const formatter = new StudioOutputFormatter((instancePath) =>
+    instancePath === "game.ServerScriptService.MyModule" ? "sync/ServerScriptService/MyModule.server.luau" : undefined,
+  );
+  assert.equal(
+    formatter.format(
+      output(
+        "Script 'game.ServerScriptService.MyModule', Line 42 - attempt to index nil",
+        "MessageOutput",
       ),
-      `${DIM}  00:16:28.796${RESET}  Script sync/ServerScriptService/MyModule.server.luau:42 - attempt to index nil  ${DIM}-  Server${RESET}`,
-    );
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
+    ),
+    `${DIM}  00:16:28.796${RESET}  Script sync/ServerScriptService/MyModule.server.luau:42 - attempt to index nil  ${DIM}-  Server${RESET}`,
+  );
 });
 
 test("colors warnings without changing unresolved Studio locations", () => {
-  const formatter = new StudioOutputFormatter("missing-sourcemap.json");
+  const formatter = new StudioOutputFormatter();
   assert.equal(
     formatter.format(
       output(
@@ -96,7 +67,7 @@ test("colors warnings without changing unresolved Studio locations", () => {
 });
 
 test("strips control characters from relayed messages", () => {
-  const formatter = new StudioOutputFormatter("missing-sourcemap.json");
+  const formatter = new StudioOutputFormatter();
   assert.equal(
     formatter.format(output("server\x1b[2J output", "MessageOutput")),
     `${DIM}  00:16:28.796${RESET}  server[2J output  ${DIM}-  Server${RESET}`,
@@ -104,7 +75,7 @@ test("strips control characters from relayed messages", () => {
 });
 
 test("keeps a message with a callstack on one log line", () => {
-  const formatter = new StudioOutputFormatter("missing-sourcemap.json");
+  const formatter = new StudioOutputFormatter();
   const line = formatter.format(
     output("Requiring asset 1.\r\nCallstack:\nMain, line 22", "MessageOutput"),
   );
@@ -116,7 +87,7 @@ test("keeps a message with a callstack on one log line", () => {
 });
 
 test("drops Roblox's own core UI warnings", () => {
-  const formatter = new StudioOutputFormatter("missing-sourcemap.json");
+  const formatter = new StudioOutputFormatter();
   const noise =
     "[Roblox][CorePackages.Packages._Index.UIBlox.UIBlox.Logger] [UIBlox - Warning] - FoundationProvider not found.";
   assert.equal(formatter.format(output(noise, "MessageWarning", "client")), null);

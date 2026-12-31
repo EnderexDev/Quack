@@ -580,20 +580,10 @@ export class ErrorsWatch {
   }
 
   /** The file and line an error points at, in the place's folder */
-  private fileOf(folder: string, e: ProductionError, getTree?: () => GameTree | undefined): string | undefined {
+  private fileOf(folder: string, e: ProductionError, getTree: () => GameTree | undefined): string | undefined {
     const error = { message: e.message, stacktrace: e.stacktrace };
     // no path in the message or the stack: no tree to load
     if (!productionErrorAt(undefined, undefined, error)) return undefined;
-    let tree: GameTree | undefined;
-    if (getTree) {
-      tree = getTree();
-    } else {
-      try {
-        tree = loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json"));
-      } catch {
-        // the instance path is all there is
-      }
-    }
-    return productionErrorAt(tree, folder, error);
+    return productionErrorAt(getTree(), folder, error);
   }
 }

@@ -82,11 +82,6 @@ function stampOf(file: string | undefined): string {
 export class ResidentAnalysis {
   private readonly projects = new Map<string, Entry>();
 
-  /** How many projects are loaded (the hub shows it, tests read it) */
-  get size(): number {
-    return this.projects.size;
-  }
-
   drop(root?: string): void {
     if (root) this.projects.delete(fileKey(path.resolve(root)));
     else this.projects.clear();
@@ -157,7 +152,6 @@ export class ResidentAnalysis {
     const root = path.resolve(req.root);
     const entry = this.entryFor(root);
     const started = Date.now();
-    entry.used = started;
     const syncDir = path.join(root, "sync");
     const texts = req.texts && Object.keys(req.texts).length ? new Map(Object.entries(req.texts).map(([f, t]) => [fileKey(path.resolve(f)), t])) : undefined;
     const given = { texts, textFiles: Object.keys(req.texts ?? {}), absent: new Set((req.absent ?? []).map((f) => fileKey(path.resolve(f)))) };

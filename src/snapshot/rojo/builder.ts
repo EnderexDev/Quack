@@ -881,9 +881,7 @@ export class RojoSnapshotBuilder {
     // Sub-project overrides
     const subProjectPath = path.join(dirPath, "default.project.json");
     if (!skipSubProject && (await this.exists(subProjectPath))) {
-      const previousProjectFile = this.projectFile;
       const previousIgnore = this.ignoreMatchers;
-      this.projectFile = subProjectPath;
 
       const subProject = await this.loadProjectFrom(subProjectPath);
       this.prepareIgnoreMatchers(subProject);
@@ -967,7 +965,6 @@ export class RojoSnapshotBuilder {
       }
       await this.walkTree(subTree, destPath, dirPath, results, true);
 
-      this.projectFile = previousProjectFile;
       this.ignoreMatchers = previousIgnore;
       return;
     }

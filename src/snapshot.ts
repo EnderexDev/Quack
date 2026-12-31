@@ -12,13 +12,11 @@ import type { InstanceData } from "./ipc/messages.js";
 export interface SnapshotOptions {
   sourceDir: string;
   destPrefix?: string[];
-  skipSymlinks?: boolean;
 }
 
 export class SnapshotBuilder {
   private sourceDir: string;
   private destPrefix: string[];
-  private skipSymlinks: boolean;
 
   private folderMap = new Map<string, InstanceData>();
   private results: InstanceData[] = [];
@@ -27,7 +25,6 @@ export class SnapshotBuilder {
   constructor(options: SnapshotOptions) {
     this.sourceDir = path.resolve(options.sourceDir);
     this.destPrefix = options.destPrefix ?? [];
-    this.skipSymlinks = options.skipSymlinks !== false; // default: skip links
   }
 
   public async build(): Promise<InstanceData[]> {
@@ -50,17 +47,7 @@ export class SnapshotBuilder {
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) {
-        if (this.skipSymlinks) {
-          log.debug(`Skipping symlink during snapshot: ${fullPath}`);
-          continue;
-        }
-        try {
-          const stat = await fs.stat(fullPath);
-          if (stat.isFile()) files.push({ name: entry.name, fullPath });
-          else if (stat.isDirectory()) directories.push({ name: entry.name, fullPath });
-        } catch {
-          log.debug(`Skipping broken symlink during snapshot: ${fullPath}`);
-        }
+        log.debug(`Skipping symlink during snapshot: ${fullPath}`);
         continue;
       }
       if (entry.isFile()) files.push({ name: entry.name, fullPath });

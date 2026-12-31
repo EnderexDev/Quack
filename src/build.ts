@@ -59,7 +59,6 @@ export class BuildCommand {
       : new SnapshotBuilder({
           sourceDir: this.syncDir,
           destPrefix: [],
-          skipSymlinks: true,
         });
 
     if (this.rojoMode) {

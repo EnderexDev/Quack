@@ -16,7 +16,6 @@ export interface ParsedCliArgs {
   rojo: boolean;
   rojoProject?: string;
   fromSourcemap?: string;
-  //   fromSourcemapValue: string | null;
   source?: string;
   destination?: string;
   noPlaceConfig: boolean;
@@ -71,7 +70,6 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
   });
 
   const command = positionals[0] ?? null;
-  //   const fromSourcemapRawValue = getStringOption(values, "from-sourcemap");
 
   return {
     command,
@@ -89,11 +87,6 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       "from-sourcemap",
       config.sourcemapPath,
     ),
-    // fromSourcemap: fromSourcemapRawValue !== undefined,
-    // fromSourcemapValue:
-    //   fromSourcemapRawValue === "" || fromSourcemapRawValue === undefined
-    //     ? null
-    //     : fromSourcemapRawValue,
     source: getStringOption(values, "source"),
     destination: getStringOption(values, "destination"),
     noPlaceConfig: getBooleanOption(values, "no-place-config"),
@@ -119,7 +112,6 @@ function getBooleanOption(
 function getStringOption(
   values: Record<string, string | boolean | undefined>,
   flagName: string,
-  //   hasOptionalValue = false, // For flags that can be provided as --flag or --flag=value
 ): string | undefined {
   const flagValue = values[flagName];
 

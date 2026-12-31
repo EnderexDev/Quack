@@ -75,7 +75,7 @@ export interface HubOptions {
   handshakeDeadlineMs?: number;
   daemonStartTimeoutMs?: number;
   /** The Studio queue's own timings and clock (tests) */
-  queue?: { timings?: Partial<Timings>; tickMs?: number; settingsFile?: string; alive?: (pid: number) => boolean };
+  queue?: { timings?: Partial<Timings>; tickMs?: number; settingsFile?: string };
   /**
    * Open Cloud. appExe: Quack's app, started with --hidden when a write waits and no app polls
    * this hub (main.ts finds it next to the bundled hub). Tests: the vault's DPAPI, the approver
@@ -372,7 +372,6 @@ export class QuackHub {
       ...(options.queue?.timings ? { timings: options.queue.timings } : {}),
       ...(options.queue?.tickMs ? { tickMs: options.queue.tickMs } : {}),
       ...(options.queue?.settingsFile ? { settingsFile: options.queue.settingsFile } : {}),
-      ...(options.queue?.alive ? { alive: options.queue.alive } : {}),
     });
     this.approvals = new AppApprovals({
       appExe: options.cloud?.appExe,

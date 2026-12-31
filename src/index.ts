@@ -253,7 +253,6 @@ export class SyncDaemon {
     this.fileWatcher = new FileWatcher();
     this.sourcemapGenerator = new SourcemapGenerator();
     this.studioOutputFormatter = new StudioOutputFormatter(
-      config.sourcemapPath,
       (normalizedInstancePath) => {
         // Resolve directly from the in-memory tree + mappings so playtest output never re-parses 60 MB sourcemap.json
         const segments = normalizedInstancePath.slice("game.".length).split(".");

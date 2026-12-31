@@ -4,7 +4,7 @@ import { isLevel, RUNNER, type Client } from "./lock.js";
 import { PlaceQueue, queueDir, readClient, type StudioPort, type Timings } from "./queue.js";
 import { loadSettings, saveSettings, SettingsError, settingsFileFor, type QueueSettings } from "./settings.js";
 import { inferJobFiles, parseJob, samePath, untrackable } from "./disk.js";
-import { PublishError, type PublishGit } from "./publish.js";
+import { PublishError } from "./publish.js";
 
 /**
  * The hub's side of the Studio queue: one PlaceQueue per registered place, the clock that ticks
@@ -51,10 +51,7 @@ export interface QueuesOptions {
   /** Tests */
   settingsFile?: string;
   timings?: Partial<Timings>;
-  now?: () => number;
-  alive?: (pid: number) => boolean;
   tickMs?: number;
-  git?: PublishGit;
 }
 
 const MAX_SOURCE = 512 * 1024;
@@ -140,9 +137,6 @@ export class HubQueues {
         settings: () => this.settings(),
         log: (line) => this.options.log(`${entry.name ?? placeId}: ${line}`),
         ...(this.options.timings ? { timings: this.options.timings } : {}),
-        ...(this.options.now ? { now: this.options.now } : {}),
-        ...(this.options.alive ? { alive: this.options.alive } : {}),
-        ...(this.options.git ? { git: this.options.git } : {}),
       });
       this.queues.set(placeId, queue);
     }

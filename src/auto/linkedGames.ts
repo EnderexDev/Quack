@@ -105,11 +105,6 @@ export function readLinkedGames(file: string): Record<string, LinkedGame[]> {
   return value;
 }
 
-/** Replaces one place's list; every other key of the file (the feature flags, a newer Quack's) stays */
-export function writeLinkedGames(file: string, placeId: string, list: LinkedGame[]): LinkedGame[] {
-  return updateLinkedGames(file, placeId, () => list);
-}
-
 /**
  * Changes one place's list from what the file holds now (read here, never from the cache): `change`
  * gets the current list and returns the new one, or throws to change nothing. A file that exists

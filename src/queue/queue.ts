@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { changedScripts, fnv1a, foreignIn, hashAll, jobFingerprint, loadSourcemap, planGroups, publishGit, recentFiles, samePath, type Sourcemap } from "./disk.js";
-import { isLevel, RUNNER, StudioLock, type Client, type Level } from "./lock.js";
+import { effectiveRank, levelOfRank, RUNNER, StudioLock, type Client } from "./lock.js";
 import { luaString, phaseCode } from "./prelude.js";
 import { PublishLine, type PublishGit } from "./publish.js";
 import { effectiveSettings, readGameConfig, type QueueSettings } from "./settings.js";
@@ -162,7 +162,6 @@ export interface QueueOptions {
   port: StudioPort;
   settings: () => QueueSettings;
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
   alive?: (pid: number) => boolean;
   log?: (line: string) => void;
   timings?: Partial<Timings>;
@@ -201,7 +200,6 @@ const FOREIGN_PLAY = "a play Quack did not start is up, e.g. a Local Server test
 
 const shortAgo = (ms: number) => (ms < 60_000 ? `${Math.max(0, Math.round(ms / 1000))} s` : `${Math.round(ms / 60_000)} min`);
 const LEVEL_CODE: Record<string, string> = { MessageError: "ERR", MessageWarning: "WARN", MessageInfo: "INFO", MessageOutput: "OUT" };
-const ORDER: Level[] = ["critical", "blocking", "update", "normal", "low"];
 /** Answered jobs the status lists */
 const RECENT = 15;
 
@@ -244,7 +242,6 @@ export class PlaceQueue {
   private jobs = new Map<string, Job>();
   private readonly port: StudioPort;
   private readonly now: () => number;
-  private readonly sleep: (ms: number) => Promise<void>;
   private readonly alive: (pid: number) => boolean;
   private readonly log: (line: string) => void;
   private readonly t: Timings;
@@ -294,7 +291,6 @@ export class PlaceQueue {
     this.name = options.name;
     this.port = options.port;
     this.now = options.now ?? Date.now;
-    this.sleep = options.sleep ?? ((ms) => this.cancellableSleep(ms));
     this.alive = options.alive ?? pidAlive;
     this.log = options.log ?? (() => {});
     this.t = { ...DEFAULT_TIMINGS, ...options.timings };
@@ -427,7 +423,7 @@ export class PlaceQueue {
 
   private readonly sleepResolvers = new Set<{ timer: NodeJS.Timeout; resolve: () => void }>();
 
-  private cancellableSleep(ms: number): Promise<void> {
+  private sleep(ms: number): Promise<void> {
     if (this.stopped) return Promise.resolve();
     return new Promise((resolve) => {
       const entry = {
@@ -442,8 +438,11 @@ export class PlaceQueue {
     });
   }
 
-  /** Non-blocking prune for the periodic hourly sweep so thousands of verdict files never freeze the hub */
-  private async pruneAsync(): Promise<void> {
+  /**
+   * History and verdicts older than `historyDays` go (0 keeps everything).
+   * Non-blocking prune for the periodic hourly sweep so thousands of verdict files never freeze the hub
+   */
+  async pruneAsync(): Promise<void> {
     const days = this.settings().historyDays;
     if (!days) return;
     const cutoff = this.now() - days * 86_400_000;
@@ -470,31 +469,6 @@ export class PlaceQueue {
           // gone
         }
         if ((i & 63) === 63) await new Promise<void>((r) => setImmediate(r));
-      }
-    } catch {
-      // no verdicts yet
-    }
-  }
-
-  /** History and verdicts older than `historyDays` go (0 keeps everything) */
-  prune(): void {
-    const days = this.settings().historyDays;
-    if (!days) return;
-    const cutoff = this.now() - days * 86_400_000;
-    const oldestDay = day(cutoff);
-    try {
-      for (const name of fs.readdirSync(path.join(this.dir, "history"))) {
-        const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name);
-        if (m && m[1] < oldestDay) fs.rmSync(path.join(this.dir, "history", name), { force: true });
-      }
-    } catch {
-      // no history yet
-    }
-    try {
-      const results = path.join(this.dir, "results");
-      for (const name of fs.readdirSync(results)) {
-        const file = path.join(results, name);
-        if (fs.statSync(file).mtimeMs < cutoff) fs.rmSync(file, { force: true });
       }
     } catch {
       // no verdicts yet
@@ -623,7 +597,7 @@ export class PlaceQueue {
        */
       stuck: stuck ? { kind: stuck.kind, since: stuck.since, error: stuck.error, tries: stuck.tries } : null,
       holder: holder && { ...holder, heldMs: now - holder.acquiredAt, idleMs: now - holder.lastUsed },
-      waiters: ranked.map((w) => ({ ...w, waitedMs: now - w.since, effectiveLevel: this.effectiveLevel(w.level, w.since) })),
+      waiters: ranked.map((w) => ({ ...w, waitedMs: now - w.since, effectiveLevel: levelOfRank(effectiveRank(w, now, settings.agingMin)) })),
       cap: cap && { ...cap, active: this.lock.activeCap(cap.clientId) !== null },
       running: this.runningJob && { ...this.runningJob, ms: now - this.runningJob.since },
       jobs: [...this.jobs.values()].map((j) => ({
@@ -650,11 +624,6 @@ export class PlaceQueue {
       /** The day's last answered jobs, newest first; an infra one did not run */
       recent,
     };
-  }
-
-  private effectiveLevel(level: Level, since: number): Level {
-    const steps = Math.floor((this.now() - since) / 60_000 / this.settings().agingMin);
-    return ORDER[Math.max(0, ORDER.indexOf(level) - steps)];
   }
 
   private statsCache: { file: string; size: number; value: ReturnType<PlaceQueue["computeStats"]> } | null = null;
@@ -1887,5 +1856,3 @@ export function readClient(value: unknown): Client {
     ...(Number.isInteger(pid) && pid > 0 ? { pid } : {}),
   };
 }
-
-export { isLevel };

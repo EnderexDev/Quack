@@ -981,9 +981,9 @@ test("queue: history older than historyDays is pruned, 0 keeps it", () => {
     const dir = path.join(folder, ".quack", "queue", "1", "history");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "2020-01-01.jsonl"), "{}\n");
-    makeQueue(folder, port, { historyDays: 0 }).queue.prune();
+    await makeQueue(folder, port, { historyDays: 0 }).queue.pruneAsync();
     assert.ok(fs.existsSync(path.join(dir, "2020-01-01.jsonl")));
-    makeQueue(folder, port, { historyDays: 30 }).queue.prune();
+    await makeQueue(folder, port, { historyDays: 30 }).queue.pruneAsync();
     assert.equal(fs.existsSync(path.join(dir, "2020-01-01.jsonl")), false);
   } finally {
     removeDir(tmp);

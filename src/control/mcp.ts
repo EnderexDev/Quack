@@ -595,14 +595,13 @@ export const TOOLS: Tool[] = [
       properties: {
         balance: { type: "boolean", description: "Also list the balance: Studio's files that differ from the commit only in numbers" },
         commitBalance: { type: "boolean", description: "Commit the balance alone, then push. Only when the user's instructions say to commit the balancer's numbers" },
-        numbersOnly: { type: "boolean", description: "The same as balance (its older name)" },
         ...placeProp,
       },
     },
     argv: (args) => [
       "changes",
       ...text(args, "place"),
-      ...(args.commitBalance === true ? ["--commit-balance"] : args.balance === true || args.numbersOnly === true ? ["--balance"] : []),
+      ...(args.commitBalance === true ? ["--commit-balance"] : args.balance === true ? ["--balance"] : []),
     ],
   },
   {
@@ -2036,8 +2035,6 @@ function screenshotAnswer(body: string, code: number): object[] {
     return [{ type: "text", text: `${summary}, but it could not be read back: ${(error as Error).message}` }];
   }
 }
-
-export { instructions };
 
 /** Serves MCP on `input`/`output` until `input` ends */
 export function serveMcp(input: Readable, output: Writable, ctx: Context): Promise<void> {

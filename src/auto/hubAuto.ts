@@ -380,12 +380,7 @@ export class HubAutomation {
         if (!panelCounts(rel, folder)) return;
         const now = stampOf(path.join(folder, rel));
         if (now === "gone") {
-          const prev = w.stamps.get(rel);
-          if (prev === undefined) {
-            // Might be a file removed before we ever saw an event for it
-            this.schedule(id, w);
-            return;
-          }
+          // Might be a file removed before we ever saw an event for it
           w.stamps.delete(rel);
           this.schedule(id, w);
           return;

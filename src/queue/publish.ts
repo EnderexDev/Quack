@@ -452,11 +452,6 @@ export class PublishLine {
     };
   }
 
-  /** How many tickets wait to publish (the app's place list) */
-  waitingCount(): number {
-    return this.waiting().length + (this.state.current ? 1 : 0);
-  }
-
   serialize(): PublishState {
     return this.state;
   }
