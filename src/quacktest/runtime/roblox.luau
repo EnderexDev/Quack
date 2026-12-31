@@ -644,8 +644,19 @@ return function(ctx)
 		end))
 	end)
 
-	local tagSignals = {}
+	-- a tag as Roblox checks it (level 3: past this check and the method, the script that called it)
+	local function tagArgument(tag)
+		if tag == nil then
+			error("Argument 1 missing or nil", 3)
+		end
+		local kind = typeof(tag)
+		if kind ~= "string" and kind ~= "number" then
+			error(`Unable to cast {kind} to string`, 3)
+		end
+	end
+
 	implementMethod("CollectionService", "GetTagged", function(_, tag)
+		tagArgument(tag)
 		local out = {}
 		for _, d in game:GetDescendants() do
 			if d:HasTag(tag) then
@@ -666,14 +677,118 @@ return function(ctx)
 		end
 		return out
 	end)
-	-- Lune cannot see a tag being added: these never fire (GetTagged reads the tags as they are)
-	for _, name in { "GetInstanceAddedSignal", "GetInstanceRemovedSignal" } do
-		implementMethod("CollectionService", name, function(_, tag)
-			local key = `{name}:{tag}`
-			tagSignals[key] = tagSignals[key] or Signal.new()
-			return tagSignals[key]
-		end)
+
+	-- GetInstanceAddedSignal and GetInstanceRemovedSignal: while a handler listens to a tag, who
+	-- carries it inside the DataModel is compared every few frames (one walk for every tag
+	-- listened to), which sees an instance entering or leaving the tree and a tag a call left to
+	-- Lune changed; a tag changed through CollectionService or instance:AddTag (tags.luau) fires
+	-- at once through ctx.tagChanged
+	local tagWatch = {} -- tag -> { added, removed, last }
+	local tagPolling = false
+
+	local function taggedSets(tags)
+		local sets = {}
+		for tag in tags do
+			sets[tag] = {}
+		end
+		for _, d in game:GetDescendants() do
+			for _, tag in d:GetTags() do
+				local set = sets[tag]
+				if set then
+					set[d] = true
+				end
+			end
+		end
+		return sets
 	end
+
+	local function listened(w): boolean
+		return w.added:HasConnections() or w.removed:HasConnections()
+	end
+
+	local function startTagPolling()
+		if tagPolling then
+			return
+		end
+		tagPolling = true
+		local n = 0
+		table.insert(watchers, function()
+			n += 1
+			if n % 5 ~= 0 then
+				return
+			end
+			local live = {}
+			for tag, w in tagWatch do
+				if listened(w) then
+					live[tag] = true
+				else
+					w.last = nil -- read afresh when a handler connects again
+				end
+			end
+			if next(live) == nil then
+				return
+			end
+			local sets = taggedSets(live)
+			for tag in live do
+				local w = tagWatch[tag]
+				local now = sets[tag]
+				if w.last then
+					changes(w.added, now, w.last)
+					changes(w.removed, w.last, now)
+				end
+				w.last = now
+			end
+		end)
+		ctx.startFrames()
+	end
+
+	local function tagEntry(tag: string)
+		local w = tagWatch[tag]
+		if not w then
+			w = { added = Signal.new(), removed = Signal.new() }
+			-- the first handler after none (at the start, or after every one disconnected) reads
+			-- who has the tag now: they do not fire, as in Roblox, and a change made while nobody
+			-- listened is not fired late
+			local function connect(self, fn)
+				local fresh = not listened(w)
+				local connection = Signal.Connect(self, fn)
+				if fresh then
+					w.last = taggedSets({ [tag] = true })[tag]
+				end
+				startTagPolling()
+				return connection
+			end
+			for _, signal in { w.added, w.removed } do
+				-- Once and Wait connect through self:Connect
+				signal.Connect, signal.connect, signal.ConnectParallel = connect, connect, connect
+			end
+			tagWatch[tag] = w
+		end
+		return w
+	end
+
+	function ctx.tagChanged(inst, tag: string, added: boolean)
+		local w = tagWatch[tag]
+		if not w or not w.last or not listened(w) or not inst:IsDescendantOf(game) then
+			return
+		end
+		if added and not w.last[inst] then
+			w.last[inst] = true
+			w.added:Fire(inst)
+		elseif not added and w.last[inst] then
+			w.last[inst] = nil
+			w.removed:Fire(inst)
+		end
+	end
+
+	implementMethod("CollectionService", "GetInstanceAddedSignal", function(_, tag)
+		tagArgument(tag)
+		return tagEntry(tostring(tag)).added
+	end)
+	implementMethod("CollectionService", "GetInstanceRemovedSignal", function(_, tag)
+		tagArgument(tag)
+		return tagEntry(tostring(tag)).removed
+	end)
 
 	local TweenMeta = {}
 	TweenMeta.__index = TweenMeta

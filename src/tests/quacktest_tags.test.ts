@@ -21,6 +21,7 @@ interface MapNode {
 /** A synced project: sync/ files, tests/ files, and a sourcemap made from `tree` */
 function project(sync: Record<string, string>, tests: Record<string, string>, tree: MapNode[]): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-tags-"));
+  fs.mkdirSync(path.join(root, "sync"));
   for (const [dir, files] of [["sync", sync], ["tests", tests]] as const) {
     for (const [rel, text] of Object.entries(files)) {
       const p = path.join(root, dir, rel);
@@ -32,7 +33,7 @@ function project(sync: Record<string, string>, tests: Record<string, string>, tr
   return root;
 }
 
-test("classify: the dotted form of CollectionService's tag methods is the one left to Lune, and says how to call it", () => {
+test("classify: an object as the tag through a receiver the rewrite leaves alone says how to call it", () => {
   const c = classify({ message: "bad argument #2 to `Instance.AddTag`: error converting Lua userdata to String (expected string or number)" });
   assert.equal(c.status, "notRun");
   assert.match(c.reason!, /call it as CollectionService:AddTag\(instance, tag\)/);
@@ -181,4 +182,133 @@ return {
   assert.equal(report.error, undefined, report.error);
   assert.equal(report.stats.passed, 8, reportText(report));
   assert.equal(report.stats.failed + report.stats.notRun, 0, reportText(report));
+});
+
+test("CollectionService: a tag added twice is there once, the tag signals fire, cs.GetTags read as a value, and GetTagged checks its tag", async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const root = project(
+    {},
+    {
+      "TagRulesSpec.luau": `
+local qt = require("@quack/test")
+local expect = qt.expect
+local cs = game:GetService("CollectionService")
+return {
+  ["a tag added again is a no-op"] = function()
+    local model = Instance.new("Model")
+    model.Parent = workspace
+    cs:AddTag(model, "Paralyzed")
+    cs:AddTag(model, "Paralyzed")
+    expect(#cs:GetTags(model)).toBe(1)
+    model:AddTag("Hot")
+    model:AddTag("Hot")
+    expect(#model:GetTags()).toBe(2)
+    cs:RemoveTag(model, "Paralyzed")
+    expect(cs:HasTag(model, "Paralyzed")).toBe(false)
+  end,
+  ["the added and removed signals fire for a tag and for the tree"] = function()
+    local m = Instance.new("Model")
+    local added, removed, entered, left = 0, 0, 0, 0
+    cs:GetInstanceAddedSignal("Critter"):Connect(function(x) if x == m then added += 1 end end)
+    cs:GetInstanceRemovedSignal("Critter"):Connect(function(x) if x == m then removed += 1 end end)
+    workspace.DescendantAdded:Connect(function(x) if x == m then entered += 1 end end)
+    workspace.DescendantRemoving:Connect(function(x) if x == m then left += 1 end end)
+    m.Parent = workspace
+    cs:AddTag(m, "Critter")
+    task.wait(0.3)
+    expect(table.find(cs:GetTagged("Critter"), m) ~= nil).toBe(true)
+    cs:RemoveTag(m, "Critter")
+    task.wait(0.3)
+    expect(table.find(cs:GetTagged("Critter"), m) == nil).toBe(true)
+    m.Parent = nil
+    task.wait(0.3)
+    expect(entered).toBe(1)
+    expect(left).toBe(1)
+    expect(added).toBe(1)
+    expect(removed).toBe(1)
+    -- a tagged instance entering and leaving the tree fires them too
+    local tagged = Instance.new("Part")
+    tagged:AddTag("Critter")
+    tagged.Parent = workspace
+    task.wait(0.3)
+    local seen = 0
+    cs:GetInstanceAddedSignal("Critter"):Connect(function(x) if x == tagged then seen += 1 end end)
+    cs:GetInstanceRemovedSignal("Critter"):Connect(function(x) if x == tagged then seen += 10 end end)
+    tagged.Parent = nil
+    task.wait(0.3)
+    tagged.Parent = workspace
+    task.wait(0.3)
+    expect(seen).toBe(11)
+  end,
+  ["cs.GetTags passed to pcall with the service and the instance"] = function()
+    local part = Instance.new("Part")
+    cs:AddTag(part, "Loot")
+    local ok, tags = pcall(cs.GetTags, cs, part)
+    expect(ok).toBe(true)
+    expect(tags[1]).toBe("Loot")
+    local add = cs.AddTag
+    add(cs, part, "Stored")
+    expect(part:HasTag("Stored")).toBe(true)
+  end,
+  ["GetTagged(nil) says Argument 1 missing or nil"] = function()
+    local ok, err = pcall(function()
+      return cs:GetTagged(nil)
+    end)
+    expect(ok).toBe(false)
+    expect(string.find(tostring(err), "Argument 1 missing or nil", 1, true) ~= nil).toBe(true)
+  end,
+  ["GetTagged(instance) is the game's error"] = function()
+    cs:GetTagged(Instance.new("Part"))
+  end,
+  ["a tag added while nobody listened is not fired when a handler connects again"] = function()
+    local p = Instance.new("Part")
+    p.Parent = workspace
+    local first = cs:GetInstanceAddedSignal("Late"):Connect(function() end)
+    task.wait(0.1)
+    first:Disconnect()
+    p:AddTag("Late")
+    local fired = 0
+    cs:GetInstanceAddedSignal("Late"):Connect(function(x) if x == p then fired += 1 end end)
+    task.wait(0.3)
+    expect(fired).toBe(0)
+  end,
+  ["a stored part.AddTag called without the part"] = function()
+    local part = Instance.new("Part")
+    local add = part.AddTag
+    local ok, err = pcall(function()
+      add(nil, "x")
+    end)
+    expect(ok).toBe(false)
+    expect(string.find(tostring(err), "Expected ':' not '.' calling member function AddTag", 1, true) ~= nil).toBe(true)
+    add(part, "x")
+    expect(part:HasTag("x")).toBe(true)
+    local addTo = cs.AddTag
+    local ok2, err2 = pcall(function()
+      addTo(nil, part, "y")
+    end)
+    expect(ok2).toBe(false)
+    expect(string.find(tostring(err2), "TagRulesSpec.luau:", 1, true) ~= nil).toBe(true)
+    expect(part:HasTag("y")).toBe(false)
+  end,
+  ["a call without parentheses"] = function()
+    local part = Instance.new("Part")
+    part:AddTag"Hot"
+    part:AddTag"Hot"
+    expect(#part:GetTags()).toBe(1)
+    expect(cs:HasTag(part, "Hot")).toBe(true)
+  end,
+}
+`,
+    },
+    [],
+  );
+  const report = await executeTests({ root, testTimeout: 5 });
+  assert.equal(report.error, undefined, report.error);
+  const rows = new Map(report.rows.map((r) => [r.test, r]));
+  const wrong = rows.get("GetTagged(instance) is the game's error");
+  assert.equal(wrong?.status, "failed", reportText(report));
+  // said at the spec's line, not the runtime's
+  assert.match(wrong?.message ?? "", /TagRulesSpec\.luau:\d+: Unable to cast Instance to string/);
+  assert.equal(report.stats.passed, 7, reportText(report));
+  assert.equal(report.stats.notRun, 0, reportText(report));
 });

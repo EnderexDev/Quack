@@ -6,13 +6,13 @@
 --
 -- Each script's text is rewritten as it loads: the receiver of a call `receiver:AddTag(...)` (and
 -- the other three) is wrapped, `__quackTagReceiver(receiver):AddTag(...)`, on the same line, and
--- the call stays a method call (Luau's own order, lines and errors). The wrapper hands back the
+-- the call stays a method call (Luau's own order, lines and errors). A read `cs.GetTags` (passed to
+-- pcall, stored, called with its receiver) is wrapped the same way. The wrapper hands back the
 -- receiver itself, except CollectionService, which becomes an object with Roblox's methods, and an
 -- instance, whose tag argument is checked first (an instance or a Color3 as the tag is the game's
 -- error, said as Roblox says it). Text in strings and comments is left alone. Not rewritten, so
 -- still Lune's own: a receiver that is not a name or a dotted path (`list[1]:AddTag`,
--- `f():AddTag`) other than `path:GetService("CollectionService")`, and the dotted forms
--- (`CollectionService.AddTag(cs, ...)`, a stored `local add = cs.AddTag`).
+-- `f():AddTag`) other than `path:GetService("CollectionService")`.
 
 local NAMES = { AddTag = true, RemoveTag = true, HasTag = true, GetTags = true }
 local HELPER = "__quackTagReceiver"
@@ -261,27 +261,46 @@ local function rewrite(src: string): string
 		return src
 	end
 	local masked = mask(src)
-	local parts = {}
-	local copied = 0
+	local spans = {} -- receivers to wrap, in order, none inside another
 	local at = 1
 	while true do
-		-- the `:` of a method call, the method's name, and the index just after its `(`
-		local colon, name, paren = string.match(masked, "():%s*([%a_][%w_]*)%s*%(()", at)
-		if not colon then
+		-- a `:` or `.` before one of the names, the name, and the index just after it
+		local op, sep, name, after = string.match(masked, "()([:%.])%s*([%a_][%w_]*)()", at)
+		if not op then
 			break
 		end
-		at = paren
-		if NAMES[name] and string.sub(masked, colon - 1, colon - 1) ~= ":" and string.sub(masked, colon + 1, colon + 1) ~= ":" then
-			local s, e = receiverSpan(src, masked, colon)
-			if s and s > copied then
-				table.insert(parts, string.sub(src, copied + 1, s - 1))
-				table.insert(parts, `{HELPER}({string.sub(src, s, e)})`)
-				copied = e
+		at = after
+		local ok = NAMES[name] ~= nil
+		if ok and sep == ":" then
+			-- a method call `x:AddTag(`, `x:AddTag"tag"` or `x:AddTag{...}`, never a `::` cast
+			ok = string.sub(masked, op - 1, op - 1) ~= ":" and string.find(masked, "^%s*[%(\"'{%[]", after) ~= nil
+		elseif ok then
+			-- `x.AddTag` read as a value (passed on, stored, called with its receiver); never `..`,
+			-- and never the target of an assignment `x.AddTag = f`
+			ok = string.sub(masked, op - 1, op - 1) ~= "." and not string.find(masked, "^%s*=[^=]", after)
+		end
+		if ok then
+			local s, e = receiverSpan(src, masked, op)
+			if s then
+				local last = spans[#spans]
+				if not last or s > last.e then
+					table.insert(spans, { s = s, e = e })
+				elseif s <= last.s and e >= last.e then
+					-- `refs.AddTag:AddTag(...)`: the whole receiver, not the part inside it
+					spans[#spans] = { s = s, e = e }
+				end
 			end
 		end
 	end
-	if copied == 0 then
+	if #spans == 0 then
 		return src
+	end
+	local parts = {}
+	local copied = 0
+	for _, span in spans do
+		table.insert(parts, string.sub(src, copied + 1, span.s - 1))
+		table.insert(parts, `{HELPER}({string.sub(src, span.s, span.e)})`)
+		copied = span.e
 	end
 	table.insert(parts, string.sub(src, copied + 1))
 	return table.concat(parts)
@@ -298,6 +317,7 @@ return function(ctx)
 			error(`Unable to cast {kind} to string`, 3)
 		end
 	end
+	ctx.checkTag = checkTag
 
 	local function checkInstance(inst)
 		if inst == nil then
@@ -308,53 +328,117 @@ return function(ctx)
 		end
 	end
 
+	-- Lune's own AddTag appends a tag the instance already has: Roblox's does nothing then. The
+	-- tag signals hear of the change at once (ctx.tagChanged, roblox.luau)
+	local function addTag(inst, tag)
+		if inst:HasTag(tag) then
+			return
+		end
+		inst:AddTag(tag)
+		ctx.tagChanged(inst, tostring(tag), true)
+	end
+	local function removeTag(inst, tag)
+		if not inst:HasTag(tag) then
+			return
+		end
+		-- every copy a call left to Lune added (at most as many as the instance has tags)
+		for _ = 1, #inst:GetTags() do
+			inst:RemoveTag(tag)
+			if not inst:HasTag(tag) then
+				break
+			end
+		end
+		ctx.tagChanged(inst, tostring(tag), false)
+	end
+	-- each tag once, even when a call the rewrite left to Lune added it twice
+	local function getTags(inst)
+		local seen, out = {}, {}
+		for _, tag in inst:GetTags() do
+			if not seen[tag] then
+				seen[tag] = true
+				table.insert(out, tag)
+			end
+		end
+		return out
+	end
+
+	local function isService(value): boolean
+		return typeof(value) == "Instance" and value.ClassName == "CollectionService"
+	end
+
+	-- The service's methods take the instance first; `self` is the wrapper (a `:` call) or the
+	-- service itself (`cs.GetTags(cs, part)`, a stored `cs.AddTag`)
 	local ServiceMethods = {}
 	ServiceMethods.__index = ServiceMethods
-	function ServiceMethods:AddTag(inst, tag)
+	local function checkService(self, name: string)
+		if not (isService(self) or (type(self) == "table" and isService(rawget(self, "_inst")))) then
+			-- a stored `cs.AddTag` called without the service; level 3 is the script
+			error(`Expected ':' not '.' calling member function {name}`, 3)
+		end
+	end
+	function ServiceMethods.AddTag(self, inst, tag)
+		checkService(self, "AddTag")
 		checkInstance(inst)
 		checkTag(tag, 2)
-		inst:AddTag(tag)
+		addTag(inst, tag)
 	end
-	function ServiceMethods:RemoveTag(inst, tag)
+	function ServiceMethods.RemoveTag(self, inst, tag)
+		checkService(self, "RemoveTag")
 		checkInstance(inst)
 		checkTag(tag, 2)
-		inst:RemoveTag(tag)
+		removeTag(inst, tag)
 	end
-	function ServiceMethods:HasTag(inst, tag)
+	function ServiceMethods.HasTag(self, inst, tag)
+		checkService(self, "HasTag")
 		checkInstance(inst)
 		checkTag(tag, 2)
 		return inst:HasTag(tag)
 	end
-	function ServiceMethods:GetTags(inst)
+	function ServiceMethods.GetTags(self, inst)
+		checkService(self, "GetTags")
 		checkInstance(inst)
-		return inst:GetTags()
+		return getTags(inst)
 	end
 
+	-- an instance's own methods; `self` is the wrapper (a `:` call) or the instance (`part.AddTag(part, tag)`)
+	local function instOf(self, name: string)
+		if typeof(self) == "Instance" then
+			return self
+		end
+		if type(self) == "table" and typeof(rawget(self, "_inst")) == "Instance" then
+			return self._inst
+		end
+		-- a stored `part.AddTag` called without its instance; level 3 is the script
+		error(`Expected ':' not '.' calling member function {name}`, 3)
+	end
 	local InstanceMethods = {}
 	InstanceMethods.__index = InstanceMethods
-	function InstanceMethods:AddTag(tag)
+	function InstanceMethods.AddTag(self, tag)
+		local inst = instOf(self, "AddTag")
 		checkTag(tag, 1)
-		self._inst:AddTag(tag)
+		addTag(inst, tag)
 	end
-	function InstanceMethods:RemoveTag(tag)
+	function InstanceMethods.RemoveTag(self, tag)
+		local inst = instOf(self, "RemoveTag")
 		checkTag(tag, 1)
-		self._inst:RemoveTag(tag)
+		removeTag(inst, tag)
 	end
-	function InstanceMethods:HasTag(tag)
+	function InstanceMethods.HasTag(self, tag)
+		local inst = instOf(self, "HasTag")
 		checkTag(tag, 1)
-		return self._inst:HasTag(tag)
+		return inst:HasTag(tag)
 	end
-	function InstanceMethods:GetTags()
-		return self._inst:GetTags()
+	function InstanceMethods.GetTags(self)
+		return getTags(instOf(self, "GetTags"))
 	end
 
-	-- the object a rewritten `receiver:AddTag(...)` calls its method on (one per call: a cache
-	-- keyed by the instance would keep every tagged instance alive)
+	-- the object a rewritten `receiver:AddTag(...)` or `receiver.AddTag` reads its method from (one
+	-- per call: a cache keyed by the instance would keep every tagged instance alive)
 	local function receiver(value)
 		if typeof(value) ~= "Instance" then
 			return value -- a table with its own method, or nil: Luau says what is wrong
 		end
-		return setmetatable({ _inst = value }, if value.ClassName == "CollectionService" then ServiceMethods else InstanceMethods)
+		return setmetatable({ _inst = value }, if isService(value) then ServiceMethods else InstanceMethods)
 	end
 
 	return {
