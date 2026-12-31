@@ -88,9 +88,6 @@ const POLL_EVERY: Duration = Duration::from_millis(1000);
  * showed "Hub offline" with the hub alive. A closed port is offline at once, as before.
  */
 const BUSY_GRACE: Duration = Duration::from_secs(90);
-/** Between polls, how often the app looks whether the hub it started has exited (non-Windows fallback) */
-#[cfg(not(windows))]
-const HUB_EXIT_CHECK_EVERY: Duration = Duration::from_millis(25);
 /** How often the app looks for a new version of itself, after the look at start */
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /** The hub restart an update asks for is done only this soon after the click */
@@ -171,16 +168,6 @@ fn input_desktop() -> Option<String> {
         unsafe { CloseDesktop(desk) };
     }
     name
-}
-
-#[cfg(not(windows))]
-fn own_desktop() -> Option<String> {
-    None
-}
-
-#[cfg(not(windows))]
-fn input_desktop() -> Option<String> {
-    None
 }
 
 /** What a command that would change the machine (not the profile) answers in a test profile */
@@ -332,11 +319,6 @@ fn without_verbatim(path: PathBuf) -> PathBuf {
 struct PollWake(isize);
 
 #[cfg(windows)]
-unsafe impl Send for PollWake {}
-#[cfg(windows)]
-unsafe impl Sync for PollWake {}
-
-#[cfg(windows)]
 impl PollWake {
     fn new() -> Self {
         #[link(name = "kernel32")]
@@ -368,24 +350,6 @@ impl Drop for PollWake {
         if self.0 != 0 {
             unsafe { CloseHandle(self.0) };
         }
-    }
-}
-
-#[cfg(not(windows))]
-struct PollWake {
-    flag: Mutex<bool>,
-    cv: std::sync::Condvar,
-}
-
-#[cfg(not(windows))]
-impl PollWake {
-    fn new() -> Self {
-        Self { flag: Mutex::new(false), cv: std::sync::Condvar::new() }
-    }
-
-    fn signal(&self) {
-        *self.flag.lock().unwrap() = true;
-        self.cv.notify_one();
     }
 }
 
@@ -936,12 +900,6 @@ fn finish_update(app: AppHandle) {
     }
 }
 
-/** Copies `from` over `to` when their bytes differ, through a temporary file; true if it copied */
-#[cfg(test)]
-fn copy_if_changed(from: &Path, to: &Path) -> std::io::Result<bool> {
-    write_if_changed(&fs::read(from)?, to)
-}
-
 /** Where the shipped plugin waits for the app's version (QuackService.APP_VERSION) */
 const PLUGIN_VERSION_PLACEHOLDER: &str = "@@quack-app-version@@";
 const PLUGIN_VERSION_LINE: &str = "QuackService.APP_VERSION = \"";
@@ -1252,11 +1210,6 @@ fn read_user_path() -> Result<String, String> {
     Ok(String::from_utf16_lossy(&words[..len]))
 }
 
-#[cfg(not(windows))]
-fn read_user_path() -> Result<String, String> {
-    Err("Windows only".into())
-}
-
 /**
  * Writes it back in the kind it had (REG_SZ or REG_EXPAND_SZ; a new one expands), then broadcasts
  * WM_SETTINGCHANGE so running shells and Explorer pick up the new user PATH.
@@ -1311,11 +1264,6 @@ fn write_user_path(value: &str) -> Result<(), String> {
     let mut out = 0usize;
     unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, subkey.as_ptr() as isize, SMTO_ABORTIFHUNG, 5000, &mut out) };
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn write_user_path(_value: &str) -> Result<(), String> {
-    Err("Windows only".into())
 }
 
 /** `connect-ai` ids: claude, codex, antigravity, cursor (Grok Build) or muse, or claude:/codex:/antigravity: with a folder; 64 at most */
@@ -1897,11 +1845,6 @@ fn frame_thickness(scale: f64) -> i32 {
     unsafe { GetSystemMetricsForDpi(32, dpi) + GetSystemMetricsForDpi(92, dpi) }
 }
 
-#[cfg(not(windows))]
-fn frame_thickness(_scale: f64) -> i32 {
-    0
-}
-
 /** Main and the tray panel, off every monitor (OFF_SCREEN, the tray 4000 px right of main) */
 fn off_screen_point(label: &str) -> PhysicalPosition<i32> {
     let (x, y) = test_profile::OFF_SCREEN;
@@ -2068,9 +2011,9 @@ fn window_facts(window: &WebviewWindow) -> Value {
 
 /**
  * The hidden probe (QUACK_TEST_WINDOW_PROBE): both test windows were built hidden at their
- * corner. It reads where they are, moves them off screen as a shown run does, reads again, tries
- * DWM's cloak and transitions attributes on main, writes it all to the file and exits. Nothing
- * is ever shown; a window found visible ends it at once (exit 4).
+ * corner. It reads where they are, moves them off screen as a shown run does, reads again,
+ * writes it all to the file and exits. Nothing is ever shown; a window found visible ends it at
+ * once (exit 4).
  */
 #[cfg(debug_assertions)]
 fn window_probe(app: &AppHandle, file: &Path) -> ! {
@@ -2097,44 +2040,8 @@ fn window_probe(app: &AppHandle, file: &Path) -> ! {
             std::process::exit(4);
         }
     }
-    if let Some(window) = app.get_webview_window("main") {
-        report["dwm"] = dwm_probe(&window);
-    }
     let _ = fs::write(file, serde_json::to_string_pretty(&report).unwrap_or_default());
     std::process::exit(0);
-}
-
-/** DWM's cloak (13 set, 14 read) and transitions (3) attributes on a window, each read before and after */
-#[cfg(all(windows, debug_assertions))]
-fn dwm_probe(window: &WebviewWindow) -> Value {
-    let Ok(hwnd) = window.hwnd() else { return Value::Null };
-    let hwnd = hwnd.0 as isize;
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const i32, size: u32) -> i32;
-        fn DwmGetWindowAttribute(hwnd: isize, attribute: u32, value: *mut i32, size: u32) -> i32;
-    }
-    let get = |attribute: u32| {
-        let mut value: i32 = -1;
-        let hr = unsafe { DwmGetWindowAttribute(hwnd, attribute, &mut value, 4) };
-        json!({ "hr": format!("{hr:#010x}"), "value": value })
-    };
-    let set = |attribute: u32, value: i32| format!("{:#010x}", unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, 4) });
-    let mut out = json!({});
-    out["cloakedBefore"] = get(14);
-    out["cloakSet"] = json!(set(13, 1));
-    out["cloakedAfter"] = get(14);
-    out["uncloakSet"] = json!(set(13, 0));
-    out["cloakedAfterUncloak"] = get(14);
-    out["transitionsBefore"] = get(3);
-    out["transitionsSet"] = json!(set(3, 1));
-    out["transitionsAfter"] = get(3);
-    out
-}
-
-#[cfg(all(not(windows), debug_assertions))]
-fn dwm_probe(_window: &WebviewWindow) -> Value {
-    Value::Null
 }
 
 /** SetWindowPos with only SWP_FRAMECHANGED (no move, size, z-order, activation or show) */
@@ -2151,9 +2058,6 @@ fn reframe(window: &WebviewWindow) {
     }
 }
 
-#[cfg(all(not(windows), debug_assertions))]
-fn reframe(_window: &WebviewWindow) {}
-
 /** A window's extended styles (GWL_EXSTYLE), with the ones that decide Alt+Tab named */
 #[cfg(all(windows, debug_assertions))]
 fn ex_style(window: &WebviewWindow) -> Value {
@@ -2164,11 +2068,6 @@ fn ex_style(window: &WebviewWindow) -> Value {
     let Ok(hwnd) = window.hwnd() else { return Value::Null };
     let style = unsafe { GetWindowLongW(hwnd.0 as isize, -20) } as u32;
     json!({ "hex": format!("{style:#010x}"), "toolWindow": style & 0x80 != 0, "appWindow": style & 0x40000 != 0, "noActivate": style & 0x0800_0000 != 0 })
-}
-
-#[cfg(all(not(windows), debug_assertions))]
-fn ex_style(_window: &WebviewWindow) -> Value {
-    Value::Null
 }
 
 fn push_cached_hub_state(app: &AppHandle, label: &str) {
@@ -2517,15 +2416,11 @@ mod tests {
     fn the_plugin_is_copied_only_when_its_bytes_change() {
         let dir = std::env::temp_dir().join(format!("quack-plugin-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let from = dir.join("shipped.rbxmx");
         let to = dir.join("Roblox").join("Plugins").join("Quack.rbxmx");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(&from, "v1").unwrap();
-        assert!(copy_if_changed(&from, &to).unwrap(), "first install, Plugins folder made");
+        assert!(write_if_changed(b"v1", &to).unwrap(), "first install, Plugins folder made");
         assert_eq!(fs::read_to_string(&to).unwrap(), "v1");
-        assert!(!copy_if_changed(&from, &to).unwrap(), "same bytes: left alone");
-        fs::write(&from, "v2").unwrap();
-        assert!(copy_if_changed(&from, &to).unwrap(), "new build: replaced");
+        assert!(!write_if_changed(b"v1", &to).unwrap(), "same bytes: left alone");
+        assert!(write_if_changed(b"v2", &to).unwrap(), "new build: replaced");
         assert_eq!(fs::read_to_string(&to).unwrap(), "v2");
         assert!(!to.with_extension("part").exists());
         let _ = fs::remove_dir_all(&dir);
@@ -2797,11 +2692,6 @@ fn session_ending() -> bool {
     }
     const SM_SHUTTINGDOWN: i32 = 0x2000;
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
-}
-
-#[cfg(not(windows))]
-fn session_ending() -> bool {
-    false
 }
 
 /**
@@ -3315,47 +3205,6 @@ fn sleep_until_own_hub_exits_or_wake(hub: &Mutex<Option<Child>>, wake: Option<&P
     if exited {
         // Reap exit status if ready and confirm it is no longer running
         return !matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None)));
-    }
-    false
-}
-
-#[cfg(not(windows))]
-fn sleep_until_own_hub_exits_or_wake(hub: &Mutex<Option<Child>>, wake: Option<&PollWake>, max: Duration) -> bool {
-    let started = Instant::now();
-    let was_running = matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None)));
-    if !was_running {
-        if let Some(wake) = wake {
-            let mut flag = wake.flag.lock().unwrap();
-            if !*flag {
-                let (mut g, _) = wake.cv.wait_timeout(flag, max).unwrap();
-                *g = false;
-            } else {
-                *flag = false;
-            }
-        } else {
-            thread::sleep(max);
-        }
-        return false;
-    }
-    while started.elapsed() < max {
-        let step = HUB_EXIT_CHECK_EVERY.min(max.saturating_sub(started.elapsed()));
-        if let Some(wake) = wake {
-            let mut flag = wake.flag.lock().unwrap();
-            if *flag {
-                *flag = false;
-                return false;
-            }
-            let (mut g, _) = wake.cv.wait_timeout(flag, step).unwrap();
-            if *g {
-                *g = false;
-                return false;
-            }
-        } else {
-            thread::sleep(step);
-        }
-        if !matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None))) {
-            return true;
-        }
     }
     false
 }

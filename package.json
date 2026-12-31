@@ -13,8 +13,6 @@
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
-    "prepack": "npm run build",
-    "prepublishOnly": "npm run build",
     "vendor:rbx-dom-lua": "npm run build && node plugin/scripts/vendor-rbx-dom-lua.mjs",
     "vendor:libmp": "node plugin/scripts/vendor-libmp.mjs",
     "plugin:build": "node plugin/scripts/build-rbxmx.mjs",

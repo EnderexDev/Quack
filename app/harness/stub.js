@@ -130,7 +130,7 @@
         return F.gameInfo[id] ?? { placeId: id, state: "unknown" };
       }
       case "/api/folder-place": return { others: folderOthers(url.searchParams.get("folder"), placeRef(placeId)) };
-      case "/api/setup-candidates": return { existing: [], folderName: url.searchParams.get("name") ?? "Game" };
+      case "/api/setup-candidates": return { existing: params.get("setupExisting") ? ["E:\\Dev\\TowerTycoon", "E:\\Games\\Tower Tycoon (old)", "D:\\Backup\\TowerTycoon"] : [], folderName: url.searchParams.get("name") ?? "Game" };
       default: throw new Error(`harness: no answer for GET ${url.pathname}`);
     }
   }
@@ -313,7 +313,10 @@
     }
   });
 
-  const listen = (event, fn) => {
+  const listen = (event, handler) => {
+    // Each event a fresh copy, as the app's Rust side sends it: the tray compares the new state
+    // with the last one, and the same object mutated in place read as no change
+    const fn = (e) => handler(structuredClone(e));
     if (!listeners.has(event)) listeners.set(event, new Set());
     listeners.get(event).add(fn);
     if (event === "navigate" || event === "hub-state") mark(`listen:${event}`);
@@ -399,8 +402,7 @@
   }
 
   // The Queue and Folder states: &queue=empty|stuck|foreign|busy (fixtures.js queueStates),
-  // &queueError=1 (the hub answers no queue), &queueSlow=1 (no answer in the page's first 4 s),
-  // &noFolder=1 (the open game has no folder)
+  // &queueError=1 (the hub answers no queue), &queueSlow=1 (no answer in the page's first 4 s)
   if (F.queueStates[params.get("queue")]) Object.assign(F.queue, F.queueStates[params.get("queue")]);
   if (params.get("queueError")) {
     const get = commands.hub_get;
@@ -418,7 +420,6 @@
       ? new Promise((r) => setTimeout(r, at - Date.now())).then(() => real(command, args))
       : real(command, args));
   }
-  if (params.get("noFolder")) state.places[0].folder = "";
 
   // Dialogs, menu, toast and tray: more states. &choice=studio (a second Studio wants a place),
   // &setupExisting=1 (three folders already stamped with the place), &picked=<path> (the folder
@@ -445,14 +446,6 @@
     more.forEach((name, i) => state.places.push({ placeId: String(70001234567890 + i), name, folder: `E:\\Dev\\${name.replace(/ /g, "")}`, today: 0, conflicts: i === 2 ? 2 : 0 }));
     state.sessions.push({ placeId: "70001234567891", name: "Tower Tycoon", folder: "E:\\Dev\\TowerTycoon", daemonPid: 21002, daemonPort: 51990, studioConnected: true, studioSince: now - 5 * 60_000, daemonSince: now - 6 * 60_000, instances: 4210, scripts: 88, studioPlugin: "1.0.38" });
   }
-  const getAnswer = commands.hub_get;
-  commands.hub_get = (args) => {
-    const url = new URL(args.path, "http://hub");
-    if (url.pathname === "/api/setup-candidates" && params.get("setupExisting")) {
-      return { existing: ["E:\\Dev\\TowerTycoon", "E:\\Games\\Tower Tycoon (old)", "D:\\Backup\\TowerTycoon"], folderName: url.searchParams.get("name") ?? "Game" };
-    }
-    return getAnswer(args);
-  };
   if (params.get("picked")) commands.pick_folder = () => params.get("picked");
   if (params.get("oldHubApis")) {
     state.capabilities = state.capabilities.filter((c) => c !== "game-info" && c !== "linked-errors");
@@ -469,10 +462,6 @@
     };
   }
   window.__harness.hubState = hubState;
-  // Each event a fresh copy, as the app's Rust side sends it: the tray compares the new state
-  // with the last one, and the same object mutated in place read as no change
-  const listenShared = window.__TAURI__.event.listen;
-  window.__TAURI__.event.listen = (event, fn) => listenShared(event, (e) => fn(structuredClone(e)));
 })();
 
 // Every command the windows invoke, in order, as { command, args }, for a shot's check to read (the

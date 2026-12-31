@@ -220,7 +220,7 @@ export const SHOTS = [
   { name: "queue-unstuck", query: "view=queue&queue=stuck", size: WINDOW, ready: "document.querySelector('.queue .qalert .btn')",
     then: "document.querySelector('.queue .qalert .btn').click(); new Promise((r) => setTimeout(() => { document.querySelector('.queue .qalert .btn').click(); r(); }, 150))",
     settle: "!document.querySelector('.queue .qalert') && document.querySelector('.toast .toast-text')?.textContent.startsWith('Studio unstuck')" },
-  // The Folder at the three sizes, Dev, Remove armed in Portuguese, removed, and a game with no folder
+  // The Folder at the three sizes, Dev, Remove armed in Portuguese, and removed
   { name: "folder-820", query: "view=folder", size: SMALL, ready: "document.querySelector('.folder .place')", check: stageCheck(1, 0, 0) },
   { name: "folder-1920", query: "view=folder", size: BIG, ready: "document.querySelector('.folder .place')", check: stageCheck(1, 0, 0) },
   { name: "folder-2560", query: "view=folder", size: HUGE, ready: "document.querySelector('.folder .place')", check: stageCheck(1, 0, 0) },
@@ -243,7 +243,6 @@ export const SHOTS = [
   { name: "folder-rename-pt-820", query: "lang=pt&view=folder", size: SMALL, ready: "document.querySelector('.folder .place')",
     then: "[...document.querySelectorAll('.folder .field .btn')].find((b) => b.textContent === 'Renomear').click()",
     settle: "document.querySelector('.folder .field .field-input')", check: stageCheck(1, 0, 0) },
-  { name: "folder-none", query: "view=folder&noFolder=1", size: WINDOW, ready: "document.querySelector('.folder > .empty')", check: stageCheck(1, 0, 0) },
   // The busy Queue scrolled to its end: Waiting, Recent and Today
   // Scrolled, then past two polls (each 1.5 s redraws the cards): the scroll stays where it was
   { name: "queue-busy-end", query: "view=queue&queue=busy", size: WINDOW, ready: "document.querySelectorAll('.queue .qrow').length > 6",

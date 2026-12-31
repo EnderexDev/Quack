@@ -177,9 +177,8 @@ test("app layout: the Queue and the Folder are loose cards on the stage, Today t
   assert.ok(queue.includes('h("div", { class: "qstats" }, ...stats),'));
   // A name cut short keeps its whole text in its tooltip
   assert.ok(main.includes('h("b", { title: name }, name)'));
-  // Folder: one loose card, the empty state a card too, the armed warning brought into view
+  // Folder: one loose card, the armed warning brought into view
   assert.ok(folder.includes('h("div", { class: "kit-card fcard" },'));
-  assert.ok(folder.includes('h("div", { class: "empty kit-card" },'));
   assert.ok(folder.includes('sure.scrollIntoView({ block: "nearest" });'));
   // The old tile rules are gone from every sheet (shell.css kept them for the Queue until now)
   const css = appCss().replace(/\/\*[\s\S]*?\*\//g, "");

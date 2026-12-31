@@ -27,8 +27,6 @@ export function setWindowState(next) {
   }
 }
 
-/** No focus: animations pause */
-export const isIdle = () => !focused;
 /** Hidden or minimized: pollers skip their turn */
 export const isAsleep = () => !shown;
 

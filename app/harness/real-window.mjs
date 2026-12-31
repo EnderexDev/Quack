@@ -869,7 +869,6 @@ if (process.argv[1] && path.resolve(process.argv[1]).endsWith("real-window.mjs")
   if (!out) throw new Error("--out <dir> is required");
   const waitMinutes = Number(arg("--wait-minutes") ?? 20);
   if (!Number.isFinite(waitMinutes) || waitMinutes < 0) throw new Error(`--wait-minutes takes a number of minutes, 0 or more, not ${arg("--wait-minutes")}`);
-  if (flag("--skip-minimize")) throw new Error("--skip-minimize is gone: the run is on a desktop of its own, where minimise is safe");
   const report = await realWindow({ out, exe: arg("--exe"), build: flag("--build"), examplePlace: flag("--example-place"), waitMinutes });
   let bad = 0;
   for (const shot of report.shots) {

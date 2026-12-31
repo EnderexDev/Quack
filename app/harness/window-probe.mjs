@@ -1,6 +1,6 @@
 // The hidden window probe: a debug build in a test profile of its own builds both windows
 // HIDDEN at the start real-window.mjs would use, reads where they are (Tauri API), moves them off
-// screen, reads again, tries DWM's cloak and transitions attributes, writes it all and exits
+// screen, reads again, writes it all and exits
 // before anything shows (QUACK_TEST_WINDOW_PROBE, main.rs window_probe). No window is shown at
 // any point: the app exits with 4 if one ever reads as visible. The foreground sampler runs all
 // the same.

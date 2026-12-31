@@ -350,7 +350,7 @@ function popMenu(anchor, key, title, items) {
       anchor.focus();
     }
   };
-  const menu = h("div", { class: "menu chunk", role: "menu", dataset: { key } },
+  const menu = h("div", { class: "menu", role: "menu", dataset: { key } },
     h("span", { class: "label" }, title),
     items.map((item) => h("button", { role: "menuitem", class: item.on ? "on" : "", onclick: () => { close(); item.pick(); } }, item.label)));
   document.body.append(menu);
@@ -467,7 +467,7 @@ function renderUpdate() {
   updateKey = key;
   bar.classList.toggle("hidden", !outdated && !noToken);
   if (!outdated && !noToken) return;
-  const restart = h("button", { class: "btn yellow chunk-bright press" }, restartArmed ? t("restartConfirm") : t("restartHub"));
+  const restart = h("button", { class: "btn yellow press" }, restartArmed ? t("restartConfirm") : t("restartHub"));
   // Every redraw while a restart runs keeps the button off: a second one would race the first
   restart.disabled = restarting;
   restart.addEventListener("click", async () => {
@@ -528,7 +528,7 @@ function renderAppUpdate() {
   // Keep #hubUpdate and [data-restart] lines in sync as soon as an app update arrives
   renderUpdate();
   if (!version) return;
-  const install = h("button", { class: "btn yellow chunk-bright press" }, installArmed ? t("installConfirm") : t("installUpdate"));
+  const install = h("button", { class: "btn yellow press" }, installArmed ? t("installConfirm") : t("installUpdate"));
   install.disabled = installing;
   install.addEventListener("click", async () => {
     if (installing) return;
@@ -585,7 +585,7 @@ function connectPanel(checklist) {
       h("div", { class: "ck-title" }, t(step.title), step.done ? h("span", { class: "pill ck-pill" }, t("ckDone")) : null),
       step.done ? null : h("div", { class: "ck-how" }, t(step.hot ? step.hotHow : step.how)))));
   const asking = checklist.unregistered;
-  const add = h("button", { class: "btn yellow chunk-bright press", onclick: () => openRegister(asking) },
+  const add = h("button", { class: "btn yellow press", onclick: () => openRegister(asking) },
     asking ? t("ckAddThis", { name: asking.placeName ?? asking.placeId }) : t("addFolder"));
   return h("div", { class: "connect" },
     h("h2", { class: "display" }, t("ckTitle")),
@@ -713,13 +713,13 @@ function renderMain() {
   if (key === topKey && top.childElementCount) return renderContent();
   topKey = key;
   const banner = state().paused
-    ? h("div", { class: "card chunk row kit-panel" }, h("span", { class: "pill" }, t("paused")), h("span", { class: "grow" }, t("pausedText")),
-      h("button", { class: "btn yellow chunk-bright press", onclick: () => api.post("/api/pause", { paused: false }).catch(fail) }, t("resume")))
+    ? h("div", { class: "card row kit-panel" }, h("span", { class: "pill" }, t("paused")), h("span", { class: "grow" }, t("pausedText")),
+      h("button", { class: "btn yellow press", onclick: () => api.post("/api/pause", { paused: false }).catch(fail) }, t("resume")))
     : null;
   // Both AIs and no choice: every merge that needs the AI keeps Studio's version until a pick
   const aiBanner = state().ai?.state === "choose"
-    ? h("div", { class: "card chunk row kit-panel" }, h("span", { class: "pill brand" }, t("aiLabel")), h("span", { class: "grow" }, t("aiBanner")),
-      h("button", { class: "btn yellow chunk-bright press", onclick: () => show("settings") }, t("aiBannerAction")))
+    ? h("div", { class: "card row kit-panel" }, h("span", { class: "pill brand" }, t("aiLabel")), h("span", { class: "grow" }, t("aiBanner")),
+      h("button", { class: "btn yellow press", onclick: () => show("settings") }, t("aiBannerAction")))
     : null;
   top.replaceChildren(...[banner, aiBanner, header(place), ui.view !== "conflict" ? stats(place) : null].filter(Boolean));
   titleNotices();
@@ -914,7 +914,7 @@ async function renderMerges(target, conflictHeader = null) {
           : h("button", { class: "pill warn", onclick: () => show("conflict", entry.agentVersion) }, entry.conflictingHunks ? tn("hunks", entry.conflictingHunks) : t("open"), h("span", { class: "chev" }, "›"))
         : h("span", { class: "result mono" }, mergeMs(entry.ms));
       const [dir, name] = splitPath(entry.file);
-      return h("div", { class: `mrow${waiting ? " waiting" : ""}${entry.method === "error" ? " failed" : ""}` },
+      return h("div", { class: `mrow${waiting ? " waiting" : ""}` },
         h("span", { class: "time mono" }, entry.t ? hhmm(entry.t) : ""),
         h("span", { class: "file", title: entry.error ? `${entry.file}: ${entry.error}` : entry.file }, h("b", {}, name), h("span", { class: entry.error ? "dir why" : "dir mono" }, entry.error || dir)),
         method, action);
@@ -955,7 +955,7 @@ function autoRows(view, placeId) {
 }
 
 function automationCard(view) {
-  const card = h("div", { class: "card chunk" }, h("span", { class: "label" }, t("autoCard")));
+  const card = h("div", { class: "card" }, h("span", { class: "label" }, t("autoCard")));
   if (!view) return card.append(h("p", { class: "note bad" }, t("error", { e: "the hub has no automation" }))), card;
   card.append(...autoRows(view, null), h("p", { class: "note" }, t("autoNote")));
   return card;
@@ -1574,11 +1574,6 @@ async function renderQueue(target) {
  */
 function renderFolder(target) {
   const place = placeOf(ui.placeId);
-  // The registry never keeps a place without a folder; a game removed meanwhile lands here
-  if (!place?.folder) {
-    target.replaceChildren(h("div", { class: "view folder" }, h("div", { class: "empty kit-card" }, qslot("lg", "folder"), h("strong", {}, t("folder")), t("noFolder"))));
-    return;
-  }
   let armed = false;
   const sure = h("p", { class: "note bad hidden" }, t("removeConfirm", { name: nameOf(place) }));
   const remove = h("button", { class: "btn danger press", "aria-label": `${t("removeGame")}: ${nameOf(place)}` }, t("removeGame"));
@@ -1918,7 +1913,7 @@ function aiConnectDialog() {
   return new Promise((resolve) => {
     document.getElementById("aiConnect")?.remove();
     const list = h("div", { class: "setup-options" }, h("p", { class: "note" }, t("mcpFinding")));
-    const go = h("button", { class: "btn yellow chunk-bright press", disabled: true }, t("mcpConnect"));
+    const go = h("button", { class: "btn yellow press", disabled: true }, t("mcpConnect"));
     const cancel = h("button", { class: "btn ghost press" }, t("cancel"));
     const picked = new Set();
     let clients = [];
@@ -1984,7 +1979,7 @@ function aiConnectDialog() {
     };
     cancel.addEventListener("click", () => close(null));
     dialog = h("div", { id: "aiConnect", class: "overlay" },
-      h("div", { class: "card chunk dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "aiConnectTitle" },
+      h("div", { class: "card dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "aiConnectTitle" },
         h("div", { class: "dlg-head" },
           h("div", { class: "grow" },
             h("span", { class: "label" }, t("mcpCard")),
@@ -2306,7 +2301,7 @@ function renderRuleNotice() {
   if (!visible) return;
   // The same dialog as Settings' Connect to AI: the user ticks which AI folders get the rule,
   // with its tools and guard
-  const connect = h("button", { class: "btn yellow chunk-bright press" }, t("mcpFind"));
+  const connect = h("button", { class: "btn yellow press" }, t("mcpFind"));
   connect.addEventListener("click", async () => {
     connect.disabled = true;
     try {
@@ -2823,10 +2818,10 @@ async function renderSettings(target) {
       h("h1", { class: "display kit-title" }, t("settings")),
       h("label", { class: "search-field" }, h("span", { class: "ico i-search" }), search)),
     h("div", { class: "set-body" }, list)));
-  // The shell leaves a slot for the section shortcuts above Settings.
+  // The shell leaves a slot for the section shortcuts above Settings. None when the hub went
+  // offline while a control here waited for its answer: the next offline tick replaces the page
   const slot = document.getElementById("setIndexSlot");
-  if (slot) slot.replaceChildren(index);
-  else target.querySelector(".set-body").prepend(index);
+  slot?.replaceChildren(index);
   filter();
   list.scrollTop = scrolled;
   if (adding) {
@@ -3010,10 +3005,10 @@ function renderOnboarding(entrance = false) {
       else if (done.length) toast(t("mcpRestart"), "info");
     } }, t("obConnectAi"))
     : null;
-  const next = h("button", { class: "btn yellow chunk-bright press", onclick: () => (last ? closeOnboarding() : go(tour.step + 1)) }, t(last ? "obDone" : "obNext"));
+  const next = h("button", { class: "btn yellow press", onclick: () => (last ? closeOnboarding() : go(tour.step + 1)) }, t(last ? "obDone" : "obNext"));
 
   const dialog = h("div", { id: "onboarding", class: "overlay" },
-    h("div", { class: "card chunk dialog onboarding", role: "dialog", "aria-modal": "true", "aria-labelledby": "obTitle" },
+    h("div", { class: "card dialog onboarding", role: "dialog", "aria-modal": "true", "aria-labelledby": "obTitle" },
       h("div", { class: "dlg-head" },
         h("div", { class: "grow" },
           h("span", { class: "label" }, t("obLabel", { n: tour.step + 1, total: ONBOARDING_STEPS.length })),
@@ -3093,14 +3088,14 @@ async function askMove(placeId, name, folder, { fromChoice = false } = {}) {
         event.stopPropagation();
         answer(null);
       };
-      const option = (cls, title, effect, value) => h("button", { class: `option chunk press ${cls}`, onclick: () => answer(value) },
+      const option = (cls, title, effect, value) => h("button", { class: `option press ${cls}`, onclick: () => answer(value) },
         h("b", {}, title), h("span", {}, effect));
       const keep = option("keep", t("moveKeep"), t("moveKeepEffect"), null);
       const go = option("take", t("moveGo"), t("moveGoEffect", { old }), { move: true });
       const party = (tag, cls, title, detail) => h("div", { class: `party ${cls}` },
         h("span", { class: "label" }, tag), h("b", {}, title), h("span", { class: "mono muted" }, detail));
       const dialog = h("div", { id: "movePlace", class: "overlay" },
-        h("div", { class: "card chunk dialog wide", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "moveTitle" },
+        h("div", { class: "card dialog wide", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "moveTitle" },
           h("div", { class: "dlg-head" },
             h("div", { class: "grow" },
               h("span", { class: "label" }, t("moveLabel")),
@@ -3156,7 +3151,7 @@ async function renderSetup(choice) {
   newInput.addEventListener("input", () => (options[options.length - 1].folder = newInput.value));
 
   const optionNodes = options.map((option, index) => {
-    const node = h("button", { class: "setup-option chunk press" },
+    const node = h("button", { class: "setup-option press" },
       h("span", { class: "radio" }),
       h("span", { class: "grow" },
         h("b", {}, option.kind === "existing" ? t("setupUseExisting", { name: lastFolder(option.folder) }) : t("setupNewFolder")),
@@ -3182,7 +3177,7 @@ async function renderSetup(choice) {
   const newRow = h("div", { class: "setup-new" }, h("div", { class: "grow" }, newInput), choose);
 
   let dialog;
-  const go = h("button", { class: "btn yellow chunk-bright press" }, t("setupGo"));
+  const go = h("button", { class: "btn yellow press" }, t("setupGo"));
   let submitting = false;
   go.addEventListener("click", async () => {
     if (submitting) return;
@@ -3216,7 +3211,7 @@ async function renderSetup(choice) {
   });
 
   dialog = h("div", { id: "choice", class: "overlay" },
-    h("div", { class: "card chunk dialog", role: "dialog", "aria-modal": "true" },
+    h("div", { class: "card dialog", role: "dialog", "aria-modal": "true" },
       h("div", { class: "dlg-head" },
         h("div", { class: "grow" },
           h("span", { class: "label" }, t("setupLabel")),
@@ -3272,14 +3267,14 @@ function renderChoice() {
     h("div", { class: "row" }, h("span", { class: `dot ${dot}` }), h("b", {}, title)),
     h("span", { class: "mono muted" }, detail));
 
-  const option = (cls, title, effect, onclick) => h("button", { class: `option chunk press ${cls}`, onclick },
+  const option = (cls, title, effect, onclick) => h("button", { class: `option press ${cls}`, onclick },
     h("b", {}, title), h("span", {}, effect));
 
   const keep = option("keep", t("keepCurrent"), folderCase ? t("keepEffectFolder", { place }) : t("keepEffectStudio"), decide("cancel"));
   const take = option("take", t("takeOver"), folderCase ? t("takeEffectFolder", { place }) : t("takeEffectStudio"), decide("continue"));
 
   dialog = h("div", { id: "choice", class: "overlay" },
-    h("div", { class: "card chunk dialog wide", role: "alertdialog", "aria-modal": "true" },
+    h("div", { class: "card dialog wide", role: "alertdialog", "aria-modal": "true" },
       h("div", { class: "dlg-head" },
         h("div", { class: "grow" },
           h("span", { class: "label" }, t("oneConnection")),
@@ -3358,7 +3353,7 @@ function renderApproval() {
     dialog.remove();
     toast(t("approvalSent"));
   };
-  const refuse = h("button", { class: "btn yellow chunk-bright press", onclick: answer(false) }, t("approvalRefuse"));
+  const refuse = h("button", { class: "btn yellow press", onclick: answer(false) }, t("approvalRefuse"));
   const accept = h("button", { class: "btn danger press", onclick: answer(true) }, t("approvalAccept"));
   refuse.disabled = accept.disabled = !answerable;
   approvalEscape = answer(false);
@@ -3373,7 +3368,7 @@ function renderApproval() {
   approvalTimer = setInterval(tick, 1000);
 
   dialog = h("div", { id: "approval", class: "overlay" },
-    h("div", { class: "card chunk dialog approval", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "approvalTitle" },
+    h("div", { class: "card dialog approval", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "approvalTitle" },
       h("div", { class: "dlg-head" },
         h("span", { class: "slot lg warn", "aria-hidden": "true" }, h("span", { class: "ico i-alert" })),
         h("div", { class: "grow" },

@@ -33,7 +33,7 @@ test("app styles: every font and image a stylesheet names is in app/ui, and the 
   const fonts = fs.readdirSync(path.join(ui, "fonts"));
   assert.deepEqual(fonts.filter((f) => /archivo/i.test(f)), []);
   assert.doesNotMatch(css, /Archivo/);
-  // Every font file shipped is used by a @font-face (the licence text goes with Fredoka)
+  // Every font file shipped is used by a @font-face (its licence text beside it)
   for (const f of fonts.filter((f) => /\.(ttf|woff2?)$/.test(f))) assert.ok(urls.some((u) => file(u) === `fonts/${f}`), `fonts/${f} is shipped but unused`);
 });
 

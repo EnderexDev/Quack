@@ -5,7 +5,7 @@
    here; this file holds only what Quack needs on top of them.
 
    The layout (04/12/26, the new layout's spec; Quackify's src/styles/components/shell.css is the
-   model): loose panels with the kit's gap between them on the aura, the kit's icon rail on the
+   model): loose panels with the kit's gap between them on the page, the kit's icon rail on the
    left (the game's six screens, Settings on the gear at its foot), the games panel beside it, and
    the page. No footer and no third column: Quack has no player and no side queue.
 
@@ -111,10 +111,9 @@
    it; the page beside it gives its list the whole width */
 .side-index { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .side .set-index { flex: 1; min-height: 0; overflow-y: auto; }
-.main .set-body:not(:has(> .set-index)) { grid-template-columns: minmax(0, 1fr); }
 
 /* ---------- The game's page: big title, numbers, Output and Playtest ---------- */
-/* No panel of its own: the title lies on the aura and each block below is a loose card. Every
+/* No panel of its own: the title lies on the page and each block below is a loose card. Every
    game screen draws its own loose cards in #content, which is no card itself (views-merges.css,
    views-queue.css), and Settings the same way (views-settings.css); only the empty pages are one
    .kit-panel (main.js renderMain) */
