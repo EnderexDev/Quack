@@ -2,13 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { projectRoot } from "../analyze/command.js";
 import { executeTests } from "./execute.js";
+import { executeHeadless, type HeadlessOptions } from "./headless/run.js";
 import { reportFailed, reportText, type TestReport } from "./report.js";
 
 /**
  * `quack test` (and the MCP tool `test`): the specs of tests/ run in Lune against the place's
  * tree, with no Studio. The hub runs them when it is up (its process has the tree loaded
  * already); with no hub this process starts Lune for the run. Exit 0 when every test passed, 1
- * when one failed, did not run outside Studio, or the run could not happen.
+ * when one failed, did not run outside Studio, or the run could not happen. With --headless the
+ * specs run in a real play instead (headless/run.ts), same output and exit codes.
  */
 export interface TestCommand {
   cwd: string;
@@ -22,6 +24,10 @@ export interface TestCommand {
   json: boolean;
   verbose: boolean;
   out: (line: string) => void;
+  /** quack test --headless: in Studios with no window this process starts, never through the hub */
+  headless?: Pick<HeadlessOptions, "base" | "workers" | "memoryStores" | "wait">;
+  /** The headless run (tests replace it) */
+  executeHeadless?: (o: HeadlessOptions) => Promise<TestReport>;
   /** Asks the hub to run it; resolves null when there is no hub (or one too old to know /api/test) */
   hub?: (body: { root: string; files: string[]; filter?: string[]; testTimeout?: number }) => Promise<TestReport | null>;
   /** The registered places' folders, for a worktree's sourcemap when the run is local */
@@ -59,7 +65,11 @@ export async function runTestCommand(c: TestCommand): Promise<number> {
   }
   const filter = c.filter ? c.filter.split(",").map((f) => f.trim()).filter(Boolean) : undefined;
   let report: TestReport | null = null;
-  if (c.hub) {
+  if (c.headless) {
+    // what was typed is from where the command ran
+    const base = c.headless.base ? path.resolve(c.cwd, c.headless.base) : undefined;
+    report = await (c.executeHeadless ?? executeHeadless)({ root, files, filter, placeFolders: c.placeFolders, testTimeout: c.testTimeout, ...c.headless, base });
+  } else if (c.hub) {
     // null: no hub, or one too old for this; any other error of the hub is the answer, never
     // run a second time here (a timeout means the hub is still running it)
     try {

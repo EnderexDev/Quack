@@ -682,7 +682,10 @@ return function(ctx)
 	-- carries it inside the DataModel is compared every few frames (one walk for every tag
 	-- listened to), which sees an instance entering or leaving the tree and a tag a call left to
 	-- Lune changed; a tag changed through CollectionService or instance:AddTag (tags.luau) fires
-	-- at once through ctx.tagChanged
+	-- at once through ctx.tagChanged.
+	-- Known limits, accepted (before this, these signals never fired at all): a handler connected
+	-- inside another tag handler, or between two walks, can hear a change made before it connected;
+	-- a model destroyed in the middle of a batch of added instances still reaches the handler.
 	local tagWatch = {} -- tag -> { added, removed, last }
 	local tagPolling = false
 

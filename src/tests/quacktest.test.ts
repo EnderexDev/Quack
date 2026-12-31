@@ -717,3 +717,6 @@ async function gone(pid: number): Promise<boolean> {
   }
   return false;
 }
+
+// quack test --headless, with a fake Studio (its own file; it uses the cache folder set above)
+await import("./quacktest_headless.js");

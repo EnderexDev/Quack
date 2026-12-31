@@ -97,6 +97,12 @@ interface Options {
   wait: boolean;
   /** restart-hub: replace the daemons too (each hands its tree to its successor) */
   daemons: boolean;
+  /** test --headless: in Studios with no window, on copies of --base, --workers at once */
+  headless: boolean;
+  base?: string;
+  workers?: string;
+  memoryStores: boolean;
+  slotWait?: string;
   /** play: the worktrees to play (default: the folder you are in); several share one play */
   worktrees: string[];
   help: boolean;
@@ -309,6 +315,11 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       yes: { type: "boolean", short: "y" },
       follow: { type: "boolean", short: "f" },
       connected: { type: "boolean" },
+      headless: { type: "boolean" },
+      base: { type: "string" },
+      workers: { type: "string" },
+      "memory-stores": { type: "boolean" },
+      "slot-wait": { type: "string" },
       fix: { type: "boolean" },
       idle: { type: "string" },
       timeout: { type: "string" },
@@ -504,6 +515,11 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       verbose: values.verbose === true,
       yes: values.yes === true,
       follow: values.follow === true,
+      headless: values.headless === true,
+      base: values.base,
+      workers: values.workers,
+      memoryStores: values["memory-stores"] === true,
+      slotWait: values["slot-wait"],
       connected: values.connected === true,
       fix: values.fix === true,
       idle: number("idle"),
@@ -728,6 +744,23 @@ See
                             Studio (a piece of Roblox Lune lacks, named), each with file:line;
                             --verbose lists every test and its prints; --timeout is each test's
                             limit (default 10 s). Exit 1 unless all passed
+  test --headless [--base <file.rbxl>] [--workers <n>] [--memory-stores] [--slot-wait <s>]   The
+                            same specs in a real play, in Studios with no window (Windows, a
+                            Studio build with headless mode, signed in): real server, client,
+                            remotes and physics. Each Studio opens its own copy of --base (or of
+                            "base" in tests/headless.json) with the disk's scripts in it, HTTP
+                            and NextGenerationReplication off; the file is only read. A
+                            *Headless.luau spec runs only here, and a test in it may be
+                            { server = function(player) end, client = function(player) end }: each
+                            half on its side, with T.input.type / key / click in the client's.
+                            tests/setup.luau does not run. At most 8 Studios of small places or 3
+                            of large ones on the machine, all runs together ("size": "small" in
+                            tests/headless.json for a place between 1 and 5 MB); a run waits for
+                            a slot --slot-wait seconds (default 600). --memory-stores: DataStore,
+                            MemoryStore and Messaging in memory (a local file has none). A test
+                            past its limit is "timed out", a Studio that died "crashed", and the
+                            rest go on. Not here, use a play in Studio: several players,
+                            EditableImage, text sizes, Premium, looks, device sizes
   sourcemap [folder] [--out <file>]   A Rojo project's sourcemap.json from its project file, by
                             Quack's own reader (no rojo binary): the scripts' files, and the
                             nodes whose children the disk does not say all marked _quack.open
@@ -1149,6 +1182,16 @@ export async function runControl(argv: string[], ctx: ControlContext): Promise<n
 }
 
 /** Official syncs the real games: a change there is the user's to make, never a script's by accident */
+function headlessOptions(options: Options): { base?: string; workers?: number; memoryStores: boolean; wait?: number } {
+  const whole = (name: string, raw: string | undefined, min: number) => {
+    if (raw === undefined) return undefined;
+    const value = Number(raw);
+    if (!raw.trim() || !Number.isInteger(value) || value < min) throw new UsageError(`--${name} must be a whole number, ${min} or more`);
+    return value;
+  };
+  return { base: options.base, workers: whole("workers", options.workers, 1), memoryStores: options.memoryStores, wait: whole("slot-wait", options.slotWait, 0) };
+}
+
 async function confirmOfficial(ctx: ControlContext, options: Options, what: string): Promise<void> {
   if (options.yes) return;
   if (!ctx.interactive) throw new UsageError(`${what} changes the Official hub (the real games): pass --yes to do it without a terminal.`);
@@ -1383,6 +1426,7 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
         },
       });
     case "test":
+      if (!options.headless && (options.base !== undefined || options.workers !== undefined || options.memoryStores || options.slotWait !== undefined)) throw new UsageError("--base, --workers, --memory-stores and --slot-wait go with --headless");
       return runTestCommand({
         cwd: ctx.cwd,
         root: options.path,
@@ -1392,6 +1436,7 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
         json: options.json,
         verbose: options.verbose,
         out: ctx.out,
+        ...(options.headless ? { headless: headlessOptions(options) } : {}),
         // the hub's process has the tree loaded already; no hub (or an older one): this process runs it
         hub: async (body) => {
           try {

@@ -3,7 +3,27 @@
  * after every edit and stays small) shows the same lines as `quack test` without loading the
  * analyzer.
  */
-export type TestStatus = "passed" | "failed" | "notRun";
+/** timedOut and crashed come only from a headless run (its Studio stuck or gone); Lune's timeouts are failures */
+export type TestStatus = "passed" | "failed" | "notRun" | "timedOut" | "crashed";
+
+/** What a headless run says of itself (quack test --headless) */
+export interface HeadlessInfo {
+  /** The place file its copies were made from */
+  base: string;
+  size: "small" | "large";
+  /** Studios that took part, and how many were started in all (one more after each crash) */
+  workers: number;
+  launches: number;
+  /** The longest a worker waited for a free slot */
+  waitedMs: number;
+  /** The data services were in-memory ones, and what was replaced for it */
+  memoryStores: boolean;
+  stores?: { calls: number; scripts: number; missed: number };
+  timedOut: number;
+  crashed: number;
+  /** What made this play differ from the game, or the run from what was asked */
+  notes: string[];
+}
 
 export interface TestRow {
   /** The spec's file, from the project folder */
@@ -37,6 +57,8 @@ export interface TestReport {
     /** Whether a standby had the tree ready (the hub) or this run loaded it */
     warm?: boolean;
   };
+  /** Only on a headless run */
+  headless?: HeadlessInfo;
   /** Why nothing ran (no specs is not an error: rows is empty and this says so) */
   note?: string;
   error?: string;
@@ -44,24 +66,31 @@ export interface TestReport {
 
 /** Whether the command exits 1: a failure, a test that did not run, or a run that could not happen */
 export function reportFailed(r: TestReport): boolean {
-  return !!r.error || r.stats.failed > 0 || r.stats.notRun > 0;
+  return !!r.error || r.stats.failed > 0 || r.stats.notRun > 0 || !!(r.headless && (r.headless.timedOut || r.headless.crashed));
 }
 
 const n = (x: number, word: string) => `${x} ${word}${x === 1 ? "" : "s"}`;
 
 /** A test's line: the spec's file:line, what happened, and the innermost script line it came from */
-export function rowLine(t: TestRow): string {
+export function rowLine(t: TestRow, headless = false): string {
   const at = `${t.spec}${t.line !== undefined ? `:${t.line}` : ""}`;
   const name = t.test === null ? (t.spec.endsWith("setup.luau") ? "setup.luau did not load" : "the spec did not load") : t.test;
   if (t.status === "passed") return `${at}  passed  ${name}${t.ms !== undefined ? ` (${t.ms} ms)` : ""}`;
   const inner = t.where && !at.startsWith(t.where) ? ` (${t.where})` : "";
-  const what = t.status === "notRun" ? `did not run outside Studio  ${name}: ${t.reason}` : `failed  ${name}: ${t.message}`;
+  const what =
+    t.status === "notRun" ? `did not run ${headless ? "headless" : "outside Studio"}  ${name}: ${t.reason}` : `${t.status === "timedOut" ? "timed out" : t.status}  ${name}: ${t.message}`;
   return `${at}  ${what}${inner}`;
 }
 
 /** The summary line: how many passed, failed and did not run, and against which tree */
 export function summaryLine(r: TestReport): string {
   const s = r.stats;
+  const h = r.headless;
+  if (h) {
+    const all = s.passed + s.failed + s.notRun + h.timedOut + h.crashed;
+    const counts = `${s.passed} passed, ${s.failed} failed, ${h.timedOut} timed out, ${h.crashed} crashed, ${s.notRun} did not run headless`;
+    return `${counts}: ${n(all, "test")} in ${n(s.specs, "spec")}, ${(s.ms / 1000).toFixed(1)} s, ${n(h.workers, "headless Studio")} (${n(h.launches, "launch").replace(/launchs$/, "launches")}) on a copy of ${h.base} (${h.size} place)${h.memoryStores ? ", in-memory data" : ""}.`;
+  }
   const total = s.passed + s.failed + s.notRun;
   const parts = [`${s.passed} passed`, `${s.failed} failed`, `${s.notRun} did not run outside Studio`];
   return `${parts.join(", ")}: ${n(total, "test")} in ${n(s.specs, "spec")}, ${(s.ms / 1000).toFixed(1)} s, ${s.tree}${s.warm === false ? " (tree loaded for this run)" : ""}.`;
@@ -73,11 +102,12 @@ export function reportText(r: TestReport, verbose = false): string {
   if (r.error) lines.push(`Quack Test could not run: ${r.error}`);
   for (const t of r.rows) {
     if (t.status === "passed" && !verbose) continue;
-    lines.push(rowLine(t));
+    lines.push(rowLine(t, !!r.headless));
     if (verbose) for (const o of t.output ?? []) lines.push(`    | ${o}`);
   }
   if (r.note) lines.push(r.note);
-  else if (!r.error) lines.push(summaryLine(r));
+  else if (!r.error || (r.headless && r.rows.length)) lines.push(summaryLine(r));
+  if (r.headless) lines.push(...r.headless.notes);
   return lines.join("\n");
 }
 
@@ -101,7 +131,7 @@ export function editText(reports: TestReport[]): string {
       lines.push(`Quack Test: the ${n(r.stats.passed, "test")} of the ${n(r.stats.specs, "spec")} this edit reaches passed (${(r.stats.ms / 1000).toFixed(1)} s).`);
       continue;
     }
-    lines.push(`Quack Test, the specs this edit reaches: ${summaryLine(r)}`, ...bad.slice(0, MAX_ROWS).map(rowLine));
+    lines.push(`Quack Test, the specs this edit reaches: ${summaryLine(r)}`, ...bad.slice(0, MAX_ROWS).map((t) => rowLine(t)));
     if (bad.length > MAX_ROWS) lines.push(`(${bad.length - MAX_ROWS} more: ${QUACK_TEST} lists every one)`);
     lines.push("Fix what this edit broke. A test that did not run outside Studio needs a piece of the play: tests/setup.luau can make it, or test it in a playtest.");
   }
@@ -113,5 +143,5 @@ export function playText(r: TestReport): string {
   if (r.error) return `Quack Test could not run before this play: ${r.error}`;
   const bad = r.rows.filter((t) => t.status !== "passed");
   if (!bad.length) return "";
-  return [`Quack Test before this play: ${summaryLine(r)}`, ...bad.slice(0, MAX_ROWS).map(rowLine), `The play started anyway; ${QUACK_TEST} runs them again.`].join("\n");
+  return [`Quack Test before this play: ${summaryLine(r)}`, ...bad.slice(0, MAX_ROWS).map((t) => rowLine(t)), `The play started anyway; ${QUACK_TEST} runs them again.`].join("\n");
 }
