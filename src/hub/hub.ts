@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { BUNDLED_BUILD } from "../bundled.js";
+import { READ_THREADS } from "../fs/readAhead.js";
 import { getUserConfigPath, isModelName, readMergeSettings, writeMergeSettings } from "../config.js";
 import { CLAUDE_MODELS, codexModels, detectAiCached, resolveAi, usable, type Detected, type Effective } from "../merge/ai.js";
 import { ApiError, readConflict, readLogChunk, readMerges, resolveConflict } from "./api.js";
@@ -1969,7 +1970,7 @@ export class QuackHub {
         windowsHide: true,
         detached: true,
         stdio: ["ignore", logFd, logFd],
-        env: { ...process.env, QUACK_HUB_TOKEN: token, QUACK_HUB_PID: String(process.pid), ...(seed ? { QUACK_HUB_SEED: seed } : {}), ...(standby ? { QUACK_HUB_STANDBY: "1" } : {}) },
+        env: { UV_THREADPOOL_SIZE: String(READ_THREADS), ...process.env, QUACK_HUB_TOKEN: token, QUACK_HUB_PID: String(process.pid), ...(seed ? { QUACK_HUB_SEED: seed } : {}), ...(standby ? { QUACK_HUB_STANDBY: "1" } : {}) },
       });
     } finally {
       fs.closeSync(logFd);

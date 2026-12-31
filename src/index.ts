@@ -8,6 +8,7 @@ import { TreeManager, TreeNode } from "./fs/treeManager.js";
 import { FileWriter } from "./fs/fileWriter.js";
 import { FileWatcher } from "./fs/watcher.js";
 import { fillSnapshotPaths, type SnapshotInstance } from "./fs/snapshotPaths.js";
+import { readAhead } from "./fs/readAhead.js";
 import { SourcemapGenerator } from "./sourcemap/generator.js";
 import {
   classifyScriptFileName,
@@ -2449,6 +2450,13 @@ export class SyncDaemon {
     log.info("");
     log.success(`Server listening on http://localhost:${config.port}`);
     log.info("Waiting for Studio connection...");
+    // A successor's scripts were all read by the daemon before it, a moment ago
+    if (!process.env.QUACK_HUB_SEED) {
+      const began = performance.now();
+      void readAhead(this.fileWriter.getBaseDir()).then((read) => {
+        if (read > 0) log.info(`Read ${read} scripts ahead of the snapshot in ${Math.round(performance.now() - began)} ms`);
+      });
+    }
   }
 
   /**

@@ -10,6 +10,7 @@ import { WebSocket } from "ws";
 import { QuackHub } from "../hub/hub.js";
 import { isAlive, readHubLock } from "../hub/owners.js";
 import { saveRegistry } from "../hub/registry.js";
+import { readAhead } from "../fs/readAhead.js";
 
 // A hub restart (an update, `quack restart-hub`) leaves the daemons running: a Studio that went
 // to its daemon directly keeps syncing, and the next hub adopts the daemon.
@@ -895,6 +896,49 @@ test("changes: a Studio edit written by the old daemon during a handoff is still
     if (second) await second.stop();
     await first.stop().catch(() => {});
     await wait(300);
+    removeQuietly(tmp);
+  }
+});
+
+// The first read of each script after Windows starts costs ~7 ms: read one by one when the snapshot
+// came, 1,800 of them held the daemon 10 s and more (Anime Astral, 50 of 138 connections)
+test("a daemon reads the folder's scripts while Studio makes the snapshot", { timeout: 60000 }, async () => {
+  const { tmp, folder, registryFile } = setup();
+  const kept = path.join(folder, "sync", "ServerStorage", "Kept.luau");
+  fs.mkdirSync(path.dirname(kept), { recursive: true });
+  fs.writeFileSync(kept, "return 1\n");
+  fs.writeFileSync(path.join(folder, "sync", "notes.txt"), "not a script");
+  const port = await freePort();
+  const hub = new QuackHub({ port, registryFile, daemonCli, log: () => {} });
+  await hub.start();
+  const studio = directStudio(port, 321, "S1");
+  const log = () => fs.readFileSync(path.join(folder, ".quack", "daemon.log"), "utf8");
+  try {
+    await waitFor(() => sessionOf(hub)?.syncedAt != null && /Read 1 scripts ahead of the snapshot/.test(log()));
+    assert.equal(fs.readFileSync(kept, "utf8"), "return 1\n");
+  } finally {
+    studio.hub.terminate();
+    studio.state.daemon?.terminate();
+    await hub.stop();
+    removeQuietly(tmp);
+  }
+});
+
+test("reading ahead: every script once, whatever the folder does meanwhile", async () => {
+  const { tmp, folder } = setup();
+  try {
+    assert.equal(await readAhead(path.join(folder, "sync")), 0, "no folder yet");
+    for (let i = 0; i < 150; i++) {
+      const file = path.join(folder, "sync", `Service ${i % 7}`, `Módulo ${i}.${i % 2 ? "luau" : "server.lua"}`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, `return ${i}`);
+    }
+    fs.writeFileSync(path.join(folder, "sync", "image.png"), "x");
+    assert.equal(await readAhead(path.join(folder, "sync")), 150);
+    const reading = readAhead(path.join(folder, "sync"));
+    fs.rmSync(path.join(folder, "sync", "Service 3"), { recursive: true, force: true });
+    assert.ok((await reading) <= 150, "a folder removed while it is read ends the reading, never the daemon");
+  } finally {
     removeQuietly(tmp);
   }
 });
