@@ -293,6 +293,76 @@ test("two places synced from one repository: a worktree of it names both and ask
   }
 });
 
+test("a place left out: a worktree nested in the synced checkout, a git hook's GIT_DIR, another repository, and how a live read says it picked", { timeout: 60000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "quack-worktree-"));
+  /** runControl against a hub that only answers /api/state with `places`; the place a merges read asked for */
+  const run = async (argv: string[], cwd: string, places: object[], extra: Partial<ControlContext> = {}) => {
+    const lines: string[] = [];
+    const asked: string[] = [];
+    const client = {
+      get: async (url: string, args?: any) => (url === "/api/state" ? { places } : (asked.push(args?.placeId), { entries: [], conflicts: [] })),
+      post: async () => ({ result: { dumps: [], total: 0 } }),
+    } as unknown as HubClient;
+    const code = await runControl(argv, { info: { ...flavorInfo("dev"), port: 1 }, client, out: (l) => lines.push(l), err: (l) => lines.push(l), confirm: async () => false, interactive: false, color: false, cwd, openUri: async () => {}, ...extra });
+    return { code, text: lines.join("\n"), asked };
+  };
+  try {
+    const game = path.join(root, "game");
+    const prod = path.join(root, "prod");
+    gitRepo(game);
+    const nested = path.join(game, ".claude", "worktrees", "feature");
+    const outside = path.join(root, "feature");
+    for (const dir of [prod, nested, outside]) git(game, "worktree", "add", "-q", "--detach", dir, "HEAD");
+    const devAndProd = [{ placeId: "111", name: "Dev", folder: game }, { placeId: "222", name: "Production", folder: prod }];
+
+    // A worktree inside the synced checkout is a worktree of the repository, not that checkout's folder
+    for (const cwd of [outside, nested]) {
+      const r = await run(["merges"], cwd, devAndProd);
+      assert.equal(r.code, 1, `${cwd} picked ${r.asked}`);
+      assert.match(r.text, /More than one place syncs this repository[\s\S]*Dev \(111\)[\s\S]*Production \(222\)/);
+    }
+    assert.deepEqual((await run(["merges"], path.join(game, "sync"), devAndProd)).asked, ["111"], "inside the checkout itself, its place");
+    assert.deepEqual((await run(["merges"], nested, [devAndProd[0]])).asked, ["111"], "the only place of that repository");
+    // A repository nested in the folder that no place syncs (a submodule) stays the folder's
+    const sub = path.join(game, "Packages", "lib");
+    gitRepo(sub);
+    assert.deepEqual((await run(["merges"], sub, devAndProd)).asked, ["111"]);
+
+    // The only place registered: taken from a plain folder, never from inside another repository
+    const other = path.join(root, "other");
+    gitRepo(other);
+    const lonely = await run(["merges"], other, [devAndProd[1]]);
+    assert.equal(lonely.code, 1, `another repository picked ${lonely.asked}`);
+    assert.match(lonely.text, /Which place\?/);
+    const plain = path.join(root, "plain");
+    fs.mkdirSync(plain);
+    assert.deepEqual((await run(["merges"], plain, [devAndProd[1]])).asked, ["222"]);
+
+    // A git hook in the worktree exports GIT_DIR: the other repository's place still is not this one's
+    const pair = [{ placeId: "111", name: "Game", folder: game }, { placeId: "333", name: "Other", folder: other }];
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = git(outside, "rev-parse", "--absolute-git-dir").trim();
+    try {
+      const hooked = await run(["merges"], outside, pair);
+      assert.equal(hooked.code, 0, hooked.text);
+      assert.deepEqual(hooked.asked, ["111"]);
+      const elsewhere = await run(["merges"], plain, [pair[0], { placeId: "444", name: "Gone", folder: path.join(root, "gone") }]);
+      assert.equal(elsewhere.code, 1, `a folder in no repository picked ${elsewhere.asked}`);
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
+
+    // A live read names how it picked the place: by the worktree, not "the only place registered"
+    const roblox = { dataDir: root, fetch: (async () => Response.json({ universeId: 777 })) as typeof fetch, env: {} };
+    const dumps = await run(["crash-dumps", "--json"], outside, pair, { roblox } as Partial<ControlContext>);
+    assert.equal(dumps.code, 0, dumps.text);
+    assert.match(JSON.parse(dumps.text).via, /place 111, the place this git worktree's repository syncs/);
+  } finally {
+    await removeDir(root);
+  }
+});
+
 test("wait --idle returns only once Studio stopped sending, and pings do not count as syncing", { timeout: 60000 }, async () => {
   await withHub(async ({ port }) => {
     const studio = fakeStudio(port, 111, "AlphaScript");

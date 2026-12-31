@@ -1517,21 +1517,56 @@ function placeHoldingCwd(ctx: ControlContext, places: Place[]): Place | undefine
     .sort((a, b) => b.folder.length - a.folder.length)[0];
 }
 
-/** An id, a name or part of one; none: the place whose folder holds the cwd, the only one, or the one a git worktree in the cwd belongs to */
+/** Whether a checkout of its own (a .git file or folder) lies between `folder` and the cwd below it */
+function nestedCheckout(folder: string, cwd: string): boolean {
+  const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const stop = norm(folder);
+  for (let dir = path.resolve(cwd); norm(dir) !== stop; ) {
+    if (fs.existsSync(path.join(dir, ".git"))) return true;
+    const up = path.dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+  return false;
+}
+
+/**
+ * What the cwd says about the place left out: the place whose folder holds it ("folder"), else the
+ * one place whose repository a git worktree in the cwd belongs to ("worktree"), or the several that
+ * share it. A worktree nested inside a synced checkout (.claude/worktrees/...) is a worktree, not
+ * that checkout's folder. `inRepo`: the cwd is inside some git repository.
+ */
+async function placeOfCwd(ctx: ControlContext, places: Place[]): Promise<{ place?: Place; how?: "folder" | "worktree"; several?: Place[]; inRepo: boolean }> {
+  const here = placeHoldingCwd(ctx, places);
+  if (here && !nestedCheckout(here.folder, ctx.cwd)) return { place: here, how: "folder", inRepo: true };
+  const mine = await placesOfRepository(ctx.cwd, places, true);
+  if (mine?.length === 1) return { place: mine[0], how: here && mine[0] === here ? "folder" : "worktree", inRepo: true };
+  if (mine && mine.length > 1) return { several: mine, inRepo: true };
+  // A checkout inside the folder that is no worktree of a place (a submodule, a nested repository): still the folder's
+  if (here) return { place: here, how: "folder", inRepo: true };
+  return { inRepo: mine !== undefined };
+}
+
+/** The place left out when the cwd named none: the only one registered, unless the cwd is in another git repository */
+function placeLeftOut(ctx: ControlContext, places: Place[], pick: { several?: Place[]; inRepo: boolean }): Place {
+  if (places.length === 0) throw new UsageError(`No place is registered with ${ctx.info.appName}.`);
+  if (pick.several) throw new UsageError(`More than one place syncs this repository; name one:\n${pick.several.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
+  if (places.length === 1 && !pick.inRepo) return places[0];
+  throw new UsageError(`Which place? Name one, or run this inside its folder:\n${places.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
+}
+
+/**
+ * An id, a name or part of one; none: the place whose folder holds the cwd, else the one a git
+ * worktree in the cwd belongs to, else the only one registered (never from inside another repository)
+ */
 async function resolvePlace(ctx: ControlContext, query: string | undefined, state?: any): Promise<Place> {
   state ??= await ctx.client.get("/api/state");
   const places: Place[] = state.places;
   if (places.length === 0) throw new UsageError(`No place is registered with ${ctx.info.appName}.`);
   const list = () => places.map((p) => `  ${placeLabel(p)}`).join("\n");
   if (!query) {
-    const here = placeHoldingCwd(ctx, places);
-    if (here) return here;
-    if (places.length === 1) return places[0];
-    // A git worktree of a synced folder (an AI's branch) sits outside it: the place of its repository
-    const mine = (await placesOfRepository(ctx.cwd, places, true)) ?? [];
-    if (mine.length === 1) return mine[0];
-    if (mine.length > 1) throw new UsageError(`More than one place syncs this repository; name one:\n${mine.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
-    throw new UsageError(`Which place? Name one, or run this inside its folder:\n${list()}`);
+    const pick = await placeOfCwd(ctx, places);
+    return pick.place ?? placeLeftOut(ctx, places, pick);
   }
   const byId = places.find((p) => p.placeId === query);
   if (byId) return byId;
@@ -1925,11 +1960,20 @@ async function gitRepository(dir: string): Promise<{ common: string; top: string
   return { common: realFolder(path.resolve(dir, lines[0])), top: realFolder(lines[1]) };
 }
 
+/**
+ * Variables that point git at a repository other than the one `-C` finds: git exports GIT_DIR and
+ * friends to its hooks and to `rebase --exec`, and a command run from one would otherwise see every
+ * folder as part of that repository
+ */
+const GIT_LOCATORS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"];
+
 /** git's output in `dir`, or undefined when it fails; never blocks the event loop (the MCP server) */
 async function gitOut(dir: string, args: string[]): Promise<string | undefined> {
   const { execFile } = await import("node:child_process");
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (GIT_LOCATORS.includes(key.toUpperCase())) delete env[key];
   return new Promise((resolve) => {
-    execFile("git", ["-C", dir, ...args], { encoding: "utf8", windowsHide: true, timeout: 10_000 }, (error, stdout) => resolve(error ? undefined : stdout));
+    execFile("git", ["-C", dir, ...args], { encoding: "utf8", windowsHide: true, timeout: 10_000, env }, (error, stdout) => resolve(error ? undefined : stdout));
   });
 }
 
@@ -3586,22 +3630,23 @@ function folderPlaceStamp(from: string): { root?: string; placeId?: number; why?
 
 /**
  * The place a live-game read is about, and how it was picked: the one named (a number as is,
- * registered or not); else the registered place whose folder holds the cwd; else, for a read
- * (`stamp`), the place the cwd's synced folder is stamped with (a folder another hub syncs); else
- * the only registered place
+ * registered or not); else the registered place whose folder (or a git worktree of it) holds the cwd;
+ * else, for a read (`stamp`), the place the cwd's synced folder is stamped with (a folder another hub
+ * syncs); else the only registered place, unless the cwd is in another git repository
  */
-async function targetPlace(ctx: ControlContext, query: string | undefined, stamp: boolean): Promise<{ placeId: string; place?: Place; how: "named" | "folder" | "stamp" | "only" }> {
+async function targetPlace(ctx: ControlContext, query: string | undefined, stamp: boolean): Promise<{ placeId: string; place?: Place; how: "named" | "folder" | "worktree" | "stamp" | "only" }> {
   if (query && /^\d+$/.test(query)) return { placeId: query, place: await resolvePlace(ctx, query).catch(() => undefined), how: "named" };
   if (query) {
     const place = await resolvePlace(ctx, query);
     return { placeId: place.placeId, place, how: "named" };
   }
   const state = await ctx.client.get("/api/state");
-  const here = placeHoldingCwd(ctx, state.places ?? []);
-  if (here) return { placeId: here.placeId, place: here, how: "folder" };
+  const places: Place[] = state.places ?? [];
+  const pick = await placeOfCwd(ctx, places);
+  if (pick.place) return { placeId: pick.place.placeId, place: pick.place, how: pick.how ?? "folder" };
   const stamped = stamp ? folderPlaceStamp(ctx.cwd).placeId : undefined;
   if (stamped !== undefined) return { placeId: String(stamped), how: "stamp" };
-  const only = await resolvePlace(ctx, undefined, state);
+  const only = placeLeftOut(ctx, places, pick);
   return { placeId: only.placeId, place: only, how: "only" };
 }
 
@@ -4770,6 +4815,7 @@ async function universeTarget(ctx: ControlContext, options: Options, query: stri
   const from = {
     named: "",
     folder: ", this folder's place",
+    worktree: ", the place this git worktree's repository syncs",
     stamp: `, this folder's place (from its sourcemap.json: not registered with ${ctx.info.appName})`,
     only: `, the only place registered with ${ctx.info.appName}`,
   }[how];
