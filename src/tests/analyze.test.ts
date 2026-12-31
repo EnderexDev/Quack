@@ -437,6 +437,106 @@ test("analyze: a module whose keys its text cannot tell is never checked", () =>
   assert.deepEqual([...k.keys].sort(), ["A", "F", "G", "H", "M", "Nested"]);
 });
 
+// Snap a Critter ends 50 of its 187 scripts in `return table.freeze(module)`: a renamed member
+// went unseen in all of them (31/12/26)
+test("analyze: a module returned through table.freeze has its keys read: frozen local, nested freezes, a frozen constructor", () => {
+  const closed: Record<string, [string, string[]]> = {
+    frozen: [`local M = { A = 1 }\nfunction M.F() end\nexport type T = number\nreturn table.freeze(M)`, ["A", "F", "T"]],
+    nested: [`local M = {}\nM.B = 2\nreturn (table.freeze(table.freeze(M)))`, ["B"]],
+    frozenInit: [`local M = table.freeze({ C = 3 })\nreturn M`, ["C"]],
+    frozenLiteral: [`return table.freeze({ D = 4, ["E e"] = 5, { 1 } })`, ["D", "E e"]],
+    nestedLiteral: [`return table.freeze(table.freeze({ G = table.freeze({ H = 1 }) }))`, ["G"]],
+  };
+  for (const [name, [src, keys]] of Object.entries(closed)) {
+    const k = exportedKeys(src);
+    assert.equal(k.open, false, `${name}: ${k.why}`);
+    assert.deepEqual([...k.keys].sort(), keys, name);
+  }
+  const open: Record<string, string> = {
+    computedLiteral: `return table.freeze({ [Key] = 1 })`,
+    metatable: `local M = {}\nsetmetatable(M, { __index = Base })\nreturn table.freeze(M)`,
+    extended: `local M = {}\nEngine.Extend(M)\nreturn table.freeze(M)`,
+    frozenCall: `return table.freeze(Base.new())`,
+    methodFreeze: `local M = {}\nreturn Lib:freeze(M)`,
+    selfExtended: `local M = {}\nfunction M:Init() Engine.Extend(self) end\nM:Init()\nreturn table.freeze(M)`,
+    selfRunByPcall: `local M = {}\nfunction M:Init() pcall(Engine.Extend, self) end\nreturn M`,
+    dotMethodRun: `local M = {}\nfunction M.Fill(t) t.Extra = 1 end\nfunction M:Init() task.spawn(M.Fill, self) end\nreturn M`,
+    notAsSelf: `local M = {}\nfunction M:Fill(t) t.Extra = 1 end\npcall(M.Fill, {}, M)\nreturn M`,
+    xpcallHandler: `local M = {}\nfunction M:Flush() end\nxpcall(M.Flush, M)\nreturn M`,
+    replacedMethod: `local M = {}\nfunction M:Init() end\nM.Init = Engine.Extend\npcall(M.Init, M)\nreturn M`,
+    localPcall: `local pcall = function(f, t) t.Extra = 1 end\nlocal M = {}\nfunction M:Init() end\npcall(M.Init, M)\nreturn M`,
+    localTask: `local task = Fillers\nlocal M = {}\nfunction M:Init() end\ntask.spawn(M.Init, M)\nreturn M`,
+    shadowedTable: `local table = Wrappers\nreturn table.freeze({ A = 1 })`,
+  };
+  // another name for the table, or a cast, writes keys the analyzer does not follow (the review's
+  // cases, on Snap's SettingsServiceUtils: Lune read VolumeMax = 100 from each frozen table)
+  const aliased: Record<string, string> = {
+    cast: `local M = {}\n(M :: any).VolumeMax = 100\nreturn table.freeze(M)`,
+    alias: `local M = {}\nlocal Public = M\nPublic.VolumeMax = 100\nreturn table.freeze(M)`,
+    selfAlias: `local M = {}\nfunction M:Set() local s = self; s.VolumeMax = 100 end\nM:Set()\nreturn table.freeze(M)`,
+    stored: `local M = {}\nlocal all = { M }\nall[1].VolumeMax = 100\nreturn M`,
+    orValue: `local M = {}\nlocal P = x or M\nP.VolumeMax = 100\nreturn M`,
+    ownAlias: `local M = {}\nM.Alias = M\nM.Alias.VolumeMax = 100\nreturn M`,
+    indexReached: `local M = {}\nM.__index = M\nM.__index.VolumeMax = 100\nreturn M`,
+    keptAsKey: `local R = {}\nlocal M = {}\nfunction M:Track() R[self] = true end\nfor t in R do t.VolumeMax = 100 end\nreturn M`,
+    keyOnMetatable: `local R = {}\nsetmetatable(R, { __newindex = function(_, k) k.VolumeMax = 100 end })\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnMade: `local R = setmetatable({}, Hooks)\nlocal M = {}\nfunction M:Alive() return R[self] end\nreturn M`,
+    keyOnParam: `local M = {}\nfunction M:In(t) return t[self] end\nreturn M`,
+    keyOnPassed: `local R = {}\nUtil.Weak(R)\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnAliased: `local R = {}\nlocal Other = R\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnAsserted: `local R = {}\nlocal X = assert(R)\nsetmetatable(X, Hooks)\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+    keyOnSelfCalled:`local R = {}\nfunction R:Init() setmetatable(self, Hooks) end\nR:Init()\nlocal M = {}\nfunction M:Drop() R[self] = nil end\nreturn M`,
+  };
+  for (const [name, src] of Object.entries(aliased)) {
+    const k = exportedKeys(src);
+    assert.equal(k.open, true, name);
+    assert.match(k.why ?? "", /M is used as a value at line/, name);
+  }
+  // uses that hand the table to nothing keep it readable
+  const inert: Record<string, [string, string[]]> = {
+    ownIndex: [`local M = {}\nM.__index = M\nfunction M.new() return setmetatable({}, M) end\nreturn M`, ["__index", "new"]],
+    iterated: [`local M = { A = { }, B = { } }\nfor Key, Entry in M do Entry.Key = Key end\nfor _, e in pairs(M) do e.x = 1 end\nreturn table.freeze(M)`, ["A", "B"]],
+    compared: [`local M = {}\nfunction M:Is(x) return getmetatable(x) == M or x ~= self end\nreturn M`, ["Is"]],
+    // Snap's RateLimit:Destroy(): `RateLimits[self] = nil` (a review case, 31/12/26)
+    keyRemoved: [`local R = {}\nlocal M = {}\nfunction M:Destroy() R[self] = nil end\nfunction M:Alive() return R[self] ~= nil and R[self].x end\nreturn M`, ["Alive", "Destroy"]],
+    ownMethodRun: [`local M = {}\nfunction M:Flush() self.Queue = {} end\nfunction M:Init() pcall(self.Flush, self)\ntask.delay(1, M.Flush, M)\nxpcall(M.Flush, warn, M) end\nreturn M`, ["Flush", "Init", "Queue"]],
+  };
+  for (const [name, [src, keys]] of Object.entries(inert)) {
+    const k = exportedKeys(src);
+    assert.equal(k.open, false, `${name}: ${k.why}`);
+    assert.deepEqual([...k.keys].sort(), keys, name);
+  }
+  for (const [name, src] of Object.entries(open)) assert.equal(exportedKeys(src).open, true, name);
+});
+
+test("analyze: a member a frozen module no longer has is reported; one it has is not", () => {
+  const root = project({
+    "ReplicatedStorage/Settings.luau": `local module = {}
+module.VolumeMax = 100
+function module.Clean(value)
+	return value
+end
+return table.freeze(module)
+`,
+    "ReplicatedStorage/Literal.luau": `return table.freeze({
+	Speed = 16,
+	Jump = 50,
+})
+`,
+    "ServerScriptService/Use.server.luau": `local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Settings = require(ReplicatedStorage.Settings)
+local Literal = require(ReplicatedStorage.Literal)
+print(Settings.VolumeMax, Settings.Clean(1))
+print(Settings.Sanitize(1))
+print(Literal.Speed, Literal.Jump, Literal.Gravity)
+`,
+  });
+  assert.deepEqual(brief(root), [
+    `ServerScriptService/Use.server.luau:5 missing-member Settings.Sanitize: Settings (Settings.luau) has no "Sanitize"`,
+    `ServerScriptService/Use.server.luau:6 missing-member Literal.Gravity: Literal (Literal.luau) has no "Gravity"`,
+  ]);
+});
+
 const node = (name: string, className: string, children: object[] = [], filePaths?: string[]) => ({ name, className, children, ...(filePaths ? { filePaths } : {}) });
 
 test("analyze: a lookup of a child the tree lacks is reported; members, made names, timeouts and FindFirstChild are not", () => {
