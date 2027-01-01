@@ -36,7 +36,7 @@ interface Tool {
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const placeProp = { place: { type: "string", description: "Place id or (part of) its name. Left out: the place whose folder the AI runs in, or the only one registered." } };
+const placeProp = { place: { type: "string", description: "Place id or (part of) its name. Left out: the place whose folder (or a git worktree of it) the AI runs in, or the only one registered (never from inside another git repository)." } };
 
 /** A value from the AI becomes one argv entry: one that starts with "-" would be read as an option */
 function text(args: Record<string, unknown>, key: string, required = false): string[] {

@@ -375,6 +375,7 @@ ctx.realm = require("./realm")(ctx)
 ctx.datatypes = require("./datatypes")(roblox.Enum, roblox.Vector3)
 ctx.stores = require("./stores")(ctx)
 local network = require("./roblox")(ctx)
+local tags = require("./tags")(ctx)
 local expect = require("./expect")(ctx)
 
 local count = 0
@@ -484,6 +485,7 @@ local function base(r: string)
 	b.warn = function(...)
 		ctx.output("warn", joined(...))
 	end
+	b[tags.HELPER] = tags.receiver
 	b.pcall = pcallx
 	b.xpcall = xpcallx
 	b.shared = {}
@@ -508,7 +510,8 @@ local function compile(rel: string, file: string, env)
 		ctx.outside(`{rel} is not on disk`)
 	end
 	userChunks[rel] = true
-	return luau.load(source, { debugName = "=" .. rel, environment = env })
+	-- CollectionService:AddTag(instance, tag) and its kin, which Lune answers as instance:AddTag(tag)
+	return luau.load(tags.rewrite(source), { debugName = "=" .. rel, environment = env })
 end
 
 local loaded = { server = {}, client = {} }
