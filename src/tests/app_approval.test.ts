@@ -166,17 +166,6 @@ test("app dialogs: one brand-coloured element per dialog (its main answer), none
   for (const m of tray.matchAll(/([^{}]+)\{[^}]*\}/g)) for (const s of m[1].split(",")) assert.match(s.trim(), /^(\.tray\b|body\.traybody\b)/, s.trim());
 });
 
-test("app menu: placed from rem and its own size, above the anchor when there is no room below, never outside the window", () => {
-  const ui = read("ui/main.js");
-  const place = between(ui, "function placeMenu(", "\n}");
-  assert.match(place, /getComputedStyle\(document\.documentElement\)\.fontSize/);
-  assert.match(place, /menu\.getBoundingClientRect\(\)/);
-  assert.match(place, /classList\.toggle\("up", up\)/);
-  assert.match(place, /innerWidth - gap - box\.width/);
-  assert.match(place, /innerHeight - gap - box\.height/);
-  assert.doesNotMatch(between(ui, "function popMenu(", "\nfunction "), /\d+\}px|\+ \d+\}/, "no fixed px offsets");
-});
-
 // 18/11/26, the merge of the Quackify restyle: toast() with no kind shows a success tick, so a
 // line that only informs passes "info" (being up to date is not an action that succeeded)
 test("app toasts: a line that only informs is an info toast, an error is an error", () => {

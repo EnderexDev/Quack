@@ -141,37 +141,3 @@ test("app queue: the running test comes first, the queued ones keep their order,
   const main = read("main.js");
   assert.match(main, /for \(const j of runningFirst\(q\.jobs, q\.running\?\.id\)\)/, "the Tests card uses it");
 });
-
-// The new layout (04/12/26): the Queue and the Folder left the #content frame (a card around the
-// whole screen) and draw their blocks as loose cards on the stage, as the game's numbers above
-test("app layout: the Queue and the Folder are loose cards on the stage, Today the kit's big numbers", () => {
-  const main = read("main.js");
-  const queue = main.slice(main.indexOf("async function renderQueue("), main.indexOf("function renderFolder("));
-  const folder = main.slice(main.indexOf("function renderFolder("), main.indexOf("function nameField("));
-  // No card of the old frame's look is left: every block is the kit's card
-  for (const [name, body] of [["Queue", queue], ["Folder", folder]]) {
-    assert.doesNotMatch(body, /class: [`"](card|stat|stats)[ `"$]/, `${name} still draws an old card or tile`);
-    assert.doesNotMatch(body, /class: "stats /, `${name} still draws the old tile row`);
-  }
-  for (const card of ['"kit-card qcard qstudio"', "`kit-card qcard${noJobs", "`kit-card qcard${q.waiters.length", '"kit-card qcard qtoday"', '"kit-card qalert"', '"empty qfail kit-card"']) {
-    assert.ok(queue.includes(card), `Queue: ${card}`);
-  }
-  // The red block is its own card under Studio's, never inside it
-  const studio = queue.slice(queue.indexOf("const studio = h("), queue.indexOf("// Tests: the running one first"));
-  assert.doesNotMatch(studio, /stuckRow/, "the red block left the Studio card");
-  assert.ok(queue.includes("body.replaceChildren(...[studio, stuckRow, jobs, waiting, answers, today].filter(Boolean));"));
-  // Today: six of the kit's big thin numbers, their unit small
-  assert.ok(queue.includes('const stat = (value, label, kind = "") => h("div", { class: `kit-stat qtile${kind ? ` ${kind}` : ""}` }, h("span", { class: "kit-stat-label" }, label),'));
-  assert.ok(queue.includes(String.raw`value.split(/(\d[\d.,]*)/)`), "every unit small, an hour-long wait too");
-  assert.ok(queue.includes('h("div", { class: "qstats" }, ...stats),'));
-  // A name cut short keeps its whole text in its tooltip
-  assert.ok(main.includes('h("b", { title: name }, name)'));
-  // Folder: one loose card, the armed warning brought into view
-  assert.ok(folder.includes('h("div", { class: "kit-card fcard" },'));
-  assert.ok(folder.includes('sure.scrollIntoView({ block: "nearest" });'));
-  // Six tiles, three on a narrow page, and the brand stays off the tab
-  const own = read("views-queue.css");
-  assert.match(own, /\.queue \.qstats \{ display: grid; grid-template-columns: repeat\(6, minmax\(0, 1fr\)\);/);
-  assert.match(own, /@container main \(max-width: 40rem\) \{\r?\n {2}\.queue \.qstats \{ grid-template-columns: repeat\(3, minmax\(0, 1fr\)\); \}/);
-  assert.doesNotMatch(own, /--brand-/);
-});

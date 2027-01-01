@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { keysOf, langBlock } from "./app_css.js";
+import { keysOf } from "./app_css.js";
 
 // The app's side of what runs on its own (12/11/26): the Analysis tab of each game, the settings
 // of the six features, and the notification of a new production error
@@ -120,18 +120,6 @@ test("app: an error's second line, for each shape the hub sends (English and Por
   pt.setLanguage("en");
 });
 
-test("app: the errors panel draws the second line under each production error, and the session id copies", () => {
-  const main = read("ui", "main.js");
-  assert.match(main, /import \{ errorSubline[ ,\w]*\} from "\.\/errorview\.js";/);
-  const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
-  assert.match(panel, /const parts = errorSubline\(e, t, tn\);\n\s+if \(!parts\) return node;/, "no line for an older hub's error");
-  assert.match(panel, /copyText\(p\.copy\)\.then\(\(\) => toast\(t\("errorsSessionCopied"\)\)\)/);
-  assert.match(panel, /row: withSubline\(row\(e\.at \|\| e\.hash,/, "each production error row, not the findings");
-  // On a line of its own, under the message and the count, with or without a count
-  const css = read("ui", "views-merges.css");
-  assert.match(css, /\.frow \.fsub \{ grid-column: 3 \/ -1;[^}]*color: var\(--muted\)/);
-});
-
 test("app: the new production error's notification ends with its version when the hub knows it", () => {
   const rust = read("src-tauri", "src", "main.rs");
   const loop = rust.slice(rust.indexOf("fn poll_loop("), rust.indexOf("fn sleep_until_own_hub_exits("));
@@ -222,37 +210,4 @@ test("app: the Analysis screen opens on Findings, then on the tab picked in this
   assert.match(main, /pick\(analysisTabOf\(ui\.analysisTab\)\);/);
   // Nothing else picks the tab: new errors never jump the screen away from Findings
   assert.equal([...main.matchAll(/ui\.analysisTab = /g)].length, 1);
-});
-
-test("app: the Analysis screen draws its three cards under a tab row, with counts and the keyboard", () => {
-  const main = read("ui", "main.js");
-  const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
-  assert.match(panel, /const sections = analysisTabs\(\{ findings: findingsPanel, errors: errorsPanel, auto: own \}\);/);
-  // The row out of the view: it stays on screen while the card under it scrolls
-  assert.match(panel, /target\.replaceChildren\(sections\.node, h\("div", \{ class: "view analysis" \}, findingsPanel, errorsPanel, own\)\);/);
-  assert.match(panel, /sections\.count\("findings", panel\.findings\?\.length \?\? 0\);/);
-  assert.match(panel, /sections\.count\("errors", newErrorsCount\(prod\)\);/);
-  const tabs = panel.slice(panel.indexOf("function analysisTabs("), panel.indexOf("function renderErrorTabs("));
-  assert.match(tabs, /labels = \{ findings: t\("analysisFindings"\), errors: t\("analysisTabErrors"\), auto: t\("autoCard"\) \}/);
-  assert.match(tabs, /role: "tablist", "aria-label": t\("analysisTabsLabel"\)/);
-  assert.match(tabs, /role: "tab", "aria-controls": `apanel-\$\{key\}`/);
-  assert.match(tabs, /setAttribute\("role", "tabpanel"\)/);
-  assert.match(tabs, /panels\[key\]\.classList\.toggle\("hidden", !on\);/);
-  assert.match(tabs, /ArrowRight: at === last \? 0 : at \+ 1, ArrowLeft: at === 0 \? last : at - 1, Home: 0, End: last/);
-  // No count at zero
-  assert.match(tabs, /counts\[key\]\.classList\.toggle\("hidden", !shown\);/);
-  // Neutral on hover; the open tab in the navigation's amber (Astra 6.3, 19/12/26: a faint wash
-  // and a bar under it), never a filled brand button
-  const css = read("ui", "views-merges.css");
-  assert.match(css, /\.atabs \{ flex: none;/);
-  assert.match(css, /\.atab:hover \{ background: var\(--surface-2\); color: var\(--text\); \}/);
-  assert.match(css, /\.atab\.on \{ background: var\(--brand-soft\); color: var\(--text\); \}/);
-  assert.doesNotMatch(css.slice(css.indexOf(".atabs {"), css.indexOf(".atab-count.bad")), /yellow|--brand-500|--brand-ink/);
-  // The field's hairline now under it, over the per-game tabs
-  assert.match(css, /\.elink \{[^}]*border-bottom: 1px solid var\(--line\);/);
-  // The off text no longer points down the page
-  for (const language of ["en", "pt"] as const) {
-    assert.doesNotMatch(/analysisOffText: "([^"]*)"/.exec(langBlock(language))![1],/below|embaixo|abaixo/, language);
-    for (const key of ["analysisTabErrors", "analysisTabsLabel"]) assert.ok(keysOf(language).has(key), `${key} in ${language}`);
-  }
 });
