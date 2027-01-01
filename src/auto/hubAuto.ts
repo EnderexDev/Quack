@@ -61,6 +61,26 @@ export interface HubAutoOptions {
   hooksFile?: string;
   /** Puts a hook in or takes it out (tests make it fail) */
   setHook?: typeof setPrecommitHook;
+  /**
+   * The other flavor's hub (Official for Dev, Dev for Official), so an AI's edit is reviewed by
+   * one hub only: the one whose place it is. None (tests, a hub alone): every project is reviewed
+   */
+  otherFlavor?: OtherFlavor;
+}
+
+export interface OtherFlavor {
+  /** Which flavor this hub is: a project no Quack registered is the Official's, or Dev's while no Official runs */
+  self: "official" | "dev";
+  /** The other flavor's registered places: its registry file, which loadRegistry parses again only when its size or time changes */
+  places: () => Record<string, RegisteredPlace>;
+  /** Whether the other flavor's hub is up (its port answers) */
+  alive: () => Promise<boolean>;
+}
+
+/** Whose review a project is: this hub's (with its place, if any), or the other flavor's */
+export interface ReviewOwner {
+  mine: boolean;
+  placeId?: string;
 }
 
 /** A path relative to a place's folder that may change what the analysis says */
@@ -138,16 +158,26 @@ export class HubAutomation {
 
   /** The registered place a project folder belongs to: its own folder, or the one checkout of the same repository (a worktree) */
   placeOf(root: string): string | undefined {
-    const places = Object.entries(this.options.places());
+    return this.placeIn(this.options.places(), root, this.worktreePlaces);
+  }
+
+  private placeIn(registered: Record<string, RegisteredPlace>, root: string, kept: Map<string, { placeId: string | undefined; at: number }>): string | undefined {
+    const places = Object.entries(registered);
+    // a place registered, removed or moved: the worktrees' answers are asked again
+    const placesKey = JSON.stringify(places.map(([id, p]) => [id, p.folder]));
+    if (this.placesKeys.get(kept) !== placesKey) {
+      kept.clear();
+      this.placesKeys.set(kept, placesKey);
+    }
     const rootKey = fileKey(root);
     const own = places.find(([, p]) => fileKey(path.resolve(p.folder)) === rootKey);
     if (own) return own[0];
     const now = Date.now();
     // a worktree: git answers once a minute per folder
-    const kept = this.worktreePlaces.get(rootKey);
-    if (kept && now - kept.at < 60_000) return kept.placeId;
-    if (this.worktreePlaces.size > 128) {
-      for (const [k, v] of this.worktreePlaces) if (now - v.at >= 60_000) this.worktreePlaces.delete(k);
+    const known = kept.get(rootKey);
+    if (known && now - known.at < 60_000) return known.placeId;
+    if (kept.size > 128) {
+      for (const [k, v] of kept) if (now - v.at >= 60_000) kept.delete(k);
     }
     const commonOf = (dir: string): string | undefined => {
       const key = fileKey(path.resolve(dir));
@@ -161,8 +191,51 @@ export class HubAutomation {
     const mine = commonOf(root);
     const same = mine ? places.filter(([, p]) => commonOf(p.folder) === mine) : [];
     const placeId = same.length === 1 ? same[0][0] : undefined;
-    this.worktreePlaces.set(rootKey, { placeId, at: now });
+    kept.set(rootKey, { placeId, at: now });
     return placeId;
+  }
+
+  /**
+   * Whose review an AI's edit in this project is (item 21, 31/12/26): both flavors' hooks run after
+   * every edit, and both hubs analysed and ran specs of every project. Now a hub reviews its own
+   * places; a place only the other flavor registered is left to it while its hub is up; a project
+   * no Quack registered is the Official's, or Dev's while no Official hub is up. A place both
+   * registered: both review
+   */
+  async reviewOwner(root: string): Promise<ReviewOwner> {
+    const placeId = this.placeOf(root);
+    if (placeId) return { mine: true, placeId };
+    const other = this.options.otherFlavor;
+    if (!other) return { mine: true };
+    let theirs: string | undefined;
+    try {
+      theirs = this.placeIn(other.places(), root, this.otherWorktreePlaces);
+    } catch {
+      theirs = undefined;
+    }
+    // the other flavor's place while its hub is down: nobody else would review it
+    if (theirs) return { mine: !(await this.otherAlive(other)) };
+    if (other.self === "official") return { mine: true };
+    return { mine: !(await this.otherAlive(other)) };
+  }
+
+  private readonly otherWorktreePlaces = new Map<string, { placeId: string | undefined; at: number }>();
+  private readonly placesKeys = new WeakMap<Map<string, unknown>, string>();
+  private otherLiveness?: Promise<boolean>;
+
+  /**
+   * The other hub's liveness, asked on every review (a local connect: 0.3 ms answered or refused,
+   * measured 01/01/27), so a hub that stopped or came back is seen at once. One question at a time
+   */
+  private otherAlive(other: OtherFlavor): Promise<boolean> {
+    if (!this.otherLiveness) {
+      const asking = other.alive().catch(() => false);
+      this.otherLiveness = asking;
+      void asking.finally(() => {
+        if (this.otherLiveness === asking) this.otherLiveness = undefined;
+      });
+    }
+    return this.otherLiveness;
   }
 
   private readonly worktreePlaces = new Map<string, { placeId: string | undefined; at: number }>();
@@ -185,9 +258,11 @@ export class HubAutomation {
     const out: ReviewAnswer = { findings: [], elsewhere: [] };
     let ran = false;
     for (const [root, mine] of byRoot) {
-      const placeId = this.placeOf(root);
+      // the pre-commit check is this flavor's own hook in the place's repository: always its own
+      const owner = feature === "review" ? await this.reviewOwner(root) : { mine: true, placeId: this.placeOf(root) };
+      const placeId = owner.placeId;
       if (!out.root) Object.assign(out, { root, ...(placeId ? { placeId } : {}) });
-      if (!this.enabled(feature, placeId)) continue;
+      if (!owner.mine || !this.enabled(feature, placeId)) continue;
       ran = true;
       // this project's texts and absent files (a dependency the commit holds otherwise than the disk)
       const inRoot = (f: string) => fileKey(projectRoot(f) ?? "") === fileKey(root);

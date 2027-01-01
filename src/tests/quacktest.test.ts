@@ -720,3 +720,123 @@ async function gone(pid: number): Promise<boolean> {
 
 // quack test --headless, with a fake Studio (its own file; it uses the cache folder set above)
 await import("./quacktest_headless.js");
+
+// Item 21 (31/12/26): the review hook's answer goes when the edit's analysis does; a slow spec's
+// result comes once with the same session's next edit, never with another session's
+test("review hook with a session: answers with the analysis, a slow spec comes once with that session's next edit, a hook with no session waits as before", { timeout: 120000 }, async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-late-"));
+  const folder = path.join(tmp, "Game");
+  fs.mkdirSync(folder);
+  const made = project(
+    { "ReplicatedStorage/Slow.luau": "return { v = 1 }", "ReplicatedStorage/Fast.luau": "return { v = 2 }", "ReplicatedStorage/Lone.luau": "return { v = 3 }" },
+    {
+      "SlowSpec.luau": `local RS = game:GetService("ReplicatedStorage")
+local expect = require("@quack/test").expect
+return { ["slow"] = function() task.wait(2) expect(require(RS.Slow).v).toBe(99) end }`,
+      "FastSpec.luau": `local RS = game:GetService("ReplicatedStorage")
+local expect = require("@quack/test").expect
+return { ["fast"] = function() expect(require(RS.Fast).v).toBe(2) end }`,
+    },
+    [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("Slow", "sync/ReplicatedStorage/Slow.luau"), module("Fast", "sync/ReplicatedStorage/Fast.luau")] }],
+  );
+  fs.cpSync(made, folder, { recursive: true });
+  const registryFile = path.join(tmp, "hub-dev.json");
+  saveRegistry(registryFile, { places: { "888": { folder, name: "Game" } } });
+  const port = await freePort();
+  const hub = new QuackHub({ port, registryFile, daemonCli, log: () => {}, editTests: { graceMs: 50, maxWaitMs: 5000 } });
+  await hub.start();
+  const slow = path.join(folder, "sync", "ReplicatedStorage", "Slow.luau");
+  const fast = path.join(folder, "sync", "ReplicatedStorage", "Fast.luau");
+  const hook = async (session: string | undefined, file: string) => {
+    const out = await reviewAnswer(JSON.stringify({ ...(session ? { session_id: session } : {}), tool_input: { file_path: file } }), { client: "claude", port });
+    return out ? (JSON.parse(out).hookSpecificOutput.additionalContext as string) : "";
+  };
+  // a quack test run of the project queues behind every run before it: when it answers, they ended
+  const settle = () => post(port, "/api/test", { root: folder, filter: ["fast"] });
+  const count = (text: string, re: RegExp) => (text.match(new RegExp(re, "g")) ?? []).length;
+  const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  const lateSlow = /Quack Test finished after the answer to your edit of sync\/ReplicatedStorage\/Slow\.luau at \d\d:\d\d:\d\d:\n[^]*?SlowSpec/;
+  try {
+    // warm: the tree loaded and the analysis thread up
+    await post(port, "/api/test", { root: folder });
+    await post(port, "/api/analyze", { files: [fast] });
+
+    // session A edits Slow: the answer goes with the analysis, the spec still running
+    const t0 = Date.now();
+    const a1 = await hook("A", slow);
+    assert.ok(Date.now() - t0 < 1500, `answered in ${Date.now() - t0} ms, before the 2 s spec`);
+    assert.match(a1, /Quack Test was still running the specs this edit reaches when its analysis answered: their result comes with the answer to a later edit of yours once they end/);
+    assert.doesNotMatch(a1, /failed/);
+    await settle();
+    // session B's edit meanwhile: nothing of A's
+    assert.doesNotMatch(await hook("B", fast), /Slow/);
+    // A's next edit: the slow failure, naming the edit it belongs to; then never again
+    const a2 = await hook("A", fast);
+    assert.match(a2, lateSlow);
+    assert.match(a2, /SlowSpec\.luau:3  failed  slow: expected 1 \(number\) to be 99/);
+    assert.match(a2, /Fix what that edit broke/);
+    await settle();
+    assert.doesNotMatch(await hook("A", fast), /Slow/, "told once");
+
+    // two sessions editing at once: each gets its own result, once
+    const [c1, d1] = await Promise.all([hook("C", slow), hook("D", slow)]);
+    assert.match(c1, /still running/);
+    assert.match(d1, /still running/);
+    await settle();
+    const [c2, d2] = await Promise.all([hook("C", fast), hook("D", fast)]);
+    assert.equal(count(c2, /finished after the answer to your edit of sync\/ReplicatedStorage\/Slow\.luau/), 1);
+    assert.equal(count(d2, /finished after the answer to your edit of sync\/ReplicatedStorage\/Slow\.luau/), 1);
+
+    // no session named: the hook waits for the specs as before, and the failure comes in this answer
+    const n1 = await hook(undefined, slow);
+    assert.match(n1, /Quack Test, the specs this edit reaches: .*1 failed/);
+    assert.doesNotMatch(n1, /still running|finished after/);
+
+    // specs that end before the analysis answers (here: no analysis asked, the longest wait) come in the same answer
+    const inline = (await post(port, "/api/test", { feature: "edit", files: [slow], session: "F", edit: "no-analysis" })).body;
+    assert.equal(inline.deferred, undefined);
+    assert.deepEqual(inline.reports[0].rows.map((r: any) => [r.test, r.status]), [["slow", "failed"]]);
+
+    // no next edit: the play's start runs the specs again and warns of the failure
+    assert.match(await hook("E", slow), /still running/);
+    const play = (await post(port, "/api/test", { feature: "play", placeId: "888" })).body;
+    assert.match(playText(play.report), /tests\/SlowSpec\.luau:3  failed/);
+    // and E's result still waits for its next edit
+    await settle();
+    assert.match(await hook("E", fast), lateSlow);
+
+    // an edit no spec reaches is never told of specs still running
+    assert.doesNotMatch(await hook("H", path.join(folder, "sync", "ReplicatedStorage", "Lone.luau")), /still running/);
+    // past the ten kept per session the oldest go, and the answer says how many
+    const many = hub.tests as any;
+    for (let i = 0; i < 12; i++) many.keepLate("G", { files: [`sync/ReplicatedStorage/M${i}.luau`], at: Date.now(), reports: [{ root: folder, rows: [{ spec: "tests/MSpec.luau", test: `m${i}`, status: "failed", message: "boom" }], stats: { passed: 0, failed: 1, notRun: 0, specs: 1, ms: 1, tree: "x" } }] });
+    const g = await hook("G", fast);
+    assert.match(g, /Quack Test: 2 earlier results of your edits ended late and were not kept/);
+    assert.equal(count(g, /finished after the answer to your edit of sync\/ReplicatedStorage\/M\d+\.luau/), 10);
+    assert.doesNotMatch(g, /M0\.luau|M1\.luau/, "the oldest went");
+    // results kept past six hours are not told as if fresh: the answer says they were not kept
+    // (a newer result of the session does not renew an older one)
+    many.keepLate("X", { files: ["sync/ReplicatedStorage/Old.luau"], at: Date.now() - 7 * 3600_000, reports: [{ root: folder, rows: [{ spec: "tests/OldSpec.luau", test: "old", status: "failed", message: "boom" }], stats: { passed: 0, failed: 1, notRun: 0, specs: 1, ms: 1, tree: "x" } }] });
+    const x = await hook("X", fast);
+    assert.match(x, /Quack Test: 1 earlier result of your edits ended late and was not kept/);
+    assert.doesNotMatch(x, /Old\.luau/);
+    await settle();
+    // the longest wait passed with the run still behind another one: no spec found yet, said so
+    many.options.maxWaitMs = 300;
+    const ahead = post(port, "/api/test", { root: folder, filter: ["slow"] });
+    await wait(100);
+    assert.match(await hook("W", fast), /Quack Test had not yet found the specs this edit reaches when its answer had to go/);
+    many.options.maxWaitMs = 5000;
+    await ahead;
+    await settle();
+    assert.match(await hook("W", fast), /finished after the answer to your edit of sync\/ReplicatedStorage\/Fast\.luau[^]*?passed/);
+  } finally {
+    await hub.stop();
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // a file still held on Windows: the OS temp folder takes it later
+    }
+  }
+});

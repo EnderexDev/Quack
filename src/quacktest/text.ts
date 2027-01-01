@@ -118,25 +118,57 @@ const QUACK_TEST = "`quack test`";
  * What an AI reads after its edit (the review hook): what the specs the edit reaches say, a line
  * when they all passed; "" when it reached none
  */
-export function editText(reports: TestReport[]): string {
+export function editText(reports: TestReport[], edit = "this edit"): string {
   const lines: string[] = [];
   for (const r of reports) {
     if (r.error) {
-      lines.push(`Quack Test could not run the specs this edit reaches: ${r.error}`);
+      lines.push(`Quack Test could not run the specs ${edit} reaches: ${r.error}`);
       continue;
     }
     if (!r.rows.length) continue;
     const bad = r.rows.filter((t) => t.status !== "passed");
     if (!bad.length) {
-      lines.push(`Quack Test: the ${n(r.stats.passed, "test")} of the ${n(r.stats.specs, "spec")} this edit reaches passed (${(r.stats.ms / 1000).toFixed(1)} s).`);
+      lines.push(`Quack Test: the ${n(r.stats.passed, "test")} of the ${n(r.stats.specs, "spec")} ${edit} reaches passed (${(r.stats.ms / 1000).toFixed(1)} s).`);
       continue;
     }
-    lines.push(`Quack Test, the specs this edit reaches: ${summaryLine(r)}`, ...bad.slice(0, MAX_ROWS).map((t) => rowLine(t)));
+    lines.push(`Quack Test, the specs ${edit} reaches: ${summaryLine(r)}`, ...bad.slice(0, MAX_ROWS).map((t) => rowLine(t)));
     if (bad.length > MAX_ROWS) lines.push(`(${bad.length - MAX_ROWS} more: ${QUACK_TEST} lists every one)`);
-    lines.push("Fix what this edit broke. A test that did not run outside Studio needs a piece of the play: tests/setup.luau can make it, or test it in a playtest.");
+    lines.push(`Fix what ${edit} broke. A test that did not run outside Studio needs a piece of the play: tests/setup.luau can make it, or test it in a playtest.`);
   }
   return lines.join("\n");
 }
+
+/** A run that ended after its edit's answer had gone (item 21): told with the same session's next edit */
+export interface LateResult {
+  /** The edited files, from their project's folder */
+  files: string[];
+  /** When the edit came (ms since 1970) */
+  at: number;
+  reports: TestReport[];
+}
+
+const clock = (ms: number) => {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((x) => String(x).padStart(2, "0")).join(":");
+};
+
+/** Earlier edits' late results, each naming its edit; "" when none says anything. dropped: older ones not kept */
+export function lateText(late: LateResult[], dropped = 0): string {
+  const parts: string[] = [];
+  if (dropped > 0) parts.push(`Quack Test: ${n(dropped, "earlier result")} of your edits ended late and ${dropped === 1 ? "was" : "were"} not kept; ${QUACK_TEST} runs every spec.`);
+  for (const l of late) {
+    const which = `your edit of ${l.files.length ? l.files.join(", ") : "a script"} at ${clock(l.at)}`;
+    const body = editText(l.reports, "that edit");
+    if (body) parts.push(`Quack Test finished after the answer to ${which}:\n${body}`);
+  }
+  return parts.join("\n\n");
+}
+
+/** Past the longest wait, the run had not found its specs yet (a run ahead of it, or the analysis busy) */
+export const WAITING_TEXT = `Quack Test had not yet found the specs this edit reaches when its answer had to go (a run ahead of it, or the analysis still busy): if any spec reaches it, the result comes with the answer to a later edit of yours, or ${QUACK_TEST} runs them now and waits.`;
+
+/** The answer went before the specs this edit reaches ended: their result comes with a later edit's answer */
+export const DEFERRED_TEXT = `Quack Test was still running the specs this edit reaches when its analysis answered: their result comes with the answer to a later edit of yours once they end, or ${QUACK_TEST} runs them now and waits.`;
 
 /** The warning when a play starts with specs that do not pass; "" when they all pass. It never stops the play */
 export function playText(r: TestReport): string {

@@ -18,7 +18,10 @@
  *    result, so it says the edit was applied before the findings (measured 19/12/26)
  *
  * Quack Test's specs the edit reaches run too (the `tests` setting), and what they say goes in the
- * same answer.
+ * same answer. When the client names its session (item 21, 31/12/26), the hub answers once the
+ * edit's analysis has: specs still running then end in the hub, and their result comes with the
+ * session's next edit, once, naming the edit it belongs to. With no session the hook waits for the
+ * specs as before, 8 s at most.
  *
  * Only node:fs, node:http, node:path and Quack Test's text: it runs after every edit, as one small
  * file (review.mjs).
@@ -26,7 +29,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { editText } from "../quacktest/text.js";
+import { DEFERRED_TEXT, WAITING_TEXT, editText, lateText, type LateResult } from "../quacktest/text.js";
 
 export type ReviewClient = "claude" | "codex" | "cursor" | "antigravity";
 
@@ -69,6 +72,15 @@ export function editedFiles(data: any): string[] {
   return out;
 }
 
+/** The client's session: Claude Code and Codex name it session_id, Cursor conversation_id; none: the hook waits as before */
+export function sessionOf(data: any): string | undefined {
+  for (const key of ["session_id", "sessionId", "conversation_id", "conversationId", "trajectory_id", "trajectoryId"]) {
+    const v = data?.[key];
+    if (typeof v === "string" && v.trim() && v.length <= 200) return v;
+  }
+  return undefined;
+}
+
 export interface ReviewFinding {
   file: string;
   line: number;
@@ -100,13 +112,19 @@ export function reviewOutput(client: ReviewClient, message: string): string {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: message } });
 }
 
-function askHub(port: number, files: string[], timeoutMs: number): Promise<any> {
-  return post(port, "/api/analyze", { files, feature: "review" }, timeoutMs);
+/** This edit, as the hub knows it: its session, and an id its analysis and its specs share */
+export interface EditIds {
+  session?: string;
+  edit?: string;
+}
+
+function askHub(port: number, files: string[], timeoutMs: number, ids: EditIds = {}): Promise<any> {
+  return post(port, "/api/analyze", { files, feature: "review", ...(ids.edit ? { edit: ids.edit } : {}) }, timeoutMs);
 }
 
 /** Quack Test: the specs the edited files reach, run in the hub */
-function askTests(port: number, files: string[], timeoutMs: number, signal?: AbortSignal): Promise<any> {
-  return post(port, "/api/test", { files, feature: "edit" }, timeoutMs, signal);
+function askTests(port: number, files: string[], timeoutMs: number, signal?: AbortSignal, ids: EditIds = {}): Promise<any> {
+  return post(port, "/api/test", { files, feature: "edit", ...ids }, timeoutMs, signal);
 }
 
 function post(port: number, pathname: string, payload: object, timeoutMs: number, signal?: AbortSignal): Promise<any> {
@@ -155,12 +173,16 @@ function post(port: number, pathname: string, payload: object, timeoutMs: number
  */
 export async function reviewAnswer(
   stdin: string,
-  options: { client: ReviewClient; port: number; timeoutMs?: number; ask?: typeof askHub; askTests?: (port: number, files: string[], timeoutMs: number, signal?: AbortSignal) => Promise<any>; testsWaitMs?: number },
+  options: { client: ReviewClient; port: number; timeoutMs?: number; ask?: typeof askHub; askTests?: (port: number, files: string[], timeoutMs: number, signal?: AbortSignal, ids?: EditIds) => Promise<any>; testsWaitMs?: number },
 ): Promise<string> {
   const empty = reviewOutput(options.client, "");
   try {
-    const files = editedFiles(JSON.parse(stdin)).filter((f) => fs.existsSync(f));
+    const data = JSON.parse(stdin);
+    const files = editedFiles(data).filter((f) => fs.existsSync(f));
     if (!files.length) return empty;
+    // a hub that knows the session answers once the analysis has; an older one ignores both
+    const session = sessionOf(data);
+    const ids: EditIds = session ? { session, edit: `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}` } : {};
     const timeout = options.timeoutMs ?? 20_000;
     // the specs get a shorter wait than the analysis: a stuck spec never holds the AI's edit
     // longer than this, and the run goes on in the hub
@@ -168,7 +190,7 @@ export async function reviewAnswer(
     let late = false;
     const testsAbort = new AbortController();
     let timer: NodeJS.Timeout | undefined;
-    const testsPromise = (options.askTests ?? askTests)(options.port, files, timeout, testsAbort.signal)
+    const testsPromise = (options.askTests ?? askTests)(options.port, files, timeout, testsAbort.signal, ids)
       .catch(() => null)
       .finally(() => {
         if (timer) clearTimeout(timer);
@@ -182,11 +204,21 @@ export async function reviewAnswer(
       timer.unref();
     });
     const [analysis, tests] = await Promise.all([
-      (options.ask ?? askHub)(options.port, files, timeout).catch(() => null),
+      (options.ask ?? askHub)(options.port, files, timeout, ids).catch(() => null),
       Promise.race([testsPromise, waitPromise]),
     ]);
-    const testsPart = tests && !tests.disabled && Array.isArray(tests.reports) ? editText(tests.reports) : late ? `Quack Test was still running the specs this edit reaches after ${Math.round(testsWait / 1000)} s: \`quack test\` runs them and waits.` : "";
-    const parts = [analysis && !analysis.disabled ? reviewText(analysis) : "", testsPart].filter(Boolean);
+    const testsPart = tests?.deferred
+      ? tests.waiting
+        ? WAITING_TEXT
+        : DEFERRED_TEXT
+      : tests && !tests.disabled && Array.isArray(tests.reports)
+        ? editText(tests.reports)
+        : late
+          ? `Quack Test was still running the specs this edit reaches after ${Math.round(testsWait / 1000)} s: \`quack test\` runs them and waits.`
+          : "";
+    // earlier edits' runs that ended after their answer: first, each naming its edit
+    const earlier = tests && (Array.isArray(tests.late) || tests.lateDropped) ? lateText(Array.isArray(tests.late) ? (tests.late as LateResult[]) : [], Number(tests.lateDropped) || 0) : "";
+    const parts = [earlier, analysis && !analysis.disabled ? reviewText(analysis) : "", testsPart].filter(Boolean);
     return reviewOutput(options.client, parts.join("\n\n"));
   } catch {
     return empty;

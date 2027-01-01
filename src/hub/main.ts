@@ -5,11 +5,15 @@
 //   node dist/hub/main.js unregister <placeId> [--registry <file>]
 //   node dist/hub/main.js list [--registry <file>]
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUNDLED } from "../bundled.js";
 import { QuackHub } from "./hub.js";
 import { defaultRegistryPath, loadRegistry, saveRegistry } from "./registry.js";
+import { flavorInfo } from "../control/hubClient.js";
+import type { OtherFlavor } from "../auto/hubAuto.js";
+import { fileKey } from "../analyze/tree.js";
 
 const args = process.argv.slice(2);
 const option = (name: string): string | undefined => {
@@ -73,7 +77,7 @@ if (command === "register") {
     cli: BUNDLED ? path.join(here, "cli.mjs") : path.join(here, "..", "control", "main.js"),
     flavor: (path.basename(registryFile).includes("-dev") ? "dev" : "official") as "dev" | "official",
   };
-  const hub = new QuackHub({ port, registryFile, daemonCli, daemonBuild, takeover, onShutdownRequest: shutdown, cloud: { appExe }, precommit });
+  const hub = new QuackHub({ port, registryFile, daemonCli, daemonBuild, takeover, onShutdownRequest: shutdown, cloud: { appExe }, precommit, ...otherFlavorOf(precommit.flavor) });
   // --token-stdin: the app's approval token comes on stdin (never argv, env or a file), and only
   // answers carrying it accept or refuse a write. Without the flag stdin is never read
   if (args.includes("--token-stdin")) {
@@ -93,4 +97,35 @@ if (command === "register") {
   });
   process.on("SIGINT", () => shutdown());
   process.on("SIGTERM", () => shutdown());
+}
+
+/**
+ * The other flavor's hub, so an AI's edit is reviewed by one hub (item 21, 31/12/26). Only for a
+ * hub on its flavor's own registry: one started on another file (a test's) reviews every project
+ */
+function otherFlavorOf(self: "official" | "dev"): { otherFlavor?: OtherFlavor } {
+  const mine = flavorInfo(self);
+  if (fileKey(path.resolve(mine.registry)) !== fileKey(registryFile)) return {};
+  const other = flavorInfo(self === "official" ? "dev" : "official");
+  return {
+    otherFlavor: {
+      self,
+      places: () => loadRegistry(other.registry).places,
+      alive: () => portAnswers(other.port),
+    },
+  };
+}
+
+/** Whether something listens on a local port; a refused or silent one answers false within 300 ms */
+function portAnswers(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const done = (alive: boolean) => {
+      socket.destroy();
+      resolve(alive);
+    };
+    socket.setTimeout(300, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
 }

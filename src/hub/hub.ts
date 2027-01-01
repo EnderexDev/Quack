@@ -23,7 +23,7 @@ import { CloudPolicy } from "../cloud/policy.js";
 import { RobloxError, robloxEnv, type RobloxEnv } from "../control/roblox.js";
 import type { StudioPort, Timings } from "../queue/queue.js";
 import { AnalysisService } from "../auto/service.js";
-import { HubAutomation } from "../auto/hubAuto.js";
+import { HubAutomation, type OtherFlavor } from "../auto/hubAuto.js";
 import { HubTests } from "../quacktest/hubTests.js";
 import { AUTO_FEATURES, autoSettingsPath, flavorFile, type AutoFeature, type AutoPatch } from "../auto/settings.js";
 import { ErrorsWatch } from "../auto/errorsWatch.js";
@@ -85,6 +85,10 @@ export interface HubOptions {
   /** How a git pre-commit hook starts this flavor's CLI (main.ts); none: the hub installs no hook */
   precommit?: PrecommitEntry;
   auto?: { settingsFile?: string; workerFile?: string; idleMs?: number; debounceMs?: number; hooksFile?: string; errorsFile?: string; errorsEveryMs?: number };
+  /** The other flavor's hub, so an AI's edit is reviewed only by the hub whose place it is (main.ts); none: every project */
+  otherFlavor?: OtherFlavor;
+  /** Quack Test after an edit: how long its specs may answer after the edit's analysis, and the longest wait (tests) */
+  editTests?: { graceMs?: number; maxWaitMs?: number };
 }
 
 /** A daemon the last hub left running that this one replaces instead of adopting */
@@ -355,13 +359,16 @@ export class QuackHub {
       log: (line) => this.log(line),
       ...(options.auto?.debounceMs !== undefined ? { debounceMs: options.auto.debounceMs } : {}),
       ...(options.precommit ? { precommit: options.precommit, hooksFile: options.auto?.hooksFile ?? flavorFile(options.registryFile, "precommit-hooks") } : {}),
+      ...(options.otherFlavor ? { otherFlavor: options.otherFlavor } : {}),
     });
     this.tests = new HubTests({
       places: () => this.registry().places,
       analysis: this.analysis,
       enabled: (feature, placeId) => this.auto.enabled(feature, placeId),
-      placeOf: (root) => this.auto.placeOf(root),
+      owner: (root) => this.auto.reviewOwner(root),
       log: (line) => this.log(line),
+      ...(options.editTests?.graceMs !== undefined ? { graceMs: options.editTests.graceMs } : {}),
+      ...(options.editTests?.maxWaitMs !== undefined ? { maxWaitMs: options.editTests.maxWaitMs } : {}),
     });
     this.queues = new HubQueues({
       registryFile: options.registryFile,
@@ -1201,7 +1208,14 @@ export class QuackHub {
             }
             const absent: unknown[] | undefined = body.absent === undefined ? undefined : Array.isArray(body.absent) ? body.absent : [null];
             if (absent && !absent.every(script)) throw new ApiError(400, "absent must list scripts' absolute paths");
-            this.auto.review(files as string[], feature, texts, absent as string[] | undefined).then((answer) => send(200, answer), fail);
+            // the review hook names its edit: that edit's specs stop holding the answer once this one is out
+            const edit = typeof body.edit === "string" && body.edit.length <= 100 ? body.edit : undefined;
+            this.auto
+              .review(files as string[], feature, texts, absent as string[] | undefined)
+              .then((answer) => send(200, answer), fail)
+              .finally(() => {
+                if (edit) this.tests.analysisEnded(edit);
+              });
             return;
           }
           if (url.pathname === "/api/test") {
@@ -1211,7 +1225,12 @@ export class QuackHub {
             const files: unknown[] = body.files === undefined ? [] : Array.isArray(body.files) ? body.files : [null];
             if (files.length > 200 || !files.every(absolute)) throw new ApiError(400, "files must be absolute paths");
             if (body.feature === "edit") {
-              this.tests.afterEdit(files as string[]).then((answer) => send(200, answer), fail);
+              // session and edit: from a review hook that takes a late result with the session's next edit
+              const id = (v: unknown, max: number) => (typeof v === "string" && v.length > 0 && v.length <= max ? v : undefined);
+              const session = id(body.session, 200);
+              const edit = id(body.edit, 100);
+              const open = () => !res.destroyed && !res.writableEnded && !req.socket.destroyed;
+              this.tests.edited(files as string[], { ...(session ? { session } : {}), ...(edit ? { edit } : {}), open }).then((answer) => send(200, answer), fail);
               return;
             }
             if (body.feature === "play") {

@@ -1172,3 +1172,73 @@ test("writeAutoSettings refuses corrupt file, offline precommit maps worktrees t
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// Item 21 (31/12/26): both flavors' review hooks run after every edit; each hub now reviews its
+// own places only, and a project no Quack registered is reviewed by one flavor
+test("hub review owner: a hub reviews its own places, leaves the other flavor's to it, and a project nobody registered to one flavor", { timeout: 90000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-hub-owner-"));
+  const mine = path.join(tmp, "Mine");
+  const theirs = path.join(tmp, "Theirs");
+  const both = path.join(tmp, "Both");
+  const nobody = path.join(tmp, "Nobody");
+  for (const f of [mine, theirs, both, nobody]) project(f, { "ReplicatedStorage/Config.luau": CONFIG, "ServerScriptService/User.server.luau": USER.replace("getSpeed", "getNothing") });
+  const registryFile = path.join(tmp, "hub-dev.json");
+  saveRegistry(registryFile, { places: { "100": { folder: mine, name: "Mine" }, "300": { folder: both, name: "Both" } } });
+  const otherPlaces = { "200": { folder: theirs, name: "Theirs" }, "300": { folder: both, name: "Both" } };
+  let officialUp = true;
+  let probes = 0;
+  const port = await freePort();
+  const hub = new QuackHub({
+    port,
+    registryFile,
+    daemonCli,
+    log: () => {},
+    auto: { debounceMs: 100 },
+    otherFlavor: { self: "dev", places: () => otherPlaces, alive: async () => (probes++, officialUp) },
+  });
+  await hub.start();
+  try {
+    const user = (root: string) => path.join(root, "sync", "ServerScriptService", "User.server.luau");
+    const review = async (root: string) => (await call(port, "POST", "/api/analyze", { files: [user(root)] })).body;
+    const tests = async (root: string) => (await call(port, "POST", "/api/test", { feature: "edit", files: [user(root)] })).body;
+    try {
+      const own = await review(mine);
+      assert.equal(own.placeId, "100");
+      assert.deepEqual(own.findings.map((f: any) => f.rule), ["missing-member"], "its own place: reviewed");
+      const other = await review(theirs);
+      assert.equal(other.disabled, true, "the other flavor's place: left to its hub");
+      assert.deepEqual(other.findings, []);
+      assert.equal((await tests(theirs)).disabled, true, "nor its specs");
+      assert.deepEqual((await review(both)).findings.map((f: any) => f.rule), ["missing-member"], "a place both registered: both review");
+      // nobody's project, seen from Dev: the Official reviews it while it is up
+      assert.equal((await review(nobody)).disabled, true, "Official up: Dev leaves it");
+      assert.equal((await tests(nobody)).disabled, true);
+      assert.equal(probes, 4, "while it is up the other hub is asked on every review of its place or nobody's: one that stops is seen at once");
+      officialUp = false;
+      assert.deepEqual((await review(nobody)).findings.map((f: any) => f.rule), ["missing-member"], "no Official up: Dev reviews it");
+      assert.deepEqual((await review(theirs)).findings.map((f: any) => f.rule), ["missing-member"], "the other flavor's place with its hub down: reviewed here");
+      // the pre-commit check is this flavor's own hook: never left to the other one, even with it up
+      officialUp = true;
+      assert.equal((await review(theirs)).disabled, true);
+      await call(port, "POST", "/api/automation", { global: { precommit: true } });
+      assert.deepEqual((await call(port, "POST", "/api/analyze", { files: [user(theirs)], feature: "precommit" })).body.findings.map((f: any) => f.rule), ["missing-member"]);
+    } finally {
+      await hub.stop();
+    }
+
+    // seen from the Official, nobody's project is its own; with no other flavor known, every project is reviewed
+    const { HubAutomation } = await import("../auto/hubAuto.js");
+    const service = { run: async () => ({ findings: [], elsewhere: [] }) } as any;
+    const official = new HubAutomation({ settingsFile: path.join(tmp, "automation.json"), places: () => ({}), service, log: () => {}, otherFlavor: { self: "official", places: () => otherPlaces, alive: async () => true } });
+    assert.deepEqual(await official.reviewOwner(nobody), { mine: true });
+    assert.deepEqual(await official.reviewOwner(theirs), { mine: false });
+    const alone = new HubAutomation({ settingsFile: path.join(tmp, "automation.json"), places: () => ({}), service, log: () => {} });
+    assert.deepEqual(await alone.reviewOwner(theirs), { mine: true });
+  } finally {
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // a file still held on Windows: the OS temp folder takes it later
+    }
+  }
+});
