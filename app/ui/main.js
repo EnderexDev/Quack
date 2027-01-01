@@ -1888,6 +1888,7 @@ function aiConnectDialog() {
     let busy = false;
     let dialog;
     const close = (result) => {
+      document.removeEventListener("keydown", onKey);
       dialog.remove();
       resolve(result);
     };
@@ -1939,11 +1940,6 @@ function aiConnectDialog() {
       if (event.key !== "Escape" || busy || document.getElementById("approval") || document.getElementById("movePlace")) return;
       event.preventDefault();
       close(null);
-    };
-    const closeOrig = close;
-    close = (value) => {
-      document.removeEventListener("keydown", onKey);
-      closeOrig(value);
     };
     cancel.addEventListener("click", () => close(null));
     dialog = h("div", { id: "aiConnect", class: "overlay" },

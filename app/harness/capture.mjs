@@ -178,19 +178,19 @@ export const SHOTS = [
   { name: "tray", page: "tray.html", query: "", size: { width: 320, height: 400 }, ready: "document.querySelectorAll('#list .game').length > 1", background: { r: 32, g: 36, b: 44, a: 1 } },
   // The Queue in each state (stub.js &queue=), at the three sizes, Dev and Portuguese, and its two danger buttons driven
   { name: "queue-busy", query: "view=queue&queue=busy", size: WINDOW, ready: "document.querySelector('.queue .qalert, .queue .qlock') && document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
-  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3) },
+  { name: "queue-busy-820", query: "view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
   { name: "queue-busy-1920", query: "view=queue&queue=busy", size: BIG, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
-  { name: "queue-820", query: "view=queue", size: SMALL, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 3) },
+  { name: "queue-820", query: "view=queue", size: SMALL, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
   { name: "queue-1920", query: "view=queue", size: BIG, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
   { name: "queue-2560", query: "view=queue", size: HUGE, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
-  { name: "queue-busy-pt-820", query: "lang=pt&view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 3, 1) },
+  { name: "queue-busy-pt-820", query: "lang=pt&view=queue&queue=busy", size: SMALL, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
   // While the first answer is out (stub.js &queueSlow=1 holds it 4 s): the view is there, empty, and unframed
   { name: "queue-loading", query: "view=queue&queueSlow=1", size: WINDOW, ready: "document.querySelector('#content > .queue') && document.querySelector('.head h1')",
     check: "!document.getElementById('content').classList.contains('kit-card') && document.querySelector('.queue').childElementCount === 0" },
   { name: "queue-dev", query: "flavor=dev&view=queue", size: WINDOW, ready: "document.querySelector('.queue .qlock')", check: stageCheck(5, 6, 6) },
   { name: "queue-pt", query: "lang=pt&view=queue&queue=busy", size: WINDOW, ready: "document.querySelectorAll('.queue .qrow').length > 6", check: stageCheck(5, 6, 6) },
   { name: "queue-stuck", query: "view=queue&queue=stuck", size: WINDOW, ready: "document.querySelector('.queue .qalert')", check: stageCheck(6, 6, 6) },
-  { name: "queue-foreign-pt-820", query: "lang=pt&view=queue&queue=foreign", size: SMALL, ready: "document.querySelector('.queue .qalert')", check: stageCheck(6, 6, 3) },
+  { name: "queue-foreign-pt-820", query: "lang=pt&view=queue&queue=foreign", size: SMALL, ready: "document.querySelector('.queue .qalert')", check: stageCheck(6, 6, 6) },
   { name: "queue-empty", query: "view=queue&queue=empty", size: WINDOW, ready: "document.querySelector('.queue .qlock.free')", check: stageCheck(4, 6, 6) },
   { name: "queue-error", query: "view=queue&queueError=1", size: WINDOW, ready: "document.querySelector('.queue .qfail')", check: stageCheck(1, 0, 0) },
   // Free the lock: a first click arms it (red), a second frees Studio
