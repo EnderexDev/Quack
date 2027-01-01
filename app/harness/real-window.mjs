@@ -93,7 +93,7 @@ const SETTINGS_SHOTS = [
         list: r(l), dialog: r(d), viewport: [innerWidth, innerHeight], dialogInView: d.getBoundingClientRect().bottom <= innerHeight && d.getBoundingClientRect().top >= 0 }; })()` },
   // The same dialog on a computer with no AI: three clients, none installed, the note under them
   { name: "connect-ai-none", prepare: (profile) => fs.rmSync(aiFile(profile)), then: `(async () => { ${cancelAi}; await new Promise((r) => setTimeout(r, 300)); ${openAi}; })()`,
-    settle: "document.querySelectorAll('#aiConnect .ai-option.off').length === 3 && document.querySelector('#aiConnect .setup-options .note')", wait: 5000 },
+    settle: "document.querySelectorAll('#aiConnect .ai-option.off').length === 5 && document.querySelector('#aiConnect .setup-options .note')", wait: 5000 },
 ];
 const EMPTY_SHOTS = [{ name: "home", ready: "document.querySelector('.connect .btn') && document.querySelector('#side .side-add')" }, ...SETTINGS_SHOTS];
 
