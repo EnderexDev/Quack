@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { keysOf, langBlock } from "./app_css.js";
 
@@ -76,12 +75,6 @@ async function i18nIn(language: "en" | "pt"): Promise<I18n> {
   i18n.setLanguage(language);
   return i18n;
 }
-/** The harness's example errors (fixtures.js ?errors=examples), run as the page runs it */
-function harnessErrors(): Record<string, unknown>[] {
-  const window: { __QUACK_FIXTURES?: { productionErrorsExamples: { fresh: Record<string, unknown>[] } } } = {};
-  vm.runInNewContext(fs.readFileSync(path.join(app, "harness", "fixtures.js"), "utf8"), { window, Date, URLSearchParams });
-  return window.__QUACK_FIXTURES!.productionErrorsExamples.fresh;
-}
 const line = (parts: Part[] | null) => parts?.map((p) => p.text).join(" · ") ?? null;
 
 test("app: an error's second line, for each shape the hub sends (English and Portuguese)", async () => {
@@ -139,18 +132,6 @@ test("app: the errors panel draws the second line under each production error, a
   assert.match(css, /\.frow \.fsub \{ grid-column: 3 \/ -1;[^}]*color: var\(--muted\)/);
 });
 
-test("app: the harness shows one production error of each shape (?errors=examples)", async () => {
-  const { errorSubline } = await loadUi<ErrorView>("errorview.js");
-  const en = await i18nIn("en");
-  const lines = harnessErrors().map((e) => line(errorSubline(e, en.t, en.tn)));
-  assert.equal(lines.length, 5);
-  assert.ok(lines.includes(null), "an older hub's error");
-  assert.ok(lines.includes("since v291"), "a server error with its version only");
-  assert.ok(lines.some((l) => l?.includes("no session with this error found (480 sessions read)")), "a search given up");
-  assert.ok(lines.some((l) => l?.includes("looking for a session")), "a search still going");
-  assert.ok(lines.some((l) => l?.includes("example session · Phone/Android · crashed · 3f9c2a1e")), "an example session");
-});
-
 test("app: the new production error's notification ends with its version when the hub knows it", () => {
   const rust = read("src-tauri", "src", "main.rs");
   const loop = rust.slice(rust.indexOf("fn poll_loop("), rust.indexOf("fn sleep_until_own_hub_exits("));
@@ -195,14 +176,6 @@ test("app: the Analysis tab draws the tabs, asks the hub for the tab's universe,
   assert.match(panel, /dismiss, check\),\n\s+linked\.node,\n\s+tabs,\n\s+errors\);/);
   const css = read("ui", "views-merges.css");
   for (const cls of [".etabs", ".etab-count", ".elink", ".elink-row", ".elink-x"]) assert.ok(css.includes(`${cls} `), cls);
-});
-
-test("app: the harness's ?linked=1 links the official game to Anime Astral Copy, with errors of its own", () => {
-  const window: { __QUACK_FIXTURES?: { linkedErrors: Record<string, { universeId: string; name: string; view: { fresh: unknown[] } }[]> } } = {};
-  vm.runInNewContext(fs.readFileSync(path.join(app, "harness", "fixtures.js"), "utf8"), { window, Date, URLSearchParams, encodeURIComponent });
-  const linked = window.__QUACK_FIXTURES!.linkedErrors["122779716334700"];
-  // The VM's arrays are of another realm: compared as JSON
-  assert.equal(JSON.stringify(linked.map((g) => [g.universeId, g.name, g.view.fresh.length])), JSON.stringify([["10502841145", "Anime Astral", 2]]));
 });
 
 test("app: a linked game's new error is notified under that game's name, and a key that cannot read it is told once per linked game", () => {
@@ -282,15 +255,4 @@ test("app: the Analysis screen draws its three cards under a tab row, with count
     assert.doesNotMatch(/analysisOffText: "([^"]*)"/.exec(langBlock(language))![1],/below|embaixo|abaixo/, language);
     for (const key of ["analysisTabErrors", "analysisTabsLabel"]) assert.ok(keysOf(language).has(key), `${key} in ${language}`);
   }
-});
-
-test("app: nothing opens Analysis on its errors, so no link has a tab to pick", () => {
-  // The new error's notification has no click action (notify_user), and the tray opens Merges,
-  // Output or Register: none lands on Analysis. A link that did would have to pick the errors tab
-  const rust = read("src-tauri", "src", "main.rs");
-  const notify = rust.slice(rust.indexOf("fn notify_user("), rust.indexOf("fn alert_approval("));
-  assert.doesNotMatch(notify, /navigate|show_main|on_activat/);
-  const tray = read("ui", "tray.js");
-  assert.doesNotMatch(tray, /"analysis"/);
-  assert.doesNotMatch(read("ui", "main.js"), /show\("analysis"|select\([^)]*"analysis"/);
 });

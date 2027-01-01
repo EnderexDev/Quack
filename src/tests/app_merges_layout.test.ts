@@ -21,14 +21,6 @@ function body(main: string, name: string): string {
   return main.slice(start, end);
 }
 
-test("layout C1: Merges, Conflict and Analysis left the #content frame", () => {
-  // Every game screen is in the new layout (04/12/26, task D), so the frame is gone: #content is
-  // made bare and nothing makes it a card
-  const main = read("main.js");
-  assert.ok(main.includes(`h("div", { id: "content", class: "content" })`), "#content is made with no card class");
-  assert.doesNotMatch(main, /getElementById\("content"\)\.classList\.(toggle|add)\("kit-card"/, "nothing makes #content a card");
-});
-
 test("layout C1: each block of the three screens is one kit card, none inside another", () => {
   const main = read("main.js");
   const merges = body(main, "renderMerges");

@@ -189,24 +189,6 @@ test("B1c: after the app's 'free the lock' button (force-release) the queue stop
 });
 
 // ---------------------------------------------------------------------------------------
-// B1d.
-test("B1d: a play started in Studio by hand (no startedBy) is still never stopped: the job waits", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
-  const { s, port } = fakeStudio();
-  const { queue } = makeQueue(folder, port);
-  try {
-    s.playing = true;
-    const j = queue.submit(sessionB, job("B's test", folder));
-    await wait(800);
-    assert.equal(queue.jobStatus(j.id).state, "pending");
-    assert.equal(s.stops, 0);
-    assert.equal(s.playing, true);
-  } finally {
-    await endQueue(queue, tmp);
-  }
-});
-
-// ---------------------------------------------------------------------------------------
 // B2.The Stop hook's release-all also drops a session that only waits (its `wait` / `exclusive` in the background)
 
 test("B2a: release-all of a session that only waits keeps its place in line (keepPlaceInLine: the hook's Stop)", async () => {

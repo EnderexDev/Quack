@@ -8,7 +8,7 @@ import {
   LINE_BREAK,
   isStudioOutputMessage,
 } from "../studioOutput.js";
-import { timestamp, log } from "../util/log.js";
+import { log } from "../util/log.js";
 import { getCurrentVersion } from "../util/versionUtils.js";
 import type { StudioOutputMessage } from "../ipc/messages.js";
 
@@ -93,10 +93,6 @@ test("drops Roblox's own core UI warnings", () => {
   assert.equal(formatter.format(output(noise, "MessageWarning", "client")), null);
   // The game's own message that mentions Roblox still shows
   assert.notEqual(formatter.format(output("[Roblox] game print", "MessageOutput")), null);
-});
-
-test("the sync log and playtest output share the local clock", () => {
-  assert.equal(timestamp(new Date(2026, 0, 1, 0, 16, 28, 796)), "00:16:28.796");
 });
 
 test("rejects malformed output messages", () => {

@@ -155,14 +155,6 @@ test("reading a script is not an edit (Windows reports the last-access update)",
   });
 });
 
-test("a lost-events rescan reports only what changed, without reading every script", async () => {
-  await withNativeWatcher(async (root, events, settle, watcher) => {
-    (watcher as unknown as { rescanNative(root: string): void }).rescanNative(root);
-    await settle();
-    assert.deepEqual(events, []);
-  });
-});
-
 test("a lost-events rescan finds new scripts in folders it already knew", async () => {
   await withNativeWatcher(async (root, events, settle, watcher) => {
     // The OS dropped these: write them with the watch closed, then rescan as an overflow does

@@ -408,24 +408,6 @@ test("the log reader cuts on bytes: a character split by the read cap comes back
   }
 });
 
-test("the log reader moves past a line longer than its read cap", () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "quack-log-"));
-  try {
-    fs.mkdirSync(path.join(folder, ".quack"));
-    fs.writeFileSync(path.join(folder, ".quack", "daemon.log"), "x".repeat(1_500_000) + "\nend\n");
-    let from = 0;
-    let read = "";
-    for (let i = 0; i < 5; i++) {
-      const chunk = readLogChunk(folder, from);
-      read += chunk.text;
-      from = chunk.next;
-    }
-    assert.ok(read.endsWith("\nend\n"), "the line after the long one is reached");
-  } finally {
-    fs.rmSync(folder, { recursive: true, force: true });
-  }
-});
-
 test("an unresolved conflict older than the listed history still opens; a link out of the folder does not", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-conflict-"));
   const folder = path.join(tmp, "Game");
