@@ -17,7 +17,7 @@ const { findSpecs, treeSource } = await import("../quacktest/project.js");
 const { reachingSpecs } = await import("../quacktest/reach.js");
 const { classify, reportFailed, reportText } = await import("../quacktest/report.js");
 const { runTestCommand } = await import("../quacktest/command.js");
-const { editText, playText } = await import("../quacktest/text.js");
+const { editText, lateText, playText } = await import("../quacktest/text.js");
 const { QuackHub } = await import("../hub/hub.js");
 const { saveRegistry } = await import("../hub/registry.js");
 const { reviewAnswer } = await import("../control/review.js");
@@ -822,15 +822,183 @@ return { ["fast"] = function() expect(require(RS.Fast).v).toBe(2) end }`,
     assert.match(x, /Quack Test: 1 earlier result of your edits ended late and was not kept/);
     assert.doesNotMatch(x, /Old\.luau/);
     await settle();
-    // the longest wait passed with the run still behind another one: no spec found yet, said so
+    // the longest wait passed before the reach could say what the edit reaches: said so
     many.options.maxWaitMs = 300;
+    many.reachCount = () => new Promise(() => {});
     const ahead = post(port, "/api/test", { root: folder, filter: ["slow"] });
     await wait(100);
-    assert.match(await hook("W", fast), /Quack Test had not yet found the specs this edit reaches when its answer had to go/);
+    assert.match(await hook("W", fast), /Quack Test could not yet tell which specs this edit reaches when its answer had to go/);
+    delete many.reachCount;
     many.options.maxWaitMs = 5000;
     await ahead;
     await settle();
     assert.match(await hook("W", fast), /finished after the answer to your edit of sync\/ReplicatedStorage\/Fast\.luau[^]*?passed/);
+  } finally {
+    await hub.stop();
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // a file still held on Windows: the OS temp folder takes it later
+    }
+  }
+});
+
+// Item 21, second round (reviewers' repros): the answer goes early only where a play's start
+// tells a red spec, never waits behind another run, and counts a spec the edit named itself
+test("review hook with a session: defers only where a play tells a red spec, a spec edited counts, another run never holds the answer, a play after a commit tells it", { timeout: 120000 }, async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-late2-"));
+  const folder = path.join(tmp, "Game");
+  fs.mkdirSync(folder);
+  const made = project(
+    { "ReplicatedStorage/Slow.luau": "return { v = 99 }", "ReplicatedStorage/Lone.luau": "return { v = 3 }", "ReplicatedStorage/Mix.luau": "return { v = 1 }" },
+    {
+      "SlowSpec.luau": `local RS = game:GetService("ReplicatedStorage")
+local expect = require("@quack/test").expect
+return { ["slow"] = function() task.wait(2) expect(require(RS.Slow).v).toBe(99) end }`,
+      "MixSpec.luau": `local RS = game:GetService("ReplicatedStorage")
+local expect = require("@quack/test").expect
+return { ["ok"] = function() expect(require(RS.Mix).v).toBe(require(RS.Mix).v) end, ["bad"] = function() task.wait(1) expect(require(RS.Mix).v).toBe(99) end }`,
+    },
+    [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("Slow", "sync/ReplicatedStorage/Slow.luau"), module("Lone", "sync/ReplicatedStorage/Lone.luau"), module("Mix", "sync/ReplicatedStorage/Mix.luau")] }],
+  );
+  fs.cpSync(made, folder, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: folder, stdio: "pipe" });
+  git("init", "-q");
+  git("add", "sync", "tests");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "green");
+  const registryFile = path.join(tmp, "hub-dev.json");
+  saveRegistry(registryFile, { places: { "889": { folder, name: "Game" } } });
+  const port = await freePort();
+  const hub = new QuackHub({ port, registryFile, daemonCli, log: () => {}, editTests: { graceMs: 50, maxWaitMs: 5000 } });
+  await hub.start();
+  const slow = path.join(folder, "sync", "ReplicatedStorage", "Slow.luau");
+  const lone = path.join(folder, "sync", "ReplicatedStorage", "Lone.luau");
+  const spec = path.join(folder, "tests", "SlowSpec.luau");
+  const hook = async (session: string, input: object) => {
+    const out = await reviewAnswer(JSON.stringify({ session_id: session, tool_input: input }), { client: "claude", port });
+    return out ? (JSON.parse(out).hookSpecificOutput.additionalContext as string) : "";
+  };
+  const settle = () => post(port, "/api/test", { root: folder, filter: ["__none__"] });
+  const timed = async <T>(work: () => Promise<T>) => {
+    const t0 = Date.now();
+    const value = await work();
+    return { value, ms: Date.now() - t0 };
+  };
+  try {
+    await post(port, "/api/test", { root: folder });
+    fs.writeFileSync(slow, "return { v = 1 }");
+
+    // play's specs off: nothing would tell a late red spec, so the answer waits and carries it
+    await post(port, "/api/automation", { placeId: "889", values: { playTests: false } });
+    const noPlay = await timed(() => hook("A", { file_path: slow }));
+    assert.match(noPlay.value, /tests\/SlowSpec\.luau:3  failed  slow: expected 1 \(number\) to be 99/);
+    assert.doesNotMatch(noPlay.value, /still running/);
+    assert.ok(noPlay.ms > 1500, `waited for the spec: ${noPlay.ms} ms`);
+    // a spec longer than the longest wait: the answer goes before the hook's own limit, and the result with the next edit
+    const tests = hub.tests as any;
+    tests.options.maxWaitMs = 800;
+    const long = await timed(() => hook("A2", { file_path: slow }));
+    assert.match(long.value, /Quack Test was still running the specs this edit reaches after 1 s: their result comes with the answer to a later edit of yours/);
+    assert.ok(long.ms < 1500, `${long.ms} ms`);
+    tests.options.maxWaitMs = 5000;
+    await settle();
+    assert.match(await hook("A2", { file_path: lone }), /finished after the answer to your edit of sync\/ReplicatedStorage\/Slow\.luau[^]*?expected 1 \(number\) to be 99/);
+    await post(port, "/api/automation", { placeId: "889", values: { playTests: null } });
+
+    // a spec edited itself is known at once: the answer goes with the analysis, alone or with a module no spec reaches
+    const specEdit = await timed(() => hook("B", { file_path: spec }));
+    assert.match(specEdit.value, /still running the specs this edit reaches when its analysis answered/);
+    assert.ok(specEdit.ms < 1500, `${specEdit.ms} ms`);
+    await settle();
+    const multi = await timed(() => hook("C", { edits: [{ file_path: spec }, { file_path: lone }] }));
+    assert.match(multi.value, /still running/);
+    assert.ok(multi.ms < 1500, `${multi.ms} ms`);
+    await settle();
+
+    // an edit no spec reaches never waits behind another session's run
+    assert.match(await hook("D", { file_path: slow }), /still running/);
+    const behind = await timed(() => hook("E", { file_path: lone }));
+    assert.equal(behind.value, "");
+    assert.ok(behind.ms < 1000, `answered in ${behind.ms} ms, behind a 2 s run`);
+
+    // D's red spec, committed since: the play's diff is empty, and its start still tells it
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "red");
+    // (another game's run still going never holds this play's start)
+    const other = path.join(tmp, "Other");
+    fs.cpSync(made, other, { recursive: true });
+    saveRegistry(registryFile, { places: { "889": { folder, name: "Game" }, "890": { folder: other, name: "Other" } } });
+    const otherSlow = path.join(other, "sync", "ReplicatedStorage", "Slow.luau");
+    fs.writeFileSync(otherSlow, "return { v = 4 }");
+    await post(port, "/api/test", { root: other });
+    assert.match(await hook("O", { file_path: otherSlow }), /still running/);
+    const playTimed = await timed(() => post(port, "/api/test", { feature: "play", placeId: "889" }));
+    assert.ok(playTimed.ms < 1500, `the play waited ${playTimed.ms} ms for another game's spec`);
+    const play = playTimed.value.body;
+    assert.equal(play.report, undefined, "nothing changed since the commit: no run");
+    assert.match(lateText(play.late), /Quack Test finished after the answer to your edit of sync\/ReplicatedStorage\/Slow\.luau at [^]*?tests\/SlowSpec\.luau:3  failed/);
+    // and it still goes with D's next edit; a second play does not tell it again
+    assert.match(await hook("D", { file_path: lone }), /finished after the answer to your edit of sync\/ReplicatedStorage\/Slow\.luau[^]*?failed/);
+    assert.equal((await post(port, "/api/test", { feature: "play", placeId: "889" })).body.late, undefined, "told at one play");
+
+    // taken by the session's next edit first: the play still tells it
+    fs.writeFileSync(slow, "return { v = 9 }");
+    assert.match(await hook("H2", { file_path: slow }), /still running/);
+    await settle();
+    assert.match(await hook("H2", { file_path: lone }), /expected 9 \(number\) to be 99/);
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "nine");
+    assert.match(lateText((await post(port, "/api/test", { feature: "play", placeId: "889" })).body.late ?? []), /expected 9 \(number\) to be 99/);
+
+    // fixed by a later edit and committed: a play tells no red it no longer has
+    fs.writeFileSync(slow, "return { v = 10 }");
+    assert.match(await hook("J", { file_path: slow }), /still running/);
+    await settle();
+    fs.writeFileSync(slow, "return { v = 99 }");
+    assert.match(await hook("J2", { file_path: slow }), /still running/);
+    await settle();
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "fixed");
+    assert.doesNotMatch(lateText((await post(port, "/api/test", { feature: "play", placeId: "889" })).body.late ?? []), /expected 10/);
+
+    // a spec with one test passing and one failing: the passing one hides nothing at a play
+    const mix = path.join(folder, "sync", "ReplicatedStorage", "Mix.luau");
+    fs.writeFileSync(mix, "return { v = 2 }");
+    assert.match(await hook("K", { file_path: mix }), /still running/);
+    await settle();
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "mix");
+    assert.match(lateText((await post(port, "/api/test", { feature: "play", placeId: "889" })).body.late ?? []), /MixSpec\.luau:\d+  failed  bad: expected 2 \(number\) to be 99/);
+
+    // a spec the play runs again is told by the play's own report, not as late
+    fs.writeFileSync(slow, "return { v = 5 }");
+    assert.match(await hook("F", { file_path: slow }), /still running/);
+    await settle();
+    const rerun = (await post(port, "/api/test", { feature: "play", placeId: "889" })).body;
+    assert.match(playText(rerun.report), /expected 5 \(number\) to be 99/);
+    assert.equal(rerun.late, undefined);
+
+    // a worktree of the place: its late red spec is told at the place's own play too
+    const wt = path.join(tmp, "Game-wt");
+    git("worktree", "add", "-q", wt);
+    const wtSlow = path.join(wt, "sync", "ReplicatedStorage", "Slow.luau");
+    fs.writeFileSync(wtSlow, "return { v = 7 }");
+    assert.match(await hook("G", { file_path: wtSlow }), /still running/);
+    const placePlay = (await post(port, "/api/test", { feature: "play", placeId: "889" })).body;
+    assert.match(lateText(placePlay.late), /your edit of sync\/ReplicatedStorage\/Slow\.luau[^]*?expected 7 \(number\) to be 99/);
+
+    // one edit over two games: each game's play waits for its own run only, and tells its own failure
+    await settle();
+    await post(port, "/api/test", { root: other, filter: ["__none__"] });
+    fs.writeFileSync(slow, "return { v = 8 }");
+    fs.writeFileSync(otherSlow, "return { v = 6 }");
+    assert.match(await hook("M", { edits: [{ file_path: slow }, { file_path: otherSlow }] }), /still running/);
+    // (committed: this play runs nothing of its own, it only waits for the edit's run in its game)
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "eight");
+    const first = await timed(() => post(port, "/api/test", { feature: "play", placeId: "889" }));
+    assert.ok(first.ms < 3500, `the first game's play waited ${first.ms} ms (the second game's spec ends at about 4 s)`);
+    assert.match(lateText(first.value.body.late ?? []), /expected 8 \(number\) to be 99/);
+    assert.doesNotMatch(lateText(first.value.body.late ?? []), /expected 6/);
+    await post(port, "/api/test", { root: other, filter: ["__none__"] });
+    const second = (await post(port, "/api/test", { feature: "play", placeId: "890" })).body;
+    assert.match(playText(second.report) + lateText(second.late ?? []), /expected 6 \(number\) to be 99/);
   } finally {
     await hub.stop();
     try {

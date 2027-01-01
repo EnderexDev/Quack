@@ -26,7 +26,7 @@ import { buttonsCode, installCode, probeErrorLine, productionErrorAt, probeError
 import { loadTree } from "../analyze/tree.js";
 import { FINDINGS_EXIT, runPrecommit } from "../auto/precommit.js";
 import { runTestCommand } from "../quacktest/command.js";
-import { playText, type TestReport } from "../quacktest/text.js";
+import { LATE_RUNNING_TEXT, lateText, playText, type LateResult, type TestReport } from "../quacktest/text.js";
 
 /**
  * `quack` / `quackdev`: the hub from a terminal. Every command is one or a few calls to the
@@ -2294,7 +2294,16 @@ function testsBeforePlay(ctx: ControlContext, placeId: string, folder?: string):
   const controller = new AbortController();
   const promise = ctx.client
     .post("/api/test", { feature: "play", placeId, ...(folder ? { folder } : {}) }, 5 * 60_000, controller.signal)
-    .then((answer: { disabled?: boolean; report?: TestReport }) => (answer?.report ? playText(answer.report) : ""))
+    // and the failures of edits whose answer went before their specs ended (item 21)
+    .then((answer: { disabled?: boolean; report?: TestReport; late?: LateResult[]; lateDropped?: number; lateRunning?: boolean }) =>
+      [
+        answer?.report ? playText(answer.report) : "",
+        Array.isArray(answer?.late) || answer?.lateDropped ? lateText(Array.isArray(answer?.late) ? answer.late : [], Number(answer?.lateDropped) || 0) : "",
+        answer?.lateRunning ? LATE_RUNNING_TEXT : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    )
     .catch(() => "");
   return { promise, cancel: () => controller.abort() };
 }

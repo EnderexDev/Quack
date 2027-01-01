@@ -20,8 +20,9 @@
  * Quack Test's specs the edit reaches run too (the `tests` setting), and what they say goes in the
  * same answer. When the client names its session (item 21, 31/12/26), the hub answers once the
  * edit's analysis has: specs still running then end in the hub, and their result comes with the
- * session's next edit, once, naming the edit it belongs to. With no session the hook waits for the
- * specs as before, 8 s at most.
+ * session's next edit, once, naming the edit it belongs to (and a play's start tells its failures;
+ * where no play would, the hub waits as before). With no session the hook waits for the specs as
+ * before, 8 s at most.
  *
  * Only node:fs, node:http, node:path and Quack Test's text: it runs after every edit, as one small
  * file (review.mjs).
@@ -29,7 +30,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { DEFERRED_TEXT, WAITING_TEXT, editText, lateText, type LateResult } from "../quacktest/text.js";
+import { DEFERRED_TEXT, WAITING_TEXT, editText, lateText, stillRunningText, type LateResult } from "../quacktest/text.js";
 
 export type ReviewClient = "claude" | "codex" | "cursor" | "antigravity";
 
@@ -208,9 +209,7 @@ export async function reviewAnswer(
       Promise.race([testsPromise, waitPromise]),
     ]);
     const testsPart = tests?.deferred
-      ? tests.waiting
-        ? WAITING_TEXT
-        : DEFERRED_TEXT
+      ? [Array.isArray(tests.reports) ? editText(tests.reports) : "", tests.waiting ? WAITING_TEXT : tests.afterMs ? stillRunningText(Number(tests.afterMs)) : DEFERRED_TEXT].filter(Boolean).join("\n")
       : tests && !tests.disabled && Array.isArray(tests.reports)
         ? editText(tests.reports)
         : late

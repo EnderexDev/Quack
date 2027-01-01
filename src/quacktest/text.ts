@@ -145,6 +145,8 @@ export interface LateResult {
   /** When the edit came (ms since 1970) */
   at: number;
   reports: TestReport[];
+  /** A play's own run that ended after the play's answer, not an edit's */
+  play?: boolean;
 }
 
 const clock = (ms: number) => {
@@ -157,6 +159,20 @@ export function lateText(late: LateResult[], dropped = 0): string {
   const parts: string[] = [];
   if (dropped > 0) parts.push(`Quack Test: ${n(dropped, "earlier result")} of your edits ended late and ${dropped === 1 ? "was" : "were"} not kept; ${QUACK_TEST} runs every spec.`);
   for (const l of late) {
+    if (l.play) {
+      // a play edits nothing: its specs' result as a play's warning, not an edit's
+      for (const r of l.reports) {
+        if (r.error) {
+          parts.push(`Quack Test could not run the specs of the play at ${clock(l.at)}: ${r.error}`);
+          continue;
+        }
+        const bad = r.rows.filter((t) => t.status !== "passed");
+        if (!bad.length) continue;
+        const more = bad.length > MAX_ROWS ? [`(${bad.length - MAX_ROWS} more: ${QUACK_TEST} lists every one)`] : [];
+        parts.push([`Quack Test finished the specs of the play at ${clock(l.at)} after that play's answer: ${summaryLine(r)}`, ...bad.slice(0, MAX_ROWS).map((t) => rowLine(t)), ...more, `${QUACK_TEST} runs them again.`].join("\n"));
+      }
+      continue;
+    }
     const which = `your edit of ${l.files.length ? l.files.join(", ") : "a script"} at ${clock(l.at)}`;
     const body = editText(l.reports, "that edit");
     if (body) parts.push(`Quack Test finished after the answer to ${which}:\n${body}`);
@@ -164,8 +180,14 @@ export function lateText(late: LateResult[], dropped = 0): string {
   return parts.join("\n\n");
 }
 
-/** Past the longest wait, the run had not found its specs yet (a run ahead of it, or the analysis busy) */
-export const WAITING_TEXT = `Quack Test had not yet found the specs this edit reaches when its answer had to go (a run ahead of it, or the analysis still busy): if any spec reaches it, the result comes with the answer to a later edit of yours, or ${QUACK_TEST} runs them now and waits.`;
+/** The reach could not say in time (it failed, or took the longest wait) which specs the edit reaches */
+export const WAITING_TEXT = `Quack Test could not yet tell which specs this edit reaches when its answer had to go: if any spec reaches it, the result comes with the answer to a later edit of yours, or ${QUACK_TEST} runs them now and waits.`;
+
+/** A play's start could not wait for an earlier edit's specs still running */
+export const LATE_RUNNING_TEXT = `Quack Test was still running specs when this play started (this play's, or an earlier edit's): ${QUACK_TEST} runs them and waits.`;
+
+/** Where no play would tell a late red spec, the answer still waited this long before going */
+export const stillRunningText = (ms: number) => `Quack Test was still running the specs this edit reaches after ${Math.round(ms / 1000)} s: their result comes with the answer to a later edit of yours, or ${QUACK_TEST} runs them now and waits.`;
 
 /** The answer went before the specs this edit reaches ended: their result comes with a later edit's answer */
 export const DEFERRED_TEXT = `Quack Test was still running the specs this edit reaches when its analysis answered: their result comes with the answer to a later edit of yours once they end, or ${QUACK_TEST} runs them now and waits.`;

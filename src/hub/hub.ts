@@ -366,6 +366,7 @@ export class QuackHub {
       analysis: this.analysis,
       enabled: (feature, placeId) => this.auto.enabled(feature, placeId),
       owner: (root) => this.auto.reviewOwner(root),
+      placeOf: (root) => this.auto.placeOf(root),
       log: (line) => this.log(line),
       ...(options.editTests?.graceMs !== undefined ? { graceMs: options.editTests.graceMs } : {}),
       ...(options.editTests?.maxWaitMs !== undefined ? { maxWaitMs: options.editTests.maxWaitMs } : {}),
@@ -1237,7 +1238,8 @@ export class QuackHub {
               const placeId = typeof body.placeId === "string" ? body.placeId : null;
               this.folderOf(placeId);
               if (body.folder !== undefined && !absolute(body.folder)) throw new ApiError(400, "folder must be an absolute path");
-              this.tests.beforePlay(placeId!, body.folder as string | undefined).then((answer) => send(200, answer), fail);
+              const open = () => !res.destroyed && !res.writableEnded && !req.socket.destroyed;
+              this.tests.beforePlay(placeId!, body.folder as string | undefined, open).then((answer) => send(200, answer), fail);
               return;
             }
             if (!absolute(body.root)) throw new ApiError(400, "root must be the project folder's absolute path");

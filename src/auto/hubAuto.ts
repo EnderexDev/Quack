@@ -158,10 +158,12 @@ export class HubAutomation {
 
   /** The registered place a project folder belongs to: its own folder, or the one checkout of the same repository (a worktree) */
   placeOf(root: string): string | undefined {
-    return this.placeIn(this.options.places(), root, this.worktreePlaces);
+    const found = this.locate(this.options.places(), root, this.worktreePlaces);
+    return found.exact ?? (found.repo.length === 1 ? found.repo[0] : undefined);
   }
 
-  private placeIn(registered: Record<string, RegisteredPlace>, root: string, kept: Map<string, { placeId: string | undefined; at: number }>): string | undefined {
+  /** The place registered at this very folder, and the places in the same git repository (its worktrees' checkouts) */
+  private locate(registered: Record<string, RegisteredPlace>, root: string, kept: Map<string, { repo: string[]; at: number }>): { exact?: string; repo: string[] } {
     const places = Object.entries(registered);
     // a place registered, removed or moved: the worktrees' answers are asked again
     const placesKey = JSON.stringify(places.map(([id, p]) => [id, p.folder]));
@@ -171,11 +173,11 @@ export class HubAutomation {
     }
     const rootKey = fileKey(root);
     const own = places.find(([, p]) => fileKey(path.resolve(p.folder)) === rootKey);
-    if (own) return own[0];
+    if (own) return { exact: own[0], repo: [own[0]] };
     const now = Date.now();
     // a worktree: git answers once a minute per folder
     const known = kept.get(rootKey);
-    if (known && now - known.at < 60_000) return known.placeId;
+    if (known && now - known.at < 60_000) return { repo: known.repo };
     if (kept.size > 128) {
       for (const [k, v] of kept) if (now - v.at >= 60_000) kept.delete(k);
     }
@@ -189,37 +191,43 @@ export class HubAutomation {
       return resolved;
     };
     const mine = commonOf(root);
-    const same = mine ? places.filter(([, p]) => commonOf(p.folder) === mine) : [];
-    const placeId = same.length === 1 ? same[0][0] : undefined;
-    kept.set(rootKey, { placeId, at: now });
-    return placeId;
+    const repo = mine ? places.filter(([, p]) => commonOf(p.folder) === mine).map(([id]) => id) : [];
+    kept.set(rootKey, { repo, at: now });
+    return { repo };
   }
 
   /**
    * Whose review an AI's edit in this project is (item 21, 31/12/26): both flavors' hooks run after
    * every edit, and both hubs analysed and ran specs of every project. Now a hub reviews its own
    * places; a place only the other flavor registered is left to it while its hub is up; a project
-   * no Quack registered is the Official's, or Dev's while no Official hub is up. A place both
-   * registered: both review
+   * no Quack registered is the Official's, or Dev's while no Official hub is up. A folder
+   * registered exactly wins over a guess by repository; a worktree of a repository holding places
+   * of this hub is this hub's, however many; one holding only the other flavor's is left to it;
+   * one holding both flavors' places is the Official's, like nobody's
    */
   async reviewOwner(root: string): Promise<ReviewOwner> {
-    const placeId = this.placeOf(root);
-    if (placeId) return { mine: true, placeId };
+    const own = this.locate(this.options.places(), root, this.worktreePlaces);
+    const placeId = own.exact ?? (own.repo.length === 1 ? own.repo[0] : undefined);
+    if (own.exact) return { mine: true, placeId };
     const other = this.options.otherFlavor;
-    if (!other) return { mine: true };
-    let theirs: string | undefined;
+    if (!other) return { mine: true, ...(placeId ? { placeId } : {}) };
+    let theirs: { exact?: string; repo: string[] } = { repo: [] };
     try {
-      theirs = this.placeIn(other.places(), root, this.otherWorktreePlaces);
+      theirs = this.locate(other.places(), root, this.otherWorktreePlaces);
     } catch {
-      theirs = undefined;
+      // the other registry unreadable: as if it had none
     }
     // the other flavor's place while its hub is down: nobody else would review it
-    if (theirs) return { mine: !(await this.otherAlive(other)) };
+    if (theirs.exact) return { mine: !(await this.otherAlive(other)) };
+    // a repository with places of both flavors: one reviews it, as with nobody's project
+    if (own.repo.length && theirs.repo.length) return other.self === "official" || !(await this.otherAlive(other)) ? { mine: true, ...(placeId ? { placeId } : {}) } : { mine: false };
+    if (own.repo.length) return { mine: true, ...(placeId ? { placeId } : {}) };
+    if (theirs.repo.length) return { mine: !(await this.otherAlive(other)) };
     if (other.self === "official") return { mine: true };
     return { mine: !(await this.otherAlive(other)) };
   }
 
-  private readonly otherWorktreePlaces = new Map<string, { placeId: string | undefined; at: number }>();
+  private readonly otherWorktreePlaces = new Map<string, { repo: string[]; at: number }>();
   private readonly placesKeys = new WeakMap<Map<string, unknown>, string>();
   private otherLiveness?: Promise<boolean>;
 
@@ -238,7 +246,7 @@ export class HubAutomation {
     return this.otherLiveness;
   }
 
-  private readonly worktreePlaces = new Map<string, { placeId: string | undefined; at: number }>();
+  private readonly worktreePlaces = new Map<string, { repo: string[]; at: number }>();
   private readonly gitCommonCache = new Map<string, { dir: string | undefined; at: number }>();
 
   /** The review an AI client's hook (or the pre-commit check) asks for, on files of one project */

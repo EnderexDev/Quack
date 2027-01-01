@@ -26,7 +26,8 @@ import type { LateResult } from "./text.js";
  * after it on a warm hub, and the hook held the AI's edit for them. When the hook names its session
  * and the edit, a run still going a moment after that edit's analysis answers is left running; its
  * result is kept for that session and goes with the answer to its next edit, once, naming the edit
- * it belongs to. A hook that names no session waits as before.
+ * it belongs to, and a play's start tells its failures too. Only where that play would: a project
+ * with no place, or the play's specs off, waits as before, and so does a hook that names no session.
  */
 export interface HubTestsOptions {
   places: () => Record<string, RegisteredPlace>;
@@ -34,6 +35,8 @@ export interface HubTestsOptions {
   enabled: (feature: AutoFeature, placeId?: string | null) => boolean;
   /** Whether this hub reviews an AI's edit in a project, and the project's place (hubAuto.reviewOwner) */
   owner: (root: string) => Promise<{ mine: boolean; placeId?: string }>;
+  /** The registered place of a folder, with no question to the other hub (hubAuto.placeOf): a play's late failures */
+  placeOf?: (root: string) => string | undefined;
   log: (line: string) => void;
   /** Stop a ready process nobody used for this long (tests shorten it) */
   idleMs?: number;
@@ -51,8 +54,10 @@ export interface EditAnswer {
   reports: TestReport[];
   /** The specs were still running when this edit's analysis answered: their result goes with the session's next edit */
   deferred?: boolean;
-  /** Deferred before the run had found its specs (a run ahead in the project's queue, or the reach still going) */
+  /** Deferred before the reach could say what the edit reaches (it failed, or took the longest wait) */
   waiting?: boolean;
+  /** Deferred after waiting this long where no play would tell a late red spec: the next edit will */
+  afterMs?: number;
   /** Earlier edits' runs of this session that ended after their answer, each told once */
   late?: LateResult[];
   /** How many more ended late and were dropped, the oldest, past the ones kept per session */
@@ -72,6 +77,8 @@ export interface EditRequest {
 const EDIT_GRACE_MS = 150;
 /** Under the hook's own 8 s: the hub always answers first, so a late run is never lost to the hook's timeout */
 const EDIT_MAX_WAIT_MS = 7_000;
+/** From a play's request, the longest its answer waits for edits' runs still going in its project (the client waits 10 s) */
+const PLAY_LATE_WAIT_MS = 8_000;
 /** Late results kept per session, and sessions kept */
 const LATE_PER_SESSION = 10;
 const LATE_SESSIONS = 64;
@@ -96,9 +103,46 @@ export class HubTests {
   /** Each project's runs, one after the other: two at once would each start a process and build its tree */
   private readonly queues = new Map<string, Promise<unknown>>();
 
-  private execute(root: string, files?: string[], filter?: string[], testTimeout?: number, onReach?: (specs: number) => void): Promise<TestReport> {
+  private execute(root: string, files?: string[], filter?: string[], testTimeout?: number, onStart?: () => void): Promise<TestReport> {
     const key = fileKey(root);
-    const run = (this.queues.get(key) ?? Promise.resolve()).catch(() => {}).then(() => this.executeNow(root, files, filter, testTimeout, onReach));
+    const run = (this.queues.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      onStart?.();
+      const started = Date.now();
+      // the specs this run itself chose: the spec files it was given, and those its reach found
+      let reachedSpecs: string[] = [];
+      const report = await this.executeNow(root, files, filter, testTimeout, (specs) => (reachedSpecs = specs));
+      this.startedOf.set(report, started);
+      const runKey = runKeyFor(root, files);
+      this.runKeyOf.set(report, runKey);
+      // a test seen passing: an older late failure of it is no longer told at a play
+      for (const t of report.rows) {
+        if (t.status !== "passed") continue;
+        renew(this.passedSince, passKey(key, t), started);
+      }
+      // each spec run whole (no filter): the tests it has now; a late failure of a test it no longer has is not told
+      if (!filter?.length && !report.error) {
+        const bySpec = new Map<string, Set<string>>();
+        for (const t of report.rows) bySpec.set(t.spec, (bySpec.get(t.spec) ?? new Set()).add(t.test ?? ""));
+        for (const [spec, tests] of bySpec) renew(this.specTests, `${key}|${spec}`, { at: started, tests });
+        // a run of every spec: one with no test left has no row, and its old failures are gone too
+        if (!files?.length) renew(this.fullRuns, key, { at: started, specs: new Set(bySpec.keys()) });
+        // a spec that ran with no row at all (every test removed): which ones, asked only then
+        if (report.stats.specs > bySpec.size) {
+          try {
+            for (const spec of this.specsRun(root, files, reachedSpecs)) if (!bySpec.has(spec)) renew(this.specTests, `${key}|${spec}`, { at: started, tests: new Set() });
+          } catch {
+            // tests/ unreadable since: the marks wait for the next run, the report stands
+          }
+        }
+      }
+      // a run that could happen, of the same files or of every spec: an older late error of such a run is no longer told
+      if (!report.error && report.stats.specs > 0 && !filter?.length) renew(this.cleanSince, runKey, started);
+      // marks older than any late result they could clear go; still over, the oldest (at worst a fixed failure is told once more)
+      for (const index of [this.passedSince, this.cleanSince]) trim(index, (at) => at);
+      trim(this.specTests, (v) => v.at);
+      trim(this.fullRuns, (v) => v.at);
+      return report;
+    });
     this.queues.set(key, run);
     void run.finally(() => {
       if (this.queues.get(key) === run) this.queues.delete(key);
@@ -106,7 +150,7 @@ export class HubTests {
     return run;
   }
 
-  private executeNow(root: string, files?: string[], filter?: string[], testTimeout?: number, onReach?: (specs: number) => void): Promise<TestReport> {
+  private executeNow(root: string, files?: string[], filter?: string[], testTimeout?: number, reached?: (specs: string[]) => void): Promise<TestReport> {
     return executeTestsCore({
       root,
       ...(files?.length ? { files } : {}),
@@ -116,9 +160,9 @@ export class HubTests {
       placeFolders: async () => this.folders(),
       reach: async (r, f) => {
         const specs = new Set((await this.options.analysis.reach({ root: r, files: f, placeFolders: this.folders() })).map((s) => path.resolve(s)));
-        const found = findSpecs(r).filter((s) => specs.has(path.resolve(s.file)));
-        onReach?.(found.length);
-        return found;
+        const chosen = findSpecs(r).filter((s) => specs.has(path.resolve(s.file)));
+        reached?.(chosen.map((s) => s.file));
+        return chosen;
       },
     });
   }
@@ -185,6 +229,100 @@ export class HubTests {
     while (this.late.size > LATE_SESSIONS) this.late.delete(this.late.keys().next().value!);
   }
 
+  /** A failure a play's start tells, as soon as its run ends, whether or not the session's next edit takes it first */
+  private addForPlay(result: LateResult): void {
+    if (!result.reports.some((rep) => rep.error || rep.rows.some((t) => t.status !== "passed"))) return;
+    // a report already listed (a play's shared run) is listed once
+    if (this.forPlay.some((r) => r.reports.some((rep) => result.reports.includes(rep)))) return;
+    const now = Date.now();
+    this.forPlay.push(result);
+    this.forPlay = this.forPlay.filter((r) => now - r.at <= LATE_KEEP_MS);
+    const over = this.forPlay.length - LATE_SESSIONS * LATE_PER_SESSION;
+    if (over > 0) {
+      for (const gone of this.forPlay.splice(0, over)) {
+        for (const rep of gone.reports) {
+          if (this.toldAtPlay.has(rep) || !this.stillFailing(rep, gone.at)) continue;
+          // a project whose play tells nothing has nothing to lose
+          const placeId = this.options.placeOf?.(rep.root);
+          if (!placeId || !this.options.enabled("playTests", placeId)) continue;
+          const k = fileKey(rep.root);
+          // projects with no play for as long as a late result lives are forgotten, and at most 64 are kept
+          for (const [dk, de] of this.forPlayDropped) if (Date.now() - (de.last ?? 0) > LATE_KEEP_MS) this.forPlayDropped.delete(dk);
+          while (this.forPlayDropped.size >= LATE_SESSIONS && !this.forPlayDropped.has(k)) this.forPlayDropped.delete(this.forPlayDropped.keys().next().value!);
+          const entry = this.forPlayDropped.get(k) ?? { root: rep.root, dropped: [], more: new Map<number, number>() };
+          entry.dropped.push({ rep, at: gone.at });
+          entry.last = Date.now();
+          // past 100 kept to check, the oldest are only counted
+          if (entry.dropped.length > 100) {
+            // the oldest are only counted, each by its own result's time
+            const minute = Math.floor(entry.dropped.shift()!.at / 60_000);
+            entry.more.set(minute, (entry.more.get(minute) ?? 0) + 1);
+          }
+          this.forPlayDropped.set(k, entry);
+        }
+      }
+    }
+  }
+
+  /** The specs a run ran, from the project folder with /: every spec without files, else the spec files it was given and those its reach chose */
+  private specsRun(root: string, files: string[] | undefined, reached: string[]): string[] {
+    const all = findSpecs(root);
+    const rel = (f: string) => path.relative(root, f).split(path.sep).join("/");
+    if (!files?.length) return all.map((s) => rel(s.file));
+    const chosen = new Set([...files.map((f) => fileKey(path.resolve(root, f))), ...reached.map((f) => fileKey(path.resolve(f)))]);
+    return all.filter((s) => chosen.has(fileKey(path.resolve(s.file)))).map((s) => rel(s.file));
+  }
+
+  /** A late report's failures no later run has cleared: its error, or its tests that did not pass */
+  private stillFailing(rep: TestReport, at: number, ranAgain?: Set<string>, playKey?: string, playStarted?: number): TestReport | undefined {
+    // compared with the start of the run that failed: only a run begun after it counts
+    const failedAt = this.startedOf.get(rep) ?? at;
+    const rootKey = fileKey(rep.root);
+    if (rep.error) {
+      const runKey = this.runKeyOf.get(rep);
+      const cleared = Math.max(runKey ? (this.cleanSince.get(runKey) ?? 0) : 0, this.cleanSince.get(`${rootKey}|*`) ?? 0);
+      return cleared <= failedAt ? rep : undefined;
+    }
+    // not a spec this play ran again, nor a test a run begun after the failing one saw pass
+    const gone = (t: { spec: string; test: string | null }) => {
+      // the spec deleted or renamed since, or run whole since without this test
+      if (!fs.existsSync(path.join(rep.root, t.spec))) return true;
+      const full = this.fullRuns.get(rootKey);
+      if (full && full.at > failedAt && !full.specs.has(t.spec)) return true;
+      const now = this.specTests.get(`${rootKey}|${t.spec}`);
+      return !!now && now.at > failedAt && !now.tests.has(t.test ?? "");
+    };
+    // the play's own run counts only when it began after the run that failed (a shared pending one may be older)
+    const replayed = (t: { spec: string }) => rootKey === playKey && !!ranAgain?.has(t.spec) && (playStarted ?? 0) > failedAt;
+    const bad = rep.rows.filter((t) => t.status !== "passed" && !replayed(t) && !((this.passedSince.get(passKey(rootKey, t)) ?? 0) > failedAt) && !gone(t));
+    if (!bad.length) return undefined;
+    const failed = bad.filter((t) => t.status === "failed").length;
+    return { ...rep, rows: bad, stats: { ...rep.stats, passed: 0, failed, notRun: bad.length - failed, specs: new Set(bad.map((t) => t.spec)).size } };
+  }
+
+  /** Results that went in an edit's own answer: not late, so no play tells them */
+  private dropForPlay(results: (LateResult | undefined)[]): void {
+    const gone = new Set(results.filter(Boolean));
+    if (gone.size) this.forPlay = this.forPlay.filter((r) => !gone.has(r));
+  }
+
+  /** Late results a play's start tells, kept apart from the sessions' (their next edit takes theirs) */
+  private forPlay: LateResult[] = [];
+  /** When a run last started that saw each test pass, by project, spec and test (kept while a late result may need it) */
+  private readonly passedSince = new Map<string, number>();
+  /** The specs with tests in the project's last run of every spec */
+  private readonly fullRuns = new Map<string, { at: number; specs: Set<string> }>();
+  /** The tests each spec had when a run last started that ran it whole, by project and spec */
+  private readonly specTests = new Map<string, { at: number; tests: Set<string> }>();
+  /** When the run behind each report started */
+  private readonly startedOf = new WeakMap<TestReport, number>();
+  /** Which files each report's run ran (its project, then the files, or * for every spec) */
+  private readonly runKeyOf = new WeakMap<TestReport, string>();
+  /** When a run last started that could happen (no error of its own), by project and files */
+  private readonly cleanSince = new Map<string, number>();
+  /** Failures the play's list dropped, the oldest, past its size: by project, told at its next play */
+  private readonly forPlayDropped = new Map<string, { root: string; dropped: { rep: TestReport; at: number }[]; more: Map<number, number>; last?: number }>();
+
   /** The session's late results, taken: each is told once */
   private takeLate(session: string | undefined): { results: LateResult[]; dropped: number } {
     if (!session) return { results: [], dropped: 0 };
@@ -200,32 +338,93 @@ export class HubTests {
   /**
    * After an AI's edit, as the review hook asks: the specs the edit reaches, and the session's
    * earlier runs that ended late. With a session and an edit id the answer goes once the edit's
-   * analysis answered; a run still going then is kept for the session's next edit
+   * analysis answered and the specs it reaches are known: none, the answer goes at once; some,
+   * still running, they are kept for the session's next edit, but only where a play's start
+   * would tell them too (a registered place with the play's specs on). Elsewhere a red spec
+   * after the turn's last edit would reach no one, so the answer waits for the specs as before
    */
   async edited(files: string[], request: EditRequest = {}): Promise<EditAnswer> {
     const { session, edit } = request;
     const at = Date.now();
-    let specsFound: () => void = () => {};
-    let running = false;
-    const found = new Promise<null>((resolve) => (specsFound = () => resolve(null)));
-    const run = this.afterEdit(files, (n) => {
-      if (n <= 0) return;
-      running = true;
-      specsFound();
+    // each project's run as it ends: before the answer goes they join it, after it they are kept one by one
+    let answered = false;
+    let runOver = false;
+    const finished: { root: string; files: string[]; report?: TestReport; result?: LateResult }[] = [];
+    const rootRuns = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+    const rootRun = (root: string) => {
+      const key = fileKey(root);
+      let entry = rootRuns.get(key);
+      if (!entry) {
+        let resolve: () => void = () => {};
+        const promise = new Promise<void>((r) => (resolve = r));
+        entry = { promise, resolve };
+        rootRuns.set(key, entry);
+        if (runOver) resolve();
+      }
+      return entry;
+    };
+    const run = this.afterEdit(files, (root, rootFiles, report) => {
+      const result = report ? { files: this.names(rootFiles), at, reports: [report] } : undefined;
+      // a play starting from now on tells it, unless this edit's own answer carries it
+      if (result && session && edit) this.addForPlay(result);
+      if (answered && session) {
+        if (result) this.keepLate(session, result);
+      } else finished.push({ root, files: rootFiles, ...(report ? { report } : {}), ...(result ? { result } : {}) });
+      rootRun(root).resolve();
     });
+    void run
+      .finally(() => {
+        runOver = true;
+        for (const entry of rootRuns.values()) entry.resolve();
+      })
+      .catch(() => {});
     let answer: EditAnswer;
     if (session && edit) {
+      // a play starting while it runs waits for its own project's run, to tell what it finds
+      for (const root of byProject(files).keys()) this.trackInFlight(root, rootRun(root).promise);
       const ended = run.then((r) => ({ r, error: undefined }), (error: unknown) => ({ r: undefined, error }));
       const point = this.deferPoint(edit);
-      let first = await Promise.race([ended, point.promise.then(() => null)]);
+      let first: { r?: EditAnswer; error?: unknown } | null = await Promise.race([ended, point.promise.then(() => null)]);
       point.cancel();
-      // the analysis answered: the answer goes once specs are known to run; while none is (the
-      // reach still going, or a run ahead in the project's queue) the run is waited for, up to the longest wait
+      let deferred: EditAnswer | undefined;
+      let plan: Promise<{ root: string; files: string[]; playTests: boolean }[]> = Promise.resolve([]);
       if (!first) {
-        let timer: NodeJS.Timeout | undefined;
-        const max = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), Math.max(0, (this.options.maxWaitMs ?? EDIT_MAX_WAIT_MS) - (Date.now() - at)))));
-        first = await Promise.race([ended, found, max]);
-        clearTimeout(timer);
+        const maxWait = this.options.maxWaitMs ?? EDIT_MAX_WAIT_MS;
+        const left = () => Math.max(0, maxWait - (Date.now() - at));
+        // what the edit reaches, asked outside the project's queue (a run ahead never holds it), and only now: most runs end first
+        plan = this.editPlan(files);
+        const counts = new Map<string, number>();
+        const reached = plan.then((p) => this.reachCount(p, counts)).catch(() => -1);
+        const limit = timeout(left());
+        const next = await Promise.race([ended, reached, limit.promise]);
+        limit.cancel();
+        if (typeof next === "object") first = next;
+        // no spec reaches the edit: nothing to wait for (what the run says anyway is kept)
+        else if (next === 0) deferred = { reports: [] };
+        // a play must tell it in every project the edit reaches (all of them, when the reach could not say)
+        else {
+          // projects whose run ended already go in this answer: no play needs to tell them
+          const verdict = await this.within(
+            plan.then((p) => {
+              const open = p.filter((e) => !finished.some((f) => fileKey(f.root) === fileKey(e.root)) && (!(typeof next === "number" && next > 0) || (counts.get(fileKey(e.root)) ?? 0) > 0));
+              return !open.length ? "none" : open.every((e) => e.playTests) ? "tell" : "wait";
+            }),
+            left(),
+            "wait" as const,
+          );
+          if (verdict === "none") deferred = { reports: [] };
+          else if (verdict === "tell") {
+            // the reach could not say (it failed, or took the longest wait): what the run finds, if anything, comes later
+            deferred = { reports: [], deferred: true, ...(next === "max" || next < 0 ? { waiting: true } : {}) };
+          } else {
+            // nowhere to tell a late red spec but the next edit: wait as before, answering before the hook's own limit
+            const last = timeout(left());
+            const then = await Promise.race([ended, last.promise]);
+            last.cancel();
+            if (typeof then === "object") first = then;
+            else deferred = { reports: [], deferred: true, afterMs: maxWait, ...(next === "max" || next < 0 ? { waiting: true } : {}) };
+          }
+        }
       }
       if (first) {
         // a run that failed before the answer went fails the answer, as without a session
@@ -236,21 +435,112 @@ export class HubTests {
           this.keepLate(session, { files: this.names(files), at, reports: answer.reports });
           return answer;
         }
+        this.dropForPlay(finished.map((f) => f.result));
       } else {
-        // past the longest wait with no spec found yet: what the run finds, if anything, comes later
-        answer = { reports: [], deferred: true, ...(running ? {} : { waiting: true }) };
-        void run.then(
-          (r) => {
-            // an edit no spec reaches has nothing to say later either
-            if (r.reports.length) this.keepLate(session, { files: this.names(files), at, reports: r.reports });
-          },
-          (error) => this.keepLate(session, { files: this.names(files), at, reports: [lateError(files, error)] }),
-        );
+        // projects that ended before the answer goes are in it; the others are kept one by one as they end
+        answer = { ...deferred!, reports: [...deferred!.reports, ...finished.flatMap((f) => (f.report ? [f.report] : []))] };
+        answered = true;
+        // the hook gave up already: what ended before goes with the next edit instead
+        if (request.open && !request.open()) {
+          for (const f of finished) if (f.result) this.keepLate(session, f.result);
+        } else this.dropForPlay(finished.map((f) => f.result));
+        run.catch((error) => this.keepLate(session, { files: this.names(files), at, reports: [lateError(files, error)] }));
       }
     } else answer = await run;
     // taken only while the answer can still reach the hook: one that gave up leaves them for the next
     const late = request.open && !request.open() ? { results: [], dropped: 0 } : this.takeLate(session);
     return { ...answer, ...(late.results.length ? { late: late.results } : {}), ...(late.dropped ? { lateDropped: late.dropped } : {}) };
+  }
+
+  /** The projects an edit's specs run in here (this hub's, the setting on, with specs), each with its files and whether a play's start warns */
+  private async editPlan(files: string[]): Promise<{ root: string; files: string[]; playTests: boolean }[]> {
+    const out: { root: string; files: string[]; playTests: boolean }[] = [];
+    for (const [root, mine] of byProject(files)) {
+      const owner = await this.options.owner(root);
+      if (!owner.mine || !this.options.enabled("tests", owner.placeId) || !hasSpecs(root)) continue;
+      out.push({ root, files: mine, playTests: !!owner.placeId && this.options.enabled("playTests", owner.placeId) });
+    }
+    return out;
+  }
+
+  /** How many specs an edit reaches: the specs it edited, and those its other files reach (the analysis thread) */
+  private async reachCount(plan: { root: string; files: string[] }[], counts?: Map<string, number>): Promise<number> {
+    let count = 0;
+    for (const { root, files } of plan) {
+      const all = new Set(findSpecs(root).map((s) => fileKey(path.resolve(s.file))));
+      const chosen = new Set(files.map((f) => fileKey(path.resolve(f))).filter((k) => all.has(k)));
+      const others = files.filter((f) => !all.has(fileKey(path.resolve(f))));
+      if (others.length) {
+        for (const s of await this.options.analysis.reach({ root, files: others, placeFolders: this.folders() })) {
+          const key = fileKey(path.resolve(s));
+          if (all.has(key)) chosen.add(key);
+        }
+      }
+      count += chosen.size;
+      counts?.set(fileKey(root), chosen.size);
+    }
+    return count;
+  }
+
+  /** Runs whose edit's answer went before them, by project: a play's start waits for them */
+  private readonly inFlight = new Map<string, { root: string; runs: Set<Promise<unknown>> }>();
+
+  private trackInFlight(root: string, run: Promise<unknown>): void {
+    const key = fileKey(root);
+    const entry = this.inFlight.get(key) ?? { root, runs: new Set() };
+    entry.runs.add(run);
+    this.inFlight.set(key, entry);
+    void run.finally(() => {
+      entry.runs.delete(run);
+      if (!entry.runs.size && this.inFlight.get(key) === entry) this.inFlight.delete(key);
+    });
+  }
+
+  /** Late reports a play already told, or ran again: a later play does not tell them again (the sessions' next edits still do) */
+  private readonly toldAtPlay = new WeakSet<TestReport>();
+
+  /**
+   * Every session's late results with a failure in this play's project (its folder, or, for the
+   * place's own play, any worktree of the place), once the runs still going there ended. A spec the
+   * play ran again is told by its own report instead. Each is told at one play; they stay for the
+   * sessions' next edits
+   */
+  private async lateFailures(placeId: string, root: string, ranAgain: Set<string>, placePlay: boolean, waitMs: number, playReport?: TestReport): Promise<{ late: LateResult[]; running: boolean; told: TestReport[] }> {
+    const playStarted = playReport ? this.startedOf.get(playReport) : undefined;
+    const key = fileKey(root);
+    const places = new Map<string, string | undefined>();
+    const placeOfRoot = async (r: string) => {
+      const k = fileKey(r);
+      if (!places.has(k)) places.set(k, this.options.placeOf ? this.options.placeOf(r) : (await this.options.owner(r).catch(() => ({ placeId: undefined }))).placeId);
+      return places.get(k);
+    };
+    const here = async (r: string) => fileKey(r) === key || (placePlay && (await placeOfRoot(r)) === placeId);
+    // only this play's own runs: another game's specs never hold its start
+    const waits: Promise<unknown>[] = [];
+    for (const [k, entry] of this.inFlight) if (k === key || (await here(entry.root))) waits.push(...entry.runs);
+    // never long: a run still going then is told at the next play, or with its session's next edit, and the play says so
+    const settled = waits.length ? await this.within(Promise.allSettled(waits).then(() => true), waitMs, false) : true;
+    const out: LateResult[] = [];
+    const told: TestReport[] = [];
+    const now = Date.now();
+    for (const r of this.forPlay) {
+      if (now - r.at > LATE_KEEP_MS) continue;
+      const reports: TestReport[] = [];
+      for (const rep of r.reports) {
+        if (this.toldAtPlay.has(rep) || !(await here(rep.root))) continue;
+        // the play's own report (a pending run it shared): told by the report, not again as late
+        if (rep === playReport) {
+          told.push(rep);
+          continue;
+        }
+        // told by this play (this list, or its own run of the same specs) once its answer goes out
+        told.push(rep);
+        const still = this.stillFailing(rep, r.at, ranAgain, key, playStarted);
+        if (still) reports.push(still);
+      }
+      if (reports.length) out.push({ ...r, reports });
+    }
+    return { late: out, running: !settled, told };
   }
 
   /** An edit's files as the AI knows them: from their project's folder */
@@ -261,43 +551,180 @@ export class HubTests {
     });
   }
 
-  /** After an AI's edit: per project, the specs the edited files reach; nothing when none does. onReach: how many each project's run found */
-  async afterEdit(files: string[], onReach?: (specs: number) => void): Promise<{ disabled?: boolean; reports: TestReport[] }> {
-    const byRoot = new Map<string, string[]>();
-    for (const f of files) {
-      if (!/\.luau?$/i.test(f) || !fs.existsSync(f)) continue;
-      const root = projectRoot(f);
-      if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), path.resolve(f)]);
+  /** A promise's value, or the fallback once ms passed */
+  private async within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+    const limit = timeout(ms);
+    try {
+      return await Promise.race([promise.catch(() => fallback), limit.promise.then(() => fallback)]);
+    } finally {
+      limit.cancel();
     }
-    const reports: TestReport[] = [];
+  }
+
+  /** After an AI's edit: per project, the specs the edited files reach; nothing when none does. onRoot: each project's run as it ends */
+  async afterEdit(files: string[], onRoot?: (root: string, files: string[], report?: TestReport) => void): Promise<{ disabled?: boolean; reports: TestReport[] }> {
+    const byRoot = byProject(files);
     let ran = false;
-    for (const [root, mine] of byRoot) {
-      // a project of the other flavor's place is reviewed by its hub, not here
-      const owner = await this.options.owner(root);
-      if (!owner.mine || !this.options.enabled("tests", owner.placeId)) continue;
-      ran = true;
-      if (!hasSpecs(root)) continue;
-      const report = await this.execute(root, mine, undefined, undefined, onReach);
-      // an edit no spec reaches has nothing to say
-      if (report.rows.length || report.error) reports.push(report);
-    }
+    // each project at once (their queues are separate): one game's specs never hold another's
+    const each = await Promise.all(
+      [...byRoot].map(async ([root, mine]) => {
+        let report: TestReport | undefined;
+        try {
+          // a project of the other flavor's place is reviewed by its hub, not here
+          const owner = await this.options.owner(root);
+          if (owner.mine && this.options.enabled("tests", owner.placeId)) {
+            ran = true;
+            if (hasSpecs(root)) report = await this.execute(root, mine);
+          }
+        } catch (error) {
+          // one project failing says so, and never cuts the others' runs short
+          report = lateError(mine, error);
+          // marked like a run's own report, so a later run of the same files clears it
+          this.startedOf.set(report, Date.now());
+          this.runKeyOf.set(report, runKeyFor(root, mine));
+        }
+        // an edit no spec reaches has nothing to say
+        const says = !!report && (report.rows.length > 0 || !!report.error);
+        onRoot?.(root, mine, says ? report : undefined);
+        return says ? report : undefined;
+      }),
+    );
+    const reports = each.filter((r): r is TestReport => !!r);
     return { ...(byRoot.size && !ran ? { disabled: true } : {}), reports };
   }
 
-  /** Manual runs stay complete. A play checks the worktree diff, or local edits in the synced folder. */
-  async beforePlay(placeId: string, folder?: string): Promise<{ disabled?: boolean; report?: TestReport }> {
+  /** A play's run, shared with one of the same files still pending: plays whose client gave up never pile up runs */
+  private readonly playRuns = new Map<string, Promise<TestReport>>();
+
+  private playRun(root: string, files?: string[]): Promise<TestReport> {
+    const key = [fileKey(root), ...(files ?? ["*"]).map((f) => fileKey(path.resolve(root, f))).sort()].join("|");
+    const pending = this.playRuns.get(key);
+    if (pending) return pending;
+    // shared only until it starts: from then on it reads the disk, and a later play runs what is there then
+    const run = this.execute(root, files, undefined, undefined, () => {
+      if (this.playRuns.get(key) === run) this.playRuns.delete(key);
+    }).catch((error: unknown) => {
+      // marked like a run's own report, so a later run of the same files clears it
+      const failed = errorReport(root, error);
+      this.startedOf.set(failed, Date.now());
+      this.runKeyOf.set(failed, runKeyFor(root, files));
+      return failed;
+    });
+    this.playRuns.set(key, run);
+    void run.finally(() => {
+      if (this.playRuns.get(key) === run) this.playRuns.delete(key);
+    });
+    return run;
+  }
+
+  /**
+   * Manual runs stay complete. A play checks the worktree diff, or local edits in the synced
+   * folder, and tells the failures of edits whose answer went before their specs ended (even
+   * committed since: a play is where a red spec after a turn's last edit is told)
+   */
+  async beforePlay(placeId: string, folder?: string, open?: () => boolean): Promise<{ disabled?: boolean; report?: TestReport; late?: LateResult[]; lateDropped?: number; lateRunning?: boolean }> {
     if (!this.options.enabled("playTests", placeId)) return { disabled: true };
+    // the client waits 10 s for this answer: the late failures' wait ends before that, from now
+    const playAt = Date.now();
+    const deadline = playAt + PLAY_LATE_WAIT_MS;
     const synced = this.options.places()[placeId]?.folder;
     const root = folder ?? synced;
-    if (!root || !hasSpecs(root)) return {};
-    const files = synced ? await playTestFiles(root, synced) : null;
-    if (files?.length === 0) return {};
-    return { report: await this.execute(root, files ?? undefined) };
+    if (!root) return {};
+    let report: TestReport | undefined;
+    let playRunning = false;
+    // a folder with no specs runs nothing, and still tells its worktrees' late failures
+    if (hasSpecs(root)) {
+      // finding the play's files counts in the same wait (a slow git answers as still running)
+      // (a diff that fails: every spec, as with no synced folder)
+      const finding = synced ? playTestFiles(root, synced).then((f) => ({ f }), () => ({ f: null as string[] | null })) : Promise.resolve({ f: null as string[] | null });
+      const found = await this.within(finding, Math.max(0, deadline - Date.now()), undefined);
+      if (!found) {
+        playRunning = true;
+        // the run goes on after the answer, and the next play tells what it finds
+        void finding.then(({ f }) => (f?.length === 0 ? undefined : this.playRun(root, f ?? undefined))).then((r) => r && this.addForPlay({ files: [], at: playAt, reports: [r], play: true }));
+      }
+      const files = found ? found.f : [];
+      if (files?.length !== 0) {
+        // behind an edit's run in the queue, or long: the answer says the specs were still running, before the client gives up
+        const run = this.playRun(root, files ?? undefined);
+        report = await this.within(run, Math.max(0, deadline - Date.now()), undefined);
+        playRunning = !report;
+        // past the wait: its failures are told at the next play
+        if (playRunning) void run.then((r) => this.addForPlay({ files: [], at: playAt, reports: [r], play: true }));
+      }
+    }
+    const placePlay = !folder || (!!synced && fileKey(folder) === fileKey(synced));
+    // a play's run that failed part way ran nothing for sure: its rows clear no older failure
+    const ranAgain = new Set(report && !report.error ? report.rows.map((t) => t.spec) : []);
+    const { late, running, told } = await this.lateFailures(placeId, root, ranAgain, placePlay, Math.max(0, deadline - Date.now()), report);
+    // the play's client gave up already (it waits 10 s): nothing counts as told, and this play's own failures go to the next one
+    if (open && !open()) {
+      if (report) this.addForPlay({ files: [], at: playAt, reports: [report], play: true });
+      return {};
+    }
+    for (const rep of told) this.toldAtPlay.add(rep);
+    // the play's list dropped some of this play's projects past its size: said once
+    let dropped = 0;
+    for (const [k, entry] of this.forPlayDropped) {
+      if (k !== fileKey(root) && !(placePlay && this.options.placeOf?.(entry.root) === placeId)) continue;
+      // the ones a later run has not cleared since
+      // only within a late result's life, like the results themselves
+      const now = Date.now();
+      dropped += entry.dropped.filter((d) => now - d.at <= LATE_KEEP_MS && this.stillFailing(d.rep, d.at)).length + [...entry.more].reduce((n, [minute, count]) => n + (now - minute * 60_000 <= LATE_KEEP_MS ? count : 0), 0);
+      this.forPlayDropped.delete(k);
+    }
+    return { ...(report ? { report } : {}), ...(late.length ? { late } : {}), ...(dropped ? { lateDropped: dropped } : {}), ...(running || playRunning ? { lateRunning: true } : {}) };
   }
 
   stop(): void {
     this.pool.stop();
   }
+}
+
+/** Set again at the end of the map's order, so the oldest marks are the first a trim removes */
+function renew<V>(index: Map<string, V>, key: string, value: V): void {
+  index.delete(key);
+  index.set(key, value);
+}
+
+/** An index past 2048 entries: those older than a late result keeps go, then the oldest */
+function trim<V>(index: Map<string, V>, at: (v: V) => number): void {
+  if (index.size <= 2048) return;
+  const now = Date.now();
+  for (const [k, v] of index) if (now - at(v) > LATE_KEEP_MS) index.delete(k);
+  for (const k of index.keys()) {
+    if (index.size <= 2048) break;
+    index.delete(k);
+  }
+}
+
+/** One test of one spec in one project */
+const passKey = (rootKey: string, t: { spec: string; test: string | null }) => `${rootKey}|${t.spec}|${t.test ?? ""}`;
+
+/** A timer to race, cancelled once the race is over */
+function timeout(ms: number): { promise: Promise<"max">; cancel: () => void } {
+  let timer: NodeJS.Timeout | undefined;
+  const promise = new Promise<"max">((resolve) => (timer = setTimeout(() => resolve("max"), ms)));
+  return { promise, cancel: () => clearTimeout(timer) };
+}
+
+/** An edit's Luau files that exist, by project folder */
+function byProject(files: string[]): Map<string, string[]> {
+  const byRoot = new Map<string, string[]>();
+  for (const f of files) {
+    if (!/\.luau?$/i.test(f) || !fs.existsSync(f)) continue;
+    const root = projectRoot(f);
+    if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), path.resolve(f)]);
+  }
+  return byRoot;
+}
+
+/** What a run ran: its project, then its files, or * for every spec */
+const runKeyFor = (root: string, files?: string[]) => `${fileKey(root)}|${files?.length ? files.map((f) => fileKey(path.resolve(root, f))).sort().join("|") : "*"}`;
+
+/** A run that failed, as a report the AI reads */
+function errorReport(root: string, error: unknown): TestReport {
+  return { root, rows: [], stats: { passed: 0, failed: 0, notRun: 0, specs: 0, ms: 0, tree: "" }, error: (error as Error)?.message ?? String(error) };
 }
 
 /** A run that failed after its answer had gone, as a report the AI reads */

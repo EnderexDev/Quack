@@ -1242,3 +1242,53 @@ test("hub review owner: a hub reviews its own places, leaves the other flavor's 
     }
   }
 });
+
+// Item 21, second round (reviewers' repros): a folder registered exactly wins over a guess by
+// repository, and a repository holding several places of one hub stays that hub's
+test("hub review owner: an exact registration beats a guess by repository, and a worktree of a repository with two places is their hub's", { timeout: 60000 }, async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { HubAutomation } = await import("../auto/hubAuto.js");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-owner-repo-"));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { windowsHide: true, stdio: "ignore" });
+  try {
+    // one repository, Game registered in Dev and its sibling folder Live in the Official
+    const mono = path.join(tmp, "Mono");
+    const gameDir = path.join(mono, "Game");
+    const liveDir = path.join(mono, "Live");
+    project(gameDir, { "ReplicatedStorage/Config.luau": CONFIG });
+    project(liveDir, { "ReplicatedStorage/Config.luau": CONFIG });
+    git(mono, "init", "-q");
+    // another repository: its main checkout and one worktree are Dev places, a third worktree is edited
+    const repo = path.join(tmp, "Repo");
+    project(repo, { "ReplicatedStorage/Config.luau": CONFIG });
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+    const sub = path.join(tmp, "Repo-sub");
+    const feat = path.join(tmp, "Repo-feat");
+    git(repo, "worktree", "add", "-q", sub);
+    git(repo, "worktree", "add", "-q", feat);
+    const devPlaces = { "888": { folder: gameDir, name: "Game" }, "201": { folder: repo, name: "Main" }, "202": { folder: sub, name: "Sub" } };
+    const officialPlaces = { "999": { folder: liveDir, name: "Live" } };
+    const service = { run: async () => ({ findings: [], elsewhere: [] }) } as any;
+    const dev = new HubAutomation({ settingsFile: path.join(tmp, "automation-dev.json"), places: () => devPlaces, service, log: () => {}, otherFlavor: { self: "dev", places: () => officialPlaces, alive: async () => true } });
+    const official = new HubAutomation({ settingsFile: path.join(tmp, "automation.json"), places: () => officialPlaces, service, log: () => {}, otherFlavor: { self: "official", places: () => devPlaces, alive: async () => true } });
+    assert.deepEqual(await dev.reviewOwner(gameDir), { mine: true, placeId: "888" });
+    assert.deepEqual(await official.reviewOwner(gameDir), { mine: false }, "Game is Dev's by its own folder, not a worktree of Live's repository");
+    assert.deepEqual(await official.reviewOwner(liveDir), { mine: true, placeId: "999" });
+    assert.deepEqual(await dev.reviewOwner(feat), { mine: true }, "a worktree of Dev's two-place repository: Dev's, no one place for its settings");
+    assert.deepEqual(await official.reviewOwner(feat), { mine: false });
+    assert.equal(dev.placeOf(feat), undefined, "placeOf keeps its answer: no single place");
+    // a folder of the repository holding both flavors' places: the Official's alone, like nobody's
+    const loose = path.join(mono, "Loose");
+    project(loose, { "ReplicatedStorage/Config.luau": CONFIG });
+    assert.equal((await dev.reviewOwner(loose)).mine, false);
+    assert.equal((await official.reviewOwner(loose)).mine, true);
+  } finally {
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // a file still held on Windows: the OS temp folder takes it later
+    }
+  }
+});
