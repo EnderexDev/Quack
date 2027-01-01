@@ -1,4 +1,3 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,6 +12,9 @@ import { removeDir } from "./removeDir.js";
 import { saveRegistry } from "../hub/registry.js";
 import { restampPlace, stampedPlace } from "../hub/candidates.js";
 import { readConflict, readLogChunk, readMerges, resolveConflict } from "../hub/api.js";
+import { sideBySide } from "./sideBySide.js";
+
+const test = sideBySide("hub", 4);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonCli = path.join(here, "..", "cli.js");
@@ -119,7 +121,7 @@ test("a malformed request target does not crash the hub", { timeout: 30000 }, as
   });
 });
 
-test("a client that never names its place is cut at the deadline", { timeout: 30000 }, async () => {
+test.alone("a client that never names its place is cut at the deadline", { timeout: 30000 }, async () => {
   await withHub({ "111": "GameA" }, async ({ port }) => {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
     let closedAt = 0;

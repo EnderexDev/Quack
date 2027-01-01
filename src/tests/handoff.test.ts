@@ -1,4 +1,3 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
@@ -13,6 +12,9 @@ import { saveRegistry } from "../hub/registry.js";
 import { readAhead } from "../fs/readAhead.js";
 import { freePort, wait, waitFor } from "./helpers.js";
 import { removeDir } from "./removeDir.js";
+import { sideBySide } from "./sideBySide.js";
+
+const test = sideBySide("handoff", 4);
 
 // A hub restart (an update, `quack restart-hub`) leaves the daemons running: a Studio that went
 // to its daemon directly keeps syncing, and the next hub adopts the daemon.
@@ -204,7 +206,7 @@ test("a daemon built from other code is replaced by a successor, not adopted", {
   }
 });
 
-test("a daemon no hub adopts stops on its own and frees the folder", { timeout: 60000 }, async () => {
+test.alone("a daemon no hub adopts stops on its own and frees the folder", { timeout: 60000 }, async () => {
   const { tmp, folder, registryFile } = setup();
   const port = await freePort();
   process.env.QUACK_HUB_ORPHAN_MS = "1500";
@@ -401,7 +403,7 @@ test("a plugin of another version is turned away without closing the daemon to t
   }
 });
 
-test("after its daemon crashes, the same Studio reconnecting lands on a new daemon at once", { timeout: 60000 }, async () => {
+test.alone("after its daemon crashes, the same Studio reconnecting lands on a new daemon at once", { timeout: 60000 }, async () => {
   const { tmp, registryFile } = setup();
   const port = await freePort();
   const hub = new QuackHub({ port, registryFile, daemonCli, log: () => {} });

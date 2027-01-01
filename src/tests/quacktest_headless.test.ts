@@ -16,8 +16,7 @@ import { reportFailed, reportText } from "../quacktest/report.js";
 
 /**
  * `quack test --headless` with no Studio: a fake Studio and a fake StudioMCP.exe, both real
- * processes, so ending them, losing them and cleaning up after them is tested for real. Loaded by
- * quacktest.test.ts (part of that suite: it sets the cache folder first).
+ * processes, so ending them, losing them and cleaning up after them is tested for real.
  *
  * The fake Studio registers itself in a folder and stays open. The fake MCP server lists that folder,
  * and plays the runner's part (runtime/headless-runner.luau) from the text of the specs in the copy:
@@ -30,6 +29,8 @@ const tmp = (name: string) => {
   made.push(dir);
   return dir;
 };
+// Quack Test's own cache for these tests, never the user's
+process.env.QUACK_TEST_CACHE = tmp("cache");
 process.on("exit", () => {
   for (const dir of made) {
     try {
@@ -513,9 +514,11 @@ test("headless: a run that is killed leaves no Studio for long: the next run end
   const { system: _system, ...plain } = f.options;
   fs.writeFileSync(script, `process.env.QUACK_TEST_CACHE = ${JSON.stringify(process.env.QUACK_TEST_CACHE)};
 const { executeHeadless } = await import(${JSON.stringify(pathToFileURL(path.join(here, "..", "quacktest", "headless", "run.js")).href)});
-await executeHeadless(${JSON.stringify({ ...plain, testTimeout: 60 })});`);
+// JSON drops the function: without it the run waits 20 s for a sign-in no fake Studio logs, and is killed there
+await executeHeadless({ ...${JSON.stringify({ ...plain, testTimeout: 60 })}, pastSignIn: async () => {} });`);
   const runner = spawn(process.execPath, [script], { stdio: "ignore" });
   for (const until = Date.now() + 20_000; !f.calls().some((c) => String(c.code).includes('"op":"next"')) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(f.calls().some((c) => String(c.code).includes('"op":"next"')), "killed in the middle of a test");
   assert.equal(f.studiosAlive(), 1);
   runner.kill("SIGKILL");
   await new Promise((r) => runner.on("exit", r));

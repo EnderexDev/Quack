@@ -1,4 +1,3 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,6 +16,9 @@ import { analyzeProject } from "../analyze/analyze.js";
 import { fileKey } from "../analyze/tree.js";
 import { editedFiles, reviewAnswer, reviewOutput } from "../control/review.js";
 import { call, freePort, wait, waitFor as waitUpTo } from "./helpers.js";
+import { sideBySide } from "./sideBySide.js";
+
+const test = sideBySide("automation", 4);
 
 // What runs on its own (his call, 12/11/26): the review after each AI edit, the panel of each
 // place, through the hub's resident analysis

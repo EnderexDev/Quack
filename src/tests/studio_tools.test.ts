@@ -1,4 +1,3 @@
-import test from "node:test";
 import { numbersOnly } from "../util/luauNumbers.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -16,6 +15,9 @@ import { encodePng, halve, sheet } from "../util/png.js";
 import { readRoblox } from "../util/rbxl.js";
 import { wait, waitFor as waitUpTo } from "./helpers.js";
 import { buildRoblox, chunk as rbxChunk, samplePlace } from "./rbxlFixture.js";
+import { sideBySide } from "./sideBySide.js";
+
+const test = sideBySide("studio tools", 4);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const version = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "package.json"), "utf8")).version;
@@ -187,7 +189,7 @@ test("an exec that times out names the cause: an edit-mode plugin that never ans
   }
 });
 
-test("a play socket that never says hello is an older plugin, and a peer leaving fails its call at once", { timeout: 20000 }, async () => {
+test.alone("a play socket that never says hello is an older plugin, and a peer leaving fails its call at once", { timeout: 20000 }, async () => {
   const d = await daemon();
   try {
     const edit = await editStudio(d.url, () => ({}));
@@ -620,7 +622,7 @@ test("click: the play client gets the button's path and the method, refusals nam
   }
 });
 
-test("wait_for: code is retried until it turns truthy, errors count as not yet, the deadline answers the last try", { timeout: 20000 }, async () => {
+test.alone("wait_for: code is retried until it turns truthy, errors count as not yet, the deadline answers the last try", { timeout: 20000 }, async () => {
   const d = await daemon();
   try {
     const edit = await editStudio(d.url, () => ({}));
@@ -680,7 +682,7 @@ test("wait_for: code is retried until it turns truthy, errors count as not yet, 
   }
 });
 
-test("wait_for: a pattern wakes on the output line itself, and a cursor reaches lines from before the call", { timeout: 20000 }, async () => {
+test.alone("wait_for: a pattern wakes on the output line itself, and a cursor reaches lines from before the call", { timeout: 20000 }, async () => {
   const d = await daemon();
   try {
     const edit = await editStudio(d.url, () => ({}));
@@ -1642,7 +1644,7 @@ test("devices: the simulator goes to each device, a screenshot of each, one pict
   }
 });
 
-test("profile: save runs the prelude's __quackSaveProfile and keeps its JSON, restore sends it back; without the functions it says what to add", { timeout: 20000 }, async () => {
+test.alone("profile: save runs the prelude's __quackSaveProfile and keeps its JSON, restore sends it back; without the functions it says what to add", { timeout: 20000 }, async () => {
   const preludeDir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-profile-"));
   const d = await daemon({ preludeDir });
   try {
@@ -1671,7 +1673,7 @@ test("profile: save runs the prelude's __quackSaveProfile and keeps its JSON, re
   }
 });
 
-test("profile: a restore too big for one Source goes in pieces under 200 000 characters, joined in _G and cleared after", { timeout: 30000 }, async () => {
+test.alone("profile: a restore too big for one Source goes in pieces under 200 000 characters, joined in _G and cleared after", { timeout: 30000 }, async () => {
   const preludeDir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-profile-big-"));
   const prelude = "local function __quackSaveProfile(p) return {} end\nlocal function __quackRestoreProfile(p, d) end\n";
   fs.writeFileSync(path.join(preludeDir, "server.luau"), prelude);

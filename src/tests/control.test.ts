@@ -1,4 +1,3 @@
-import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -19,6 +18,9 @@ import { saveRegistry } from "../hub/registry.js";
 import { Vault } from "../cloud/vault.js";
 import { fakeDpapi, freePort, mcpClient, runCli, wait, waitFor } from "./helpers.js";
 import { buildRoblox, samplePlace } from "./rbxlFixture.js";
+import { sideBySide } from "./sideBySide.js";
+
+const test = sideBySide("control", 3);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonCli = path.join(here, "..", "cli.js");
@@ -262,7 +264,7 @@ test("two places synced from one repository: a worktree of it names both and ask
   }
 });
 
-test("a place left out: a worktree nested in the synced checkout, a git hook's GIT_DIR, another repository, and how a live read says it picked", { timeout: 60000 }, async () => {
+test.alone("a place left out: a worktree nested in the synced checkout, a git hook's GIT_DIR, another repository, and how a live read says it picked", { timeout: 60000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "quack-worktree-"));
   /** runControl against a hub that only answers /api/state with `places`; the place a merges read asked for */
   const run = async (argv: string[], cwd: string, places: object[], extra: Partial<ControlContext> = {}) => {
@@ -384,7 +386,7 @@ test("a place left out: a worktree nested in the synced checkout, a git hook's G
   }
 });
 
-test("wait --idle returns only once Studio stopped sending, and pings do not count as syncing", { timeout: 60000 }, async () => {
+test.alone("wait --idle returns only once Studio stopped sending, and pings do not count as syncing", { timeout: 60000 }, async () => {
   await withHub(async ({ port }) => {
     const studio = fakeStudio(port, 111, "AlphaScript");
     const run = control(port);
@@ -631,7 +633,7 @@ test("restart-hub sees a hub replaced between two of its polls", { timeout: 3000
   }
 });
 
-test("Quack Test before a play: playtest start and the MCP solo_playtest carry its warning after the play's answer, and a stuck run never holds it", { timeout: 60000 }, async () => {
+test.alone("Quack Test before a play: playtest start and the MCP solo_playtest carry its warning after the play's answer, and a stuck run never holds it", { timeout: 60000 }, async () => {
   // a hub that starts plays at once and answers /api/test for the play as told
   let testAnswer: () => Promise<object> = async () => ({});
   const played: string[] = [];
@@ -868,7 +870,7 @@ test("mcp: no hub running is a tool error that says so, and the real command spe
   assert.equal(messages.find((m) => m.id === 2).result.tools.length, 7 + STUDIO_TOOLS.length);
 });
 
-test("Quack's guard refuses the vault, the approval token, DPAPI, the vault's code and automating the app, and nothing else", () => {
+test.alone("Quack's guard refuses the vault, the approval token, DPAPI, the vault's code and automating the app, and nothing else", () => {
   const blocked: [string, Record<string, unknown>][] = [
     ["Bash", { command: "cat %APPDATA%/quack/open-cloud.key" }],
     ["PowerShell", { command: "Get-Content $env:APPDATA\\quack\\open-cloud.key" }],
@@ -1496,7 +1498,7 @@ test("connect-ai sets up Muse: the MCP through its CLI, the guard as a plugin it
   }
 });
 
-test("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex-* and T3 Code's providers, named by app and proxy", { timeout: 60000, skip: process.platform !== "win32" }, async () => {
+test.alone("connect-ai reaches every config folder: the default, ~/.claude-*, ~/.codex-* and T3 Code's providers, named by app and proxy", { timeout: 60000, skip: process.platform !== "win32" }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "quack-homes-"));
   const savedDir = process.env.CLAUDE_CONFIG_DIR;
   try {

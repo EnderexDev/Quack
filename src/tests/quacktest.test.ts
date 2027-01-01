@@ -718,8 +718,6 @@ async function gone(pid: number): Promise<boolean> {
   return false;
 }
 
-// quack test --headless, with a fake Studio (its own file; it uses the cache folder set above)
-await import("./quacktest_headless.js");
 
 test("the stores take a DataStoreSetOptions with its metadata, and a sorted map's range honours sort keys", async (t) => {
   if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");

@@ -1,9 +1,9 @@
-import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { verdictText } from "../control/commands.js";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
@@ -16,6 +16,9 @@ import { collectionMs, PlaceQueue, queueDir, type StudioPort, type Verdict } fro
 import { DEFAULT_SETTINGS, effectiveSettings, loadSettings, readGameConfig, saveSettings, type QueueSettings } from "../queue/settings.js";
 import { call as api, endQueue, freePort, wait } from "./helpers.js";
 import { removeDir } from "./removeDir.js";
+import { sideBySide } from "./sideBySide.js";
+
+const test = sideBySide("queue", 3);
 
 test("the verdict distinguishes a completed job that skipped all its checks", () => {
   const job = { name: "profile", pass: true, phases: { check: { checks: [] } } };
@@ -24,7 +27,7 @@ test("the verdict distinguishes a completed job that skipped all its checks", ()
   assert.match(verdictText({ ...job, phases: { client: { checks: [{ ok: true }] } } }), /^PASS  profile/);
 });
 
-test("worktree jobs and play tests include committed, staged and open changes", async () => {
+test.alone("worktree jobs and play tests include committed, staged and open changes", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "queue-diff-"));
   const game = path.join(tmp, "game"), branch = path.join(tmp, "branch");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd, stdio: "pipe" });
@@ -501,12 +504,13 @@ const REFUSAL = "Failed to start the test because a previous one is still in pro
 const FAST = { windowMs: 30, tickMs: 5, lockRetryMs: 20, syncWaitMs: 100, startRetryMs: 300, phaseTimeoutMs: 2000, capPlayMs: 100, stuckSlackMs: 500 };
 const FAST_SETTINGS: QueueSettings = { ...DEFAULT_SETTINGS, lingerSec: 0.3, holdSec: 0.6, readySec: 0.3, infraWaitSec: [0.05, 0.1], infraTries: 3 };
 
-function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", ["-C", cwd, ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString();
+/** Never the synchronous call: it would stop the clocks of the tests running beside this one */
+async function git(cwd: string, ...args: string[]) {
+  return (await promisify(execFile)("git", ["-C", cwd, ...args])).stdout;
 }
 
 /** A synced folder with two scripts and its sourcemap, a git repo with worktrees wtA (changes A) and wtB (changes B) */
-function makeGame(withWorktrees = false) {
+async function makeGame(withWorktrees = false) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-queue-"));
   const folder = path.join(tmp, "Game");
   fs.mkdirSync(path.join(folder, "sync", "ServerStorage"), { recursive: true });
@@ -532,18 +536,18 @@ function makeGame(withWorktrees = false) {
   const wt: Record<string, string> = {};
   if (withWorktrees) {
     fs.writeFileSync(path.join(folder, ".gitignore"), ".quack/\n");
-    git(folder, "init", "-q", "-b", "main");
-    git(folder, "config", "user.email", "t@t");
-    git(folder, "config", "user.name", "t");
-    git(folder, "add", "-A");
-    git(folder, "commit", "-q", "-m", "1");
+    await git(folder, "init", "-q", "-b", "main");
+    await git(folder, "config", "user.email", "t@t");
+    await git(folder, "config", "user.name", "t");
+    await git(folder, "add", "-A");
+    await git(folder, "commit", "-q", "-m", "1");
     for (const [name, file] of [
       ["wtA", "A"],
       ["wtB", "B"],
       ["wtC", "A"],
     ]) {
       wt[name] = path.join(tmp, name);
-      git(folder, "worktree", "add", "-q", "-b", name, wt[name]);
+      await git(folder, "worktree", "add", "-q", "-b", name, wt[name]);
       fs.writeFileSync(path.join(wt[name], "sync", "ServerStorage", `${file}.luau`), `return '${name}'\n`);
     }
   }
@@ -592,7 +596,7 @@ test("jobFingerprint: same source and text give the same hash; the source, a fil
 });
 
 test("queue: a file edited while the job runs does not change the fingerprint of what ran", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const file = path.join(folder, "sync", "ServerStorage", "A.luau");
   const { port } = fakeStudio(folder, { onPhase: (phase) => phase === "check" && fs.writeFileSync(file, "return 'edited mid-run'") });
   const { queue } = makeQueue(folder, port);
@@ -612,7 +616,7 @@ const me = { id: "client-1", name: "tester", pid: process.pid };
 const other = { id: "client-2", name: "other", pid: process.pid };
 
 test("queue: jobs that arrive together share one play, a late one joins it, a changed file starts a new one", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
@@ -653,7 +657,7 @@ test("queue: jobs that arrive together share one play, a late one joins it, a ch
 });
 
 test("queue: a failed check is a FAIL with its checks, an error in its own code holds the play for the client's fixed job", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { holdSec: 2, lingerSec: 0.05 });
   try {
@@ -681,7 +685,7 @@ test("queue: a failed check is a FAIL with its checks, an error in its own code 
 });
 
 test("queue: an error naming someone else's module is NOT YOURS and holds nothing", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
@@ -697,7 +701,7 @@ test("queue: an error naming someone else's module is NOT YOURS and holds nothin
 });
 
 test("queue: infra is retried after a wait and answered as infra only after the tries run out", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder, { infraFirst: 1 });
   const { queue } = makeQueue(folder, port);
   try {
@@ -718,7 +722,7 @@ test("queue: infra is retried after a wait and answered as infra only after the 
 });
 
 test("queue: a file Studio does not have is answered at once as infra; readyCheck from the game's file is waited for", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder, { readyAfter: 3 });
   fs.mkdirSync(path.join(folder, ".claude"));
   fs.writeFileSync(path.join(folder, ".claude", "studio-test.json"), JSON.stringify({ readyCheck: "return game.Loaded" }));
@@ -742,7 +746,7 @@ test("queue: a file Studio does not have is answered at once as infra; readyChec
 });
 
 test("queue: a play never ready runs the jobs anyway and says so", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder, { readyAfter: 1e9 });
   const { queue } = makeQueue(folder, port, { readySec: 0.2 });
   try {
@@ -756,7 +760,7 @@ test("queue: a play never ready runs the jobs anyway and says so", { timeout: 30
 });
 
 test("queue: worktrees with disjoint branches share one play; a shared failure runs again alone (sharedRetry all)", { timeout: 60_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
@@ -784,7 +788,7 @@ test("queue: worktrees with disjoint branches share one play; a shared failure r
 });
 
 test("queue: sharedRetry foreign answers a shared failure at once when no module outside the job is named", { timeout: 60_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   fs.mkdirSync(path.join(folder, ".claude"));
   fs.writeFileSync(path.join(folder, ".claude", "studio-test.json"), JSON.stringify({ sharedRetry: "foreign" }));
@@ -803,7 +807,7 @@ test("queue: sharedRetry foreign answers a shared failure at once when no module
 });
 
 test("queue: an exclusive waiter gets Studio after the batch, the runner stops its play and waits", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { lingerSec: 30 });
   try {
@@ -828,7 +832,7 @@ test("queue: an exclusive waiter gets Studio after the batch, the runner stops i
 });
 
 test("queue: a capped client first in line does not freeze the queue while another client waits behind it", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
@@ -863,7 +867,7 @@ test("queue: a capped client first in line does not freeze the queue while anoth
 });
 
 test("queue: a client's process ending drops its waiting jobs (the running one finishes)", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const alive = new Set([111, 222]);
   const { queue } = makeQueue(folder, port, {}, { alive: (pid) => alive.has(pid) });
@@ -884,7 +888,7 @@ test("queue: a client's process ending drops its waiting jobs (the running one f
 });
 
 test("queue: a restart keeps the jobs waiting, the lock and the line, and runs the jobs after", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   const first = makeQueue(folder, port);
   try {
@@ -913,7 +917,7 @@ test("queue: a restart keeps the jobs waiting, the lock and the line, and runs t
 });
 
 test("queue: a play the previous hub left up is adopted by its token and stopped; a play someone started is never touched", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   try {
     // Someone's own play: the runner waits for it, never stops it
@@ -953,7 +957,7 @@ test("queue: a play the previous hub left up is adopted by its token and stopped
 });
 
 test("queue: a hold past the cap while a job waits is ended and the job runs", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { capMin: 0.02 }); // 1.2 s
   try {
@@ -976,7 +980,7 @@ test("queue: a hold past the cap while a job waits is ended and the job runs", {
 });
 
 test("queue: history older than historyDays is pruned, 0 keeps it", async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   try {
     const dir = path.join(folder, ".quack", "queue", "1", "history");
@@ -995,7 +999,7 @@ test("queue: history older than historyDays is pruned, 0 keeps it", async () => 
 // Through the hub's API
 
 test("hub API: capability, settings, the lock and its line, a job kept over a hub restart", { timeout: 60_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const registryFile = path.join(tmp, "hub.json");
   saveRegistry(registryFile, { places: { "555": { folder, name: "Game" } } });
   const daemonCli = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, "$1")), "..", "cli.js");
@@ -1092,7 +1096,7 @@ test("settings: a settings file holding null or a list is replaced on the next s
 });
 
 test("hub queues: a hold asked as an absurd number is kept in range, and the line stays in arrival order", async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const queues = new HubQueues({ registryFile: path.join(tmp, "hub.json"), places: () => ({ "9": { folder } }), port: () => port, log: () => {}, settingsFile: path.join(tmp, "s.json") });
   try {
@@ -1111,7 +1115,7 @@ test("hub queues: a hold asked as an absurd number is kept in range, and the lin
 });
 
 test("queue: a play left up is still adopted when Studio answers only after a moment", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   try {
     const one = makeQueue(folder, port, { lingerSec: 60 });
@@ -1134,7 +1138,7 @@ test("queue: a play left up is still adopted when Studio answers only after a mo
 });
 
 test("hub queues: a job's name from its header is cut to 200 characters", async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const queues = new HubQueues({ registryFile: path.join(tmp, "hub.json"), places: () => ({ "9": { folder } }), port: () => port, log: () => {}, settingsFile: path.join(tmp, "s.json") });
   try {
@@ -1147,7 +1151,7 @@ test("hub queues: a job's name from its header is cut to 200 characters", async 
 });
 
 test("queue: a holder's Studio calls do not rewrite the state file each time; a new holder is written at once", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
@@ -1221,7 +1225,7 @@ test("disk: an instance whose name holds a space is read whole in a traceback", 
 });
 
 test("queue: two places registered with one folder keep separate queues", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   try {
     const one = new PlaceQueue({ placeId: "1", folder, port, settings: () => FAST_SETTINGS, timings: FAST });
@@ -1241,7 +1245,7 @@ test("queue: two places registered with one folder keep separate queues", { time
 });
 
 test("queue: a verdict the disk refuses is still answered from memory", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
@@ -1256,7 +1260,7 @@ test("queue: a verdict the disk refuses is still answered from memory", { timeou
 });
 
 test("queue: a client that holds Studio after a restart owns the play left up: it is never stopped", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   try {
     const one = makeQueue(folder, port, { lingerSec: 60 });
@@ -1275,7 +1279,7 @@ test("queue: a client that holds Studio after a restart owns the play left up: i
 });
 
 test("queue: the day's numbers are read again only when the history grew", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
@@ -1301,18 +1305,18 @@ const pub = (id: string, extra: { commit?: string; pid?: number; level?: Waiter[
 });
 
 test("publish: one publish answers the tickets it covers; a commit not landed is refused; one already shipped is answered at once", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
-    const h1 = git(folder, "rev-parse", "HEAD").trim();
+    const h1 = (await git(folder, "rev-parse", "HEAD")).trim();
     queue.lock.claim({ id: "holder", pid: process.pid }, "solo_playtest");
     const a: any = await queue.publishes.join(pub("a"));
     const b: any = await queue.publishes.join(pub("b", { commit: h1.slice(0, 10) }));
     assert.equal(a.state, "waiting");
     // A commit that lives only in a worktree's branch: Studio holds the synced folder, never that
-    git(wt.wtA, "commit", "-qam", "branch only");
-    const onBranch = git(wt.wtA, "rev-parse", "HEAD").trim();
+    await git(wt.wtA, "commit", "-qam", "branch only");
+    const onBranch = (await git(wt.wtA, "rev-parse", "HEAD")).trim();
     await assert.rejects(queue.publishes.join(pub("c", { commit: onBranch })), /not in the synced checkout's HEAD/);
     await assert.rejects(queue.publishes.join(pub("c", { commit: "nope1234" })), /is not in the synced checkout/);
     await assert.rejects(queue.publishes.join(pub("c", { commit: "--all" })), /is not in the synced checkout/);
@@ -1354,7 +1358,7 @@ test("publish: one publish answers the tickets it covers; a commit not landed is
 });
 
 test("publish: a failed publish covers nobody, and a publisher whose process ends loses Studio: the next ticket publishes", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame(true);
+  const { tmp, folder } = await makeGame(true);
   const { port } = fakeStudio(folder);
   const alive = new Set([1, 2, 3]);
   const { queue } = makeQueue(folder, port, {}, { alive: (pid) => alive.has(pid) });
@@ -1382,7 +1386,7 @@ test("publish: a failed publish covers nobody, and a publisher whose process end
 });
 
 test("publish: the runner stops its lingering play and hands Studio to a ticket", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { lingerSec: 30 });
   try {
@@ -1405,12 +1409,12 @@ test("publish: the runner stops its lingering play and hands Studio to a ticket"
 });
 
 test("publish: the tickets and the publish running survive a hub restart", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame(true);
+  const { tmp, folder } = await makeGame(true);
   const { port } = fakeStudio(folder);
   const first = makeQueue(folder, port);
   const later: ReturnType<typeof makeQueue>[] = [];
   try {
-    const h1 = git(folder, "rev-parse", "HEAD").trim();
+    const h1 = (await git(folder, "rev-parse", "HEAD")).trim();
     const a: any = await first.queue.publishes.join(pub("a"));
     const b: any = await first.queue.publishes.join(pub("b", { commit: h1 }));
     assert.equal(((await first.queue.publishes.claim(a.ticket)) as any).state, "yours");
@@ -1434,11 +1438,11 @@ test("publish: the tickets and the publish running survive a hub restart", { tim
 });
 
 test("publish: a publish that went out after its hold was freed by hand still counts and answers its riders", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame(true);
+  const { tmp, folder } = await makeGame(true);
   const { port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port);
   try {
-    const h1 = git(folder, "rev-parse", "HEAD").trim();
+    const h1 = (await git(folder, "rev-parse", "HEAD")).trim();
     const a: any = await queue.publishes.join(pub("a"));
     const b: any = await queue.publishes.join(pub("b", { commit: h1 }));
     assert.equal(((await queue.publishes.claim(a.ticket)) as any).state, "yours");
@@ -1496,7 +1500,7 @@ function gatedQueue(folder: string, port: StudioPort, git: ReturnType<typeof gat
 }
 
 test("publish review: an answer keeps its own publish after a newer one; a ticket covered while join asked git is answered", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const g = gatedGit();
   const queue = gatedQueue(folder, port, g);
@@ -1535,7 +1539,7 @@ test("publish review: an answer keeps its own publish after a newer one; a ticke
 });
 
 test("publish review: a hold lost while claim asked git is never 'yours'; a rider that left and came back keeps its new place", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const g = gatedGit();
   const queue = gatedQueue(folder, port, g);
@@ -1574,7 +1578,7 @@ test("publish review: a hold lost while claim asked git is never 'yours'; a ride
 });
 
 test("publish review: a ticket whose commit left the synced checkout publishes nothing", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const g = gatedGit();
   const queue = gatedQueue(folder, port, g);
@@ -1593,7 +1597,7 @@ test("publish review: a ticket whose commit left the synced checkout publishes n
 });
 
 test("publish review 2: a request answered at once replaces the client's older one; 'yours' only while Studio is held; no riders for a lost publish", { timeout: 20_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { port } = fakeStudio(folder);
   const g = gatedGit();
   const queue = gatedQueue(folder, port, g);
@@ -1651,7 +1655,7 @@ async function until(what: () => boolean, ms: number, why: () => string): Promis
 }
 
 test("queue: Studio refusing the play start spends no try: the jobs wait with `stuck`, one start per retry for the whole queue, then run", { timeout: 60_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.25, stuckGiveUpMin: 5 });
   try {
@@ -1692,7 +1696,7 @@ test("queue: Studio refusing the play start spends no try: the jobs wait with `s
 });
 
 test("queue: three refusals with infraTries 3 still run the job, with no try spent", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 5, infraTries: 3 });
   try {
@@ -1707,8 +1711,8 @@ test("queue: three refusals with infraTries 3 still run the job, with no try spe
   }
 });
 
-test("queue: refused past stuckGiveUpMin, the jobs that waited are answered as infra once, as not run today", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+test.alone("queue: refused past stuckGiveUpMin, the jobs that waited are answered as infra once, as not run today", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   // 10 min shrunk to 0.6 s
   const { queue, lines } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 0.01 });
@@ -1740,7 +1744,7 @@ test("queue: refused past stuckGiveUpMin, the jobs that waited are answered as i
 });
 
 test("queue: unstick ends the test Studio thinks is running through its play server, and the queue tries at once; with no server it says so", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   // A retry 30 s away: a verdict within seconds proves unstick tried at once
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 30, stuckGiveUpMin: 10 });
@@ -1768,7 +1772,7 @@ test("queue: unstick ends the test Studio thinks is running through its play ser
 });
 
 test("queue: today leaves infra out of jobs and passed; recent lists the day's answers newest first", { timeout: 30_000 }, async () => {
-  const { tmp, folder } = makeGame();
+  const { tmp, folder } = await makeGame();
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { holdSec: 0 });
   try {
@@ -1810,7 +1814,7 @@ test("queue: today leaves infra out of jobs and passed; recent lists the day's a
 });
 
 test("queue: while stuck, another failure (Studio gone) still spends the infra tries and answers", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 5 });
   try {
@@ -1830,8 +1834,8 @@ test("queue: while stuck, another failure (Studio gone) still spends the infra t
 // Review of the stuck queue (14/11/26): the give-up clock measures refusals in a row, per job; a
 // play Quack did not start shows the same banner; a dropped job gets one verdict.
 
-test("queue stuck: a foreign play between refusals starts the refusal clock over, so the next refusal answers nothing", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+test.alone("queue stuck: a foreign play between refusals starts the refusal clock over, so the next refusal answers nothing", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   // 1.8 s of refusals in a row give up; the retry 0.1 s
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 0.03 });
@@ -1859,8 +1863,8 @@ test("queue stuck: a foreign play between refusals starts the refusal clock over
   }
 });
 
-test("queue stuck: a session holding Studio longer than two retries starts the refusal clock over", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+test.alone("queue stuck: a session holding Studio longer than two retries starts the refusal clock over", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 0.03 });
   try {
@@ -1885,8 +1889,8 @@ test("queue stuck: a session holding Studio longer than two retries starts the r
   }
 });
 
-test("queue stuck: a hub down longer than two retries starts the clock over; a stuck kept with no job shows no banner", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+test.alone("queue stuck: a hub down longer than two retries starts the clock over; a stuck kept with no job shows no banner", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const first = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 0.03 });
   let second: ReturnType<typeof makeQueue> | null = null;
@@ -1933,7 +1937,7 @@ test("queue stuck: a hub down longer than two retries starts the clock over; a s
 });
 
 test("queue stuck: the last job dropped ends the stuck state, with its one verdict (dropped)", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const alive = new Set([process.pid, 4242]);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 5 }, { alive: (pid) => alive.has(pid) });
@@ -1953,8 +1957,8 @@ test("queue stuck: the last job dropped ends the stuck state, with its one verdi
   }
 });
 
-test("queue stuck: each job is answered only after it waited stuckGiveUpMin itself", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+test.alone("queue stuck: each job is answered only after it waited stuckGiveUpMin itself", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   // 1.2 s of refusals give up
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 0.02 });
@@ -1977,8 +1981,8 @@ test("queue stuck: each job is answered only after it waited stuckGiveUpMin itse
   }
 });
 
-test("queue stuck: a play Quack did not start (Local Server test) shows as stuck foreign-play, never answers jobs, and unstick ends it", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+test.alone("queue stuck: a play Quack did not start (Local Server test) shows as stuck foreign-play, never answers jobs, and unstick ends it", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 0.01 });
   try {
@@ -2023,7 +2027,7 @@ function historyRows(folder: string): Record<string, any>[] {
 }
 
 test("queue stuck: a foreign play is watched without the lock: no grant row per look, a session gets Studio, its end is seen at once", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 5 });
   try {
@@ -2058,8 +2062,8 @@ test("queue stuck: a foreign play is watched without the lock: no grant row per 
   }
 });
 
-test("queue stuck: a job given up says the refusals it waited through, not the whole streak's", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+test.alone("queue stuck: a job given up says the refusals it waited through, not the whole streak's", { timeout: 30_000 }, async () => {
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   // 1.2 s of refusals give up; one start every 0.1 s
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.1, stuckGiveUpMin: 0.02 });
@@ -2090,7 +2094,7 @@ test("queue stuck: a job given up says the refusals it waited through, not the w
 });
 
 test("queue: a job dropped while its play starts gets no second verdict, and is not counted as not run", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const alive = new Set([process.pid, 4242, 4343]);
   const { queue } = makeQueue(folder, port, { infraTries: 1 }, { alive: (pid) => alive.has(pid) });
@@ -2143,7 +2147,7 @@ test("queue lock: re-claiming as the current holder clears its stale waiter entr
 });
 
 test("queue: failed 0-job batch does not lift active cap, and second fresh job does not reuse a held play", { timeout: 30_000 }, async () => {
-  const { tmp, folder, wt } = makeGame(true);
+  const { tmp, folder, wt } = await makeGame(true);
   const { s, port } = fakeStudio(folder);
   const { queue } = makeQueue(folder, port, { stuckRetrySec: 0.2, stuckGiveUpMin: 5, holdSec: 30 });
   try {
