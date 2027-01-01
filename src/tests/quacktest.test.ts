@@ -895,13 +895,18 @@ return { ["ok"] = function() expect(require(RS.Mix).v).toBe(require(RS.Mix).v) e
     assert.match(noPlay.value, /tests\/SlowSpec\.luau:3  failed  slow: expected 1 \(number\) to be 99/);
     assert.doesNotMatch(noPlay.value, /still running/);
     assert.ok(noPlay.ms > 1500, `waited for the spec: ${noPlay.ms} ms`);
-    // a spec longer than the longest wait: the answer goes before the hook's own limit, and the result with the next edit
+    // the hub's own longest wait never cuts it short: only the hook's limit does, as before
     const tests = hub.tests as any;
-    tests.options.maxWaitMs = 800;
-    const long = await timed(() => hook("A2", { file_path: slow }));
+    tests.options.maxWaitMs = 300;
+    assert.match(await hook("A1", { file_path: slow }), /tests\/SlowSpec\.luau:3  failed/);
+    tests.options.maxWaitMs = 5000;
+    // the hook gives up first (its 8 s, here 0.8 s): it says so, and the result comes with the session's next edit
+    const long = await timed(async () => {
+      const out = await reviewAnswer(JSON.stringify({ session_id: "A2", tool_input: { file_path: slow } }), { client: "claude", port, testsWaitMs: 800 });
+      return out ? (JSON.parse(out).hookSpecificOutput.additionalContext as string) : "";
+    });
     assert.match(long.value, /Quack Test was still running the specs this edit reaches after 1 s: their result comes with the answer to a later edit of yours/);
     assert.ok(long.ms < 1500, `${long.ms} ms`);
-    tests.options.maxWaitMs = 5000;
     await settle();
     assert.match(await hook("A2", { file_path: lone }), /finished after the answer to your edit of sync\/ReplicatedStorage\/Slow\.luau[^]*?expected 1 \(number\) to be 99/);
     await post(port, "/api/automation", { placeId: "889", values: { playTests: null } });
@@ -983,6 +988,23 @@ return { ["ok"] = function() expect(require(RS.Mix).v).toBe(require(RS.Mix).v) e
     assert.match(await hook("G", { file_path: wtSlow }), /still running/);
     const placePlay = (await post(port, "/api/test", { feature: "play", placeId: "889" })).body;
     assert.match(lateText(placePlay.late), /your edit of sync\/ReplicatedStorage\/Slow\.luau[^]*?expected 7 \(number\) to be 99/);
+
+    // a failure no one was told yet is told at the next play however late it comes (the next morning)
+    await settle();
+    fs.writeFileSync(slow, "return { v = 11 }");
+    assert.match(await hook("N", { file_path: slow }), /still running/);
+    await settle();
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "eleven");
+    for (const r of (hub.tests as any).forPlay) r.at -= 8 * 3600_000;
+    assert.match(lateText((await post(port, "/api/test", { feature: "play", placeId: "889" })).body.late ?? []), /expected 11 \(number\) to be 99/);
+
+    // the play's own run is never cut by the wait for edits' runs: its report comes whole, as before
+    (hub.tests as any).options.playLateWaitMs = 300;
+    fs.writeFileSync(slow, "return { v = 12 }");
+    const own = (await post(port, "/api/test", { feature: "play", placeId: "889" })).body;
+    assert.match(playText(own.report), /expected 12 \(number\) to be 99/);
+    (hub.tests as any).options.playLateWaitMs = undefined;
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "twelve");
 
     // one edit over two games: each game's play waits for its own run only, and tells its own failure
     await settle();

@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { gitCommonDir, projectRoot } from "../analyze/locator.js";
+import { execFile, execFileSync } from "node:child_process";
+import { projectRoot } from "../analyze/locator.js";
 import type { Finding } from "../analyze/analyze.js";
 import { fileKey } from "../analyze/tree.js";
 import type { RegisteredPlace } from "../hub/registry.js";
@@ -83,6 +84,40 @@ export interface ReviewOwner {
   placeId?: string;
 }
 
+/** Where a folder sits in git: its repository (the common dir) and its path inside the checkout */
+interface GitWhere {
+  common: string;
+  prefix: string;
+}
+
+const GIT_WHERE_ARGS = (dir: string) => ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix"];
+
+function gitWhere(dir: string): GitWhere | undefined {
+  try {
+    return parseWhere(execFileSync("git", GIT_WHERE_ARGS(dir), { encoding: "utf8", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The same question without holding the hub's event loop */
+function gitWhereAsync(dir: string): Promise<GitWhere | undefined> {
+  return new Promise((resolve) => {
+    execFile("git", GIT_WHERE_ARGS(dir), { encoding: "utf8", windowsHide: true, timeout: 10_000 }, (error, stdout) => resolve(error ? undefined : parseWhere(stdout)));
+  });
+}
+
+function parseWhere(out: string): GitWhere | undefined {
+  try {
+    const [common, prefix = ""] = out.split(/\r?\n/);
+    // only the line breaks go: a folder's name may start or end with a space. A git before 2.31 echoes
+    // --path-format back instead of a path: no answer then, rather than every folder in one repository
+    return common && path.isAbsolute(common) ? { common: fileKey(common), prefix: ((p) => (process.platform === "win32" ? p.toLowerCase() : p))(prefix.replace(/\\/g, "/")) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A path relative to a place's folder that may change what the analysis says */
 export function panelCounts(rel: string, folder?: string): boolean {
   const parts = rel.split(/[\\/]/);
@@ -159,11 +194,13 @@ export class HubAutomation {
   /** The registered place a project folder belongs to: its own folder, or the one checkout of the same repository (a worktree) */
   placeOf(root: string): string | undefined {
     const found = this.locate(this.options.places(), root, this.worktreePlaces);
-    return found.exact ?? (found.repo.length === 1 ? found.repo[0] : undefined);
+    return found.exact ?? found.relative ?? (found.repo.length === 1 ? found.repo[0] : undefined);
   }
 
   /** The place registered at this very folder, and the places in the same git repository (its worktrees' checkouts) */
-  private locate(registered: Record<string, RegisteredPlace>, root: string, kept: Map<string, { repo: string[]; at: number }>): { exact?: string; repo: string[] } {
+  /** cachedOnly: after warmWhere, git's answers come from the cache whatever their age, never from a blocking call */
+  private locate(registered: Record<string, RegisteredPlace>, root: string, kept: Map<string, { repo: string[]; relative?: string; at: number }>, answers?: Map<string, GitWhere | undefined>): { exact?: string; relative?: string; repo: string[] } {
+    const cachedOnly = !!answers;
     const places = Object.entries(registered);
     // a place registered, removed or moved: the worktrees' answers are asked again
     const placesKey = JSON.stringify(places.map(([id, p]) => [id, p.folder]));
@@ -173,27 +210,33 @@ export class HubAutomation {
     }
     const rootKey = fileKey(root);
     const own = places.find(([, p]) => fileKey(path.resolve(p.folder)) === rootKey);
-    if (own) return { exact: own[0], repo: [own[0]] };
+    if (own) return { exact: own[0], relative: own[0], repo: [own[0]] };
     const now = Date.now();
     // a worktree: git answers once a minute per folder
     const known = kept.get(rootKey);
-    if (known && now - known.at < 60_000) return { repo: known.repo };
+    if (known && now - known.at < 60_000) return { repo: known.repo, ...(known.relative ? { relative: known.relative } : {}) };
     if (kept.size > 128) {
       for (const [k, v] of kept) if (now - v.at >= 60_000) kept.delete(k);
     }
-    const commonOf = (dir: string): string | undefined => {
+    const whereOf = (dir: string): GitWhere | undefined => {
       const key = fileKey(path.resolve(dir));
-      const c = this.gitCommonCache.get(key);
-      if (c && now - c.at < 60_000) return c.dir;
-      const resolved = fs.existsSync(dir) ? gitCommonDir(dir) : undefined;
-      if (this.gitCommonCache.size > 128) this.gitCommonCache.clear();
-      this.gitCommonCache.set(key, { dir: resolved, at: now });
-      return resolved;
+      // a warm-up's own answers first: the cache's size never takes them away from this lookup
+      if (answers?.has(key)) return answers.get(key);
+      const c = this.gitWhereCache.get(key);
+      if (c && (cachedOnly || now - c.at < 60_000)) return c.where;
+      if (cachedOnly) return undefined;
+      const where = fs.existsSync(dir) ? gitWhere(dir) : undefined;
+      this.keepWhere(key, where);
+      return where;
     };
-    const mine = commonOf(root);
-    const repo = mine ? places.filter(([, p]) => commonOf(p.folder) === mine).map(([id]) => id) : [];
-    kept.set(rootKey, { repo, at: now });
-    return { repo };
+    const mine = whereOf(root);
+    const same = mine ? places.filter(([, p]) => whereOf(p.folder)?.common === mine.common) : [];
+    const repo = same.map(([id]) => id);
+    // the place at the same path inside another checkout of the repository (Feature/Game for Repo/Game)
+    const atSamePath = mine ? same.filter(([, p]) => whereOf(p.folder)?.prefix === mine.prefix).map(([id]) => id) : [];
+    const relative = atSamePath.length === 1 ? atSamePath[0] : undefined;
+    kept.set(rootKey, { repo, ...(relative ? { relative } : {}), at: now });
+    return { repo, ...(relative ? { relative } : {}) };
   }
 
   /**
@@ -206,19 +249,30 @@ export class HubAutomation {
    * one holding both flavors' places is the Official's, like nobody's
    */
   async reviewOwner(root: string): Promise<ReviewOwner> {
-    const own = this.locate(this.options.places(), root, this.worktreePlaces);
-    const placeId = own.exact ?? (own.repo.length === 1 ? own.repo[0] : undefined);
-    if (own.exact) return { mine: true, placeId };
+    // a folder registered exactly, in either flavor, needs no git
+    const rootKey = fileKey(root);
+    const exactIn = (places: Record<string, RegisteredPlace>) => Object.entries(places).find(([, p]) => fileKey(path.resolve(p.folder)) === rootKey)?.[0];
+    const ownExact = exactIn(this.options.places());
+    if (ownExact) return { mine: true, placeId: ownExact };
     const other = this.options.otherFlavor;
+    if (other && exactIn(this.otherPlacesSafe())) return { mine: !(await this.otherAlive(other)) };
+    // otherwise git is asked for every folder at once and off the event loop, and locate reads the answers
+    const answers = await this.warmWhere([root, ...Object.values(this.options.places()).map((p) => p.folder), ...Object.values(this.otherPlacesSafe()).map((p) => p.folder)]);
+    const own = this.locate(this.options.places(), root, this.worktreePlaces, answers);
+    const placeId = own.exact ?? own.relative ?? (own.repo.length === 1 ? own.repo[0] : undefined);
+    if (own.exact) return { mine: true, placeId };
     if (!other) return { mine: true, ...(placeId ? { placeId } : {}) };
-    let theirs: { exact?: string; repo: string[] } = { repo: [] };
+    let theirs: { exact?: string; relative?: string; repo: string[] } = { repo: [] };
     try {
-      theirs = this.locate(other.places(), root, this.otherWorktreePlaces);
+      theirs = this.locate(other.places(), root, this.otherWorktreePlaces, answers);
     } catch {
       // the other registry unreadable: as if it had none
     }
     // the other flavor's place while its hub is down: nobody else would review it
     if (theirs.exact) return { mine: !(await this.otherAlive(other)) };
+    // a worktree's folder at the same path as a registered place's: that place's, before any guess by repository
+    if (own.relative && !theirs.relative) return { mine: true, placeId: own.relative };
+    if (theirs.relative && !own.relative) return { mine: !(await this.otherAlive(other)) };
     // a repository with places of both flavors: one reviews it, as with nobody's project
     if (own.repo.length && theirs.repo.length) return other.self === "official" || !(await this.otherAlive(other)) ? { mine: true, ...(placeId ? { placeId } : {}) } : { mine: false };
     if (own.repo.length) return { mine: true, ...(placeId ? { placeId } : {}) };
@@ -227,7 +281,7 @@ export class HubAutomation {
     return { mine: !(await this.otherAlive(other)) };
   }
 
-  private readonly otherWorktreePlaces = new Map<string, { repo: string[]; at: number }>();
+  private readonly otherWorktreePlaces = new Map<string, { repo: string[]; relative?: string; at: number }>();
   private readonly placesKeys = new WeakMap<Map<string, unknown>, string>();
   private otherLiveness?: Promise<boolean>;
 
@@ -246,8 +300,75 @@ export class HubAutomation {
     return this.otherLiveness;
   }
 
-  private readonly worktreePlaces = new Map<string, { repo: string[]; at: number }>();
-  private readonly gitCommonCache = new Map<string, { dir: string | undefined; at: number }>();
+  private readonly worktreePlaces = new Map<string, { repo: string[]; relative?: string; at: number }>();
+  private readonly gitWhereCache = new Map<string, { where: GitWhere | undefined; at: number }>();
+
+  /** The other flavor's places, or none when its registry cannot be read */
+  private otherPlacesSafe(): Record<string, RegisteredPlace> {
+    try {
+      return this.options.otherFlavor?.places() ?? {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** placeOf with git asked off the event loop first (a play's and the Quack Test's callers) */
+  async placeOfAsync(root: string): Promise<string | undefined> {
+    const rootKey = fileKey(root);
+    const exact = Object.entries(this.options.places()).find(([, p]) => fileKey(path.resolve(p.folder)) === rootKey);
+    if (exact) return exact[0];
+    const answers = await this.warmWhere([root, ...Object.values(this.options.places()).map((p) => p.folder)]);
+    const found = this.locate(this.options.places(), root, this.worktreePlaces, answers);
+    return found.exact ?? found.relative ?? (found.repo.length === 1 ? found.repo[0] : undefined);
+  }
+
+  /** Questions to git still going, by folder: two callers at once share one */
+  private readonly whereAsking = new Map<string, Promise<GitWhere | undefined>>();
+
+  /** Asks git, in parallel and without blocking, about the folders whose answer is not fresh, for locate to find */
+  private async warmWhere(dirs: string[]): Promise<Map<string, GitWhere | undefined>> {
+    const now = Date.now();
+    const answers = new Map<string, GitWhere | undefined>();
+    const asks: Promise<void>[] = [];
+    for (const d of new Set(dirs.map((x) => path.resolve(x)))) {
+      const key = fileKey(d);
+      const c = this.gitWhereCache.get(key);
+      if (c && now - c.at < 60_000) {
+        answers.set(key, c.where);
+        continue;
+      }
+      if (!fs.existsSync(d)) {
+        answers.set(key, undefined);
+        continue;
+      }
+      let asking = this.whereAsking.get(key);
+      if (!asking) {
+        const ask: Promise<GitWhere | undefined> = gitWhereAsync(d).then((where) => {
+          this.keepWhere(key, where);
+          this.whereAsking.delete(key);
+          return where;
+        });
+        asking = ask;
+        this.whereAsking.set(key, ask);
+      }
+      asks.push(asking.then((where) => void answers.set(key, where)));
+    }
+    await Promise.all(asks);
+    return answers;
+  }
+
+  /** One folder's git answer, kept under the cache's size: past 1024, the answers past their minute go, then the oldest */
+  private keepWhere(key: string, where: GitWhere | undefined): void {
+    const now = Date.now();
+    this.gitWhereCache.delete(key);
+    this.gitWhereCache.set(key, { where, at: now });
+    if (this.gitWhereCache.size <= 1024) return;
+    for (const [k, v] of this.gitWhereCache) if (now - v.at >= 60_000) this.gitWhereCache.delete(k);
+    for (const k of this.gitWhereCache.keys()) {
+      if (this.gitWhereCache.size <= 1024) break;
+      this.gitWhereCache.delete(k);
+    }
+  }
 
   /** The review an AI client's hook (or the pre-commit check) asks for, on files of one project */
   async review(files: string[], feature: "review" | "precommit", texts?: Record<string, string>, absent?: string[]): Promise<ReviewAnswer> {
@@ -267,7 +388,7 @@ export class HubAutomation {
     let ran = false;
     for (const [root, mine] of byRoot) {
       // the pre-commit check is this flavor's own hook in the place's repository: always its own
-      const owner = feature === "review" ? await this.reviewOwner(root) : { mine: true, placeId: this.placeOf(root) };
+      const owner = feature === "review" ? await this.reviewOwner(root) : { mine: true, placeId: await this.placeOfAsync(root) };
       const placeId = owner.placeId;
       if (!out.root) Object.assign(out, { root, ...(placeId ? { placeId } : {}) });
       if (!owner.mine || !this.enabled(feature, placeId)) continue;

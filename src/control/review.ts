@@ -209,11 +209,14 @@ export async function reviewAnswer(
       Promise.race([testsPromise, waitPromise]),
     ]);
     const testsPart = tests?.deferred
-      ? [Array.isArray(tests.reports) ? editText(tests.reports) : "", tests.waiting ? WAITING_TEXT : tests.afterMs ? stillRunningText(Number(tests.afterMs)) : DEFERRED_TEXT].filter(Boolean).join("\n")
+      ? [Array.isArray(tests.reports) ? editText(tests.reports) : "", tests.waiting ? WAITING_TEXT : DEFERRED_TEXT].filter(Boolean).join("\n")
       : tests && !tests.disabled && Array.isArray(tests.reports)
         ? editText(tests.reports)
         : late
-          ? `Quack Test was still running the specs this edit reaches after ${Math.round(testsWait / 1000)} s: \`quack test\` runs them and waits.`
+          ? // with a session the hub keeps what it finds for the next edit; without one it is only \`quack test\`
+            ids.session
+            ? stillRunningText(testsWait)
+            : `Quack Test was still running the specs this edit reaches after ${Math.round(testsWait / 1000)} s: \`quack test\` runs them and waits.`
           : "";
     // earlier edits' runs that ended after their answer: first, each naming its edit
     const earlier = tests && (Array.isArray(tests.late) || tests.lateDropped) ? lateText(Array.isArray(tests.late) ? (tests.late as LateResult[]) : [], Number(tests.lateDropped) || 0) : "";

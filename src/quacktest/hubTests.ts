@@ -36,7 +36,7 @@ export interface HubTestsOptions {
   /** Whether this hub reviews an AI's edit in a project, and the project's place (hubAuto.reviewOwner) */
   owner: (root: string) => Promise<{ mine: boolean; placeId?: string }>;
   /** The registered place of a folder, with no question to the other hub (hubAuto.placeOf): a play's late failures */
-  placeOf?: (root: string) => string | undefined;
+  placeOf?: (root: string) => Promise<string | undefined>;
   log: (line: string) => void;
   /** Stop a ready process nobody used for this long (tests shorten it) */
   idleMs?: number;
@@ -44,6 +44,8 @@ export interface HubTestsOptions {
   graceMs?: number;
   /** The longest an edit's answer waits for its specs when the analysis never says it answered (under the hook's own 8 s) */
   maxWaitMs?: number;
+  /** From a play's request, the longest its answer waits for edits' runs still going (tests shorten it) */
+  playLateWaitMs?: number;
 }
 
 export type { LateResult };
@@ -56,8 +58,6 @@ export interface EditAnswer {
   deferred?: boolean;
   /** Deferred before the reach could say what the edit reaches (it failed, or took the longest wait) */
   waiting?: boolean;
-  /** Deferred after waiting this long where no play would tell a late red spec: the next edit will */
-  afterMs?: number;
   /** Earlier edits' runs of this session that ended after their answer, each told once */
   late?: LateResult[];
   /** How many more ended late and were dropped, the oldest, past the ones kept per session */
@@ -108,9 +108,16 @@ export class HubTests {
     const run = (this.queues.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
       onStart?.();
       const started = Date.now();
+      // a run going on: marks it may need once its failures are listed are kept meanwhile
+      this.running.push(started);
       // the specs this run itself chose: the spec files it was given, and those its reach found
       let reachedSpecs: string[] = [];
-      const report = await this.executeNow(root, files, filter, testTimeout, (specs) => (reachedSpecs = specs));
+      let report: TestReport;
+      try {
+        report = await this.executeNow(root, files, filter, testTimeout, (specs) => (reachedSpecs = specs));
+      } finally {
+        this.running.splice(this.running.indexOf(started), 1);
+      }
       this.startedOf.set(report, started);
       const runKey = runKeyFor(root, files);
       this.runKeyOf.set(report, runKey);
@@ -138,9 +145,11 @@ export class HubTests {
       // a run that could happen, of the same files or of every spec: an older late error of such a run is no longer told
       if (!report.error && report.stats.specs > 0 && !filter?.length) renew(this.cleanSince, runKey, started);
       // marks older than any late result they could clear go; still over, the oldest (at worst a fixed failure is told once more)
-      for (const index of [this.passedSince, this.cleanSince]) trim(index, (at) => at);
-      trim(this.specTests, (v) => v.at);
-      trim(this.fullRuns, (v) => v.at);
+      // a mark older than every failure still to tell clears none of them: those go first, then (still over) the oldest
+      const pending = this.oldestPending();
+      for (const index of [this.passedSince, this.cleanSince]) trim(index, (at) => at, pending);
+      trim(this.specTests, (v) => v.at, pending);
+      trim(this.fullRuns, (v) => v.at, pending);
       return report;
     });
     this.queues.set(key, run);
@@ -232,34 +241,67 @@ export class HubTests {
   /** A failure a play's start tells, as soon as its run ends, whether or not the session's next edit takes it first */
   private addForPlay(result: LateResult): void {
     if (!result.reports.some((rep) => rep.error || rep.rows.some((t) => t.status !== "passed"))) return;
-    // a report already listed (a play's shared run) is listed once
-    if (this.forPlay.some((r) => r.reports.some((rep) => result.reports.includes(rep)))) return;
-    const now = Date.now();
-    this.forPlay.push(result);
-    this.forPlay = this.forPlay.filter((r) => now - r.at <= LATE_KEEP_MS);
+    // a report already listed (a play's shared run) is listed once; the result's other reports still are
+    const listed = new Set(this.forPlay.flatMap((r) => r.reports));
+    const fresh = result.reports.filter((rep) => !listed.has(rep) && (rep.error || rep.rows.some((t) => t.status !== "passed")));
+    if (!fresh.length) return;
+    const entry = fresh.length === result.reports.length ? result : { ...result, reports: fresh };
+    if (entry !== result) this.playCopy.set(result, entry);
+    this.forPlay.push(entry);
     const over = this.forPlay.length - LATE_SESSIONS * LATE_PER_SESSION;
-    if (over > 0) {
-      for (const gone of this.forPlay.splice(0, over)) {
-        for (const rep of gone.reports) {
-          if (this.toldAtPlay.has(rep) || !this.stillFailing(rep, gone.at)) continue;
-          // a project whose play tells nothing has nothing to lose
-          const placeId = this.options.placeOf?.(rep.root);
-          if (!placeId || !this.options.enabled("playTests", placeId)) continue;
-          const k = fileKey(rep.root);
-          // projects with no play for as long as a late result lives are forgotten, and at most 64 are kept
-          for (const [dk, de] of this.forPlayDropped) if (Date.now() - (de.last ?? 0) > LATE_KEEP_MS) this.forPlayDropped.delete(dk);
-          while (this.forPlayDropped.size >= LATE_SESSIONS && !this.forPlayDropped.has(k)) this.forPlayDropped.delete(this.forPlayDropped.keys().next().value!);
-          const entry = this.forPlayDropped.get(k) ?? { root: rep.root, dropped: [], more: new Map<number, number>() };
-          entry.dropped.push({ rep, at: gone.at });
-          entry.last = Date.now();
-          // past 100 kept to check, the oldest are only counted
-          if (entry.dropped.length > 100) {
-            // the oldest are only counted, each by its own result's time
-            const minute = Math.floor(entry.dropped.shift()!.at / 60_000);
-            entry.more.set(minute, (entry.more.get(minute) ?? 0) + 1);
+    if (over > 0) void this.countDropped(this.forPlay.splice(0, over));
+  }
+
+  /** Runs going on, by start; and results the play's list dropped that are still being counted */
+  private readonly running: number[] = [];
+  private readonly dropping = new Set<LateResult>();
+
+  /** The start of the oldest run whose failure a play may still tell, running ones included (Infinity: none) */
+  private oldestPending(): number {
+    let oldest = Math.min(Infinity, ...this.running);
+    for (const r of this.dropping) for (const rep of r.reports) oldest = Math.min(oldest, this.startedOf.get(rep) ?? r.at);
+    for (const r of this.forPlay) for (const rep of r.reports) oldest = Math.min(oldest, this.startedOf.get(rep) ?? r.at);
+    for (const entry of this.forPlayDropped.values()) for (const d of entry.dropped) oldest = Math.min(oldest, this.startedOf.get(d.rep) ?? d.at);
+    return oldest;
+  }
+
+  /** The play's list over its size: what still fails in a project whose play tells it is counted, told at its next play */
+  private async countDropped(gone: LateResult[]): Promise<void> {
+    for (const result of gone) this.dropping.add(result);
+    try {
+      await this.countDroppedNow(gone);
+    } finally {
+      for (const result of gone) this.dropping.delete(result);
+    }
+  }
+
+  private async countDroppedNow(gone: LateResult[]): Promise<void> {
+    for (const result of gone) {
+      for (const rep of result.reports) {
+        if (this.toldAtPlay.has(rep) || !this.stillFailing(rep, result.at)) continue;
+        // a project whose play tells nothing has nothing to lose
+        const placeId = await this.options.placeOf?.(rep.root).catch(() => undefined);
+        if (!placeId || !this.options.enabled("playTests", placeId)) continue;
+        const k = fileKey(rep.root);
+        // at most 64 projects are kept: the one longest without a new drop goes first
+        while (this.forPlayDropped.size >= LATE_SESSIONS && !this.forPlayDropped.has(k)) this.forPlayDropped.delete(this.forPlayDropped.keys().next().value!);
+        const entry = this.forPlayDropped.get(k) ?? { root: rep.root, dropped: [], more: new Map<number, number>() };
+        entry.dropped.push({ rep, at: result.at });
+        entry.last = Date.now();
+        // past 100 kept to check, the oldest are only counted
+        if (entry.dropped.length > 100) {
+          // the oldest are only counted, each by its own result's time
+          const minute = Math.floor(entry.dropped.shift()!.at / 60_000);
+          entry.more.set(minute, (entry.more.get(minute) ?? 0) + 1);
+          // a day of minutes at most: older counts join one total
+          while (entry.more.size > 1440) {
+            const oldest = [...entry.more.keys()].find((m) => m !== 0)!;
+            entry.more.set(0, (entry.more.get(0) ?? 0) + entry.more.get(oldest)!);
+            entry.more.delete(oldest);
           }
-          this.forPlayDropped.set(k, entry);
         }
+        this.forPlayDropped.delete(k);
+        this.forPlayDropped.set(k, entry);
       }
     }
   }
@@ -300,9 +342,12 @@ export class HubTests {
     return { ...rep, rows: bad, stats: { ...rep.stats, passed: 0, failed, notRun: bad.length - failed, specs: new Set(bad.map((t) => t.spec)).size } };
   }
 
+  /** The play's own copy of a result whose reports were partly listed already */
+  private readonly playCopy = new WeakMap<LateResult, LateResult>();
+
   /** Results that went in an edit's own answer: not late, so no play tells them */
   private dropForPlay(results: (LateResult | undefined)[]): void {
-    const gone = new Set(results.filter(Boolean));
+    const gone = new Set(results.filter((r): r is LateResult => !!r).map((r) => this.playCopy.get(r) ?? r));
     if (gone.size) this.forPlay = this.forPlay.filter((r) => !gone.has(r));
   }
 
@@ -417,18 +462,30 @@ export class HubTests {
             // the reach could not say (it failed, or took the longest wait): what the run finds, if anything, comes later
             deferred = { reports: [], deferred: true, ...(next === "max" || next < 0 ? { waiting: true } : {}) };
           } else {
-            // nowhere to tell a late red spec but the next edit: wait as before, answering before the hook's own limit
-            const last = timeout(left());
-            const then = await Promise.race([ended, last.promise]);
-            last.cancel();
-            if (typeof then === "object") first = then;
-            else deferred = { reports: [], deferred: true, afterMs: maxWait, ...(next === "max" || next < 0 ? { waiting: true } : {}) };
+            // nowhere to tell a late red spec but the next edit: wait as before, as long as the hook does
+            // (if it gives up first, the result is kept for the session's next edit below). A caller that
+            // cannot say whether its connection is open keeps the longest wait, then the result goes late
+            if (request.open) first = await ended;
+            else {
+              const last = timeout(left());
+              const then = await Promise.race([ended, last.promise]);
+              last.cancel();
+              if (typeof then === "object") first = then;
+              else deferred = { reports: [], deferred: true, waiting: true };
+            }
           }
         }
       }
       if (first) {
         // a run that failed before the answer went fails the answer, as without a session
-        if (!first.r) throw first.error;
+        if (!first.r) {
+          // the hook gave up already: the error goes with the session's next edit, not into a closed connection
+          if (request.open && !request.open()) {
+            this.keepLate(session, { files: this.names(files), at, reports: [lateError(files, first.error)] });
+            return { reports: [] };
+          }
+          throw first.error;
+        }
         answer = first.r;
         // the hook gave up first (its own timeout): the result would go into a closed connection
         if (request.open && !request.open() && answer.reports.length) {
@@ -511,7 +568,7 @@ export class HubTests {
     const places = new Map<string, string | undefined>();
     const placeOfRoot = async (r: string) => {
       const k = fileKey(r);
-      if (!places.has(k)) places.set(k, this.options.placeOf ? this.options.placeOf(r) : (await this.options.owner(r).catch(() => ({ placeId: undefined }))).placeId);
+      if (!places.has(k)) places.set(k, this.options.placeOf ? await this.options.placeOf(r).catch(() => undefined) : (await this.options.owner(r).catch(() => ({ placeId: undefined }))).placeId);
       return places.get(k);
     };
     const here = async (r: string) => fileKey(r) === key || (placePlay && (await placeOfRoot(r)) === placeId);
@@ -522,9 +579,7 @@ export class HubTests {
     const settled = waits.length ? await this.within(Promise.allSettled(waits).then(() => true), waitMs, false) : true;
     const out: LateResult[] = [];
     const told: TestReport[] = [];
-    const now = Date.now();
     for (const r of this.forPlay) {
-      if (now - r.at > LATE_KEEP_MS) continue;
       const reports: TestReport[] = [];
       for (const rep of r.reports) {
         if (this.toldAtPlay.has(rep) || !(await here(rep.root))) continue;
@@ -624,56 +679,42 @@ export class HubTests {
    */
   async beforePlay(placeId: string, folder?: string, open?: () => boolean): Promise<{ disabled?: boolean; report?: TestReport; late?: LateResult[]; lateDropped?: number; lateRunning?: boolean }> {
     if (!this.options.enabled("playTests", placeId)) return { disabled: true };
-    // the client waits 10 s for this answer: the late failures' wait ends before that, from now
+    // the late failures' wait ends 8 s after this request at the latest, never cutting the play's own run
     const playAt = Date.now();
-    const deadline = playAt + PLAY_LATE_WAIT_MS;
+    const deadline = playAt + (this.options.playLateWaitMs ?? PLAY_LATE_WAIT_MS);
     const synced = this.options.places()[placeId]?.folder;
     const root = folder ?? synced;
     if (!root) return {};
     let report: TestReport | undefined;
-    let playRunning = false;
     // a folder with no specs runs nothing, and still tells its worktrees' late failures
     if (hasSpecs(root)) {
-      // finding the play's files counts in the same wait (a slow git answers as still running)
       // (a diff that fails: every spec, as with no synced folder)
-      const finding = synced ? playTestFiles(root, synced).then((f) => ({ f }), () => ({ f: null as string[] | null })) : Promise.resolve({ f: null as string[] | null });
-      const found = await this.within(finding, Math.max(0, deadline - Date.now()), undefined);
-      if (!found) {
-        playRunning = true;
-        // the run goes on after the answer, and the next play tells what it finds
-        void finding.then(({ f }) => (f?.length === 0 ? undefined : this.playRun(root, f ?? undefined))).then((r) => r && this.addForPlay({ files: [], at: playAt, reports: [r], play: true }));
-      }
-      const files = found ? found.f : [];
-      if (files?.length !== 0) {
-        // behind an edit's run in the queue, or long: the answer says the specs were still running, before the client gives up
-        const run = this.playRun(root, files ?? undefined);
-        report = await this.within(run, Math.max(0, deadline - Date.now()), undefined);
-        playRunning = !report;
-        // past the wait: its failures are told at the next play
-        if (playRunning) void run.then((r) => this.addForPlay({ files: [], at: playAt, reports: [r], play: true }));
-      }
+      const files = synced ? await playTestFiles(root, synced).catch(() => null) : null;
+      // the play's own run as before: the client gives it 10 s after the play is up
+      if (files?.length !== 0) report = await this.playRun(root, files ?? undefined);
     }
     const placePlay = !folder || (!!synced && fileKey(folder) === fileKey(synced));
     // a play's run that failed part way ran nothing for sure: its rows clear no older failure
     const ranAgain = new Set(report && !report.error ? report.rows.map((t) => t.spec) : []);
     const { late, running, told } = await this.lateFailures(placeId, root, ranAgain, placePlay, Math.max(0, deadline - Date.now()), report);
     // the play's client gave up already (it waits 10 s): nothing counts as told, and this play's own failures go to the next one
+    // the play's list dropped some of this play's projects past its size: counted first, consumed only once the answer can go
+    let dropped = 0;
+    const consumed: string[] = [];
+    for (const [k, entry] of [...this.forPlayDropped]) {
+      if (k !== fileKey(root) && !(placePlay && (await this.options.placeOf?.(entry.root).catch(() => undefined)) === placeId)) continue;
+      // the ones a later run has not cleared since
+      dropped += entry.dropped.filter((d) => this.stillFailing(d.rep, d.at)).length + [...entry.more.values()].reduce((n, count) => n + count, 0);
+      consumed.push(k);
+    }
+    // the play's client gave up (after every wait above): nothing counts as told, and this play's own failures go to the next one
     if (open && !open()) {
       if (report) this.addForPlay({ files: [], at: playAt, reports: [report], play: true });
       return {};
     }
     for (const rep of told) this.toldAtPlay.add(rep);
-    // the play's list dropped some of this play's projects past its size: said once
-    let dropped = 0;
-    for (const [k, entry] of this.forPlayDropped) {
-      if (k !== fileKey(root) && !(placePlay && this.options.placeOf?.(entry.root) === placeId)) continue;
-      // the ones a later run has not cleared since
-      // only within a late result's life, like the results themselves
-      const now = Date.now();
-      dropped += entry.dropped.filter((d) => now - d.at <= LATE_KEEP_MS && this.stillFailing(d.rep, d.at)).length + [...entry.more].reduce((n, [minute, count]) => n + (now - minute * 60_000 <= LATE_KEEP_MS ? count : 0), 0);
-      this.forPlayDropped.delete(k);
-    }
-    return { ...(report ? { report } : {}), ...(late.length ? { late } : {}), ...(dropped ? { lateDropped: dropped } : {}), ...(running || playRunning ? { lateRunning: true } : {}) };
+    for (const k of consumed) this.forPlayDropped.delete(k);
+    return { ...(report ? { report } : {}), ...(late.length ? { late } : {}), ...(dropped ? { lateDropped: dropped } : {}), ...(running ? { lateRunning: true } : {}) };
   }
 
   stop(): void {
@@ -687,11 +728,10 @@ function renew<V>(index: Map<string, V>, key: string, value: V): void {
   index.set(key, value);
 }
 
-/** An index past 2048 entries: those older than a late result keeps go, then the oldest */
-function trim<V>(index: Map<string, V>, at: (v: V) => number): void {
+/** An index past 2048 entries: marks older than every pending failure go, then the oldest (at worst a fixed failure is told once more) */
+function trim<V>(index: Map<string, V>, at: (v: V) => number, pending: number): void {
   if (index.size <= 2048) return;
-  const now = Date.now();
-  for (const [k, v] of index) if (now - at(v) > LATE_KEEP_MS) index.delete(k);
+  for (const [k, v] of index) if (at(v) < pending) index.delete(k);
   for (const k of index.keys()) {
     if (index.size <= 2048) break;
     index.delete(k);

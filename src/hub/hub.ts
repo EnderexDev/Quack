@@ -366,7 +366,7 @@ export class QuackHub {
       analysis: this.analysis,
       enabled: (feature, placeId) => this.auto.enabled(feature, placeId),
       owner: (root) => this.auto.reviewOwner(root),
-      placeOf: (root) => this.auto.placeOf(root),
+      placeOf: (root) => this.auto.placeOfAsync(root),
       log: (line) => this.log(line),
       ...(options.editTests?.graceMs !== undefined ? { graceMs: options.editTests.graceMs } : {}),
       ...(options.editTests?.maxWaitMs !== undefined ? { maxWaitMs: options.editTests.maxWaitMs } : {}),

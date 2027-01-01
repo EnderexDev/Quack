@@ -1258,6 +1258,10 @@ test("hub review owner: an exact registration beats a guess by repository, and a
     project(gameDir, { "ReplicatedStorage/Config.luau": CONFIG });
     project(liveDir, { "ReplicatedStorage/Config.luau": CONFIG });
     git(mono, "init", "-q");
+    git(mono, "add", "-A");
+    git(mono, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+    const monoFeat = path.join(tmp, "Mono-feat");
+    git(mono, "worktree", "add", "-q", monoFeat);
     // another repository: its main checkout and one worktree are Dev places, a third worktree is edited
     const repo = path.join(tmp, "Repo");
     project(repo, { "ReplicatedStorage/Config.luau": CONFIG });
@@ -1276,6 +1280,11 @@ test("hub review owner: an exact registration beats a guess by repository, and a
     assert.deepEqual(await dev.reviewOwner(gameDir), { mine: true, placeId: "888" });
     assert.deepEqual(await official.reviewOwner(gameDir), { mine: false }, "Game is Dev's by its own folder, not a worktree of Live's repository");
     assert.deepEqual(await official.reviewOwner(liveDir), { mine: true, placeId: "999" });
+    // a worktree of that repository: its Game folder is Dev's Game and its Live folder the Official's Live, by their path inside it
+    assert.deepEqual(await dev.reviewOwner(path.join(monoFeat, "Game")), { mine: true, placeId: "888" });
+    assert.deepEqual(await official.reviewOwner(path.join(monoFeat, "Game")), { mine: false });
+    assert.deepEqual(await official.reviewOwner(path.join(monoFeat, "Live")), { mine: true, placeId: "999" });
+    assert.deepEqual(await dev.reviewOwner(path.join(monoFeat, "Live")), { mine: false });
     assert.deepEqual(await dev.reviewOwner(feat), { mine: true }, "a worktree of Dev's two-place repository: Dev's, no one place for its settings");
     assert.deepEqual(await official.reviewOwner(feat), { mine: false });
     assert.equal(dev.placeOf(feat), undefined, "placeOf keeps its answer: no single place");
