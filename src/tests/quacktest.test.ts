@@ -798,10 +798,10 @@ return { ["fast"] = function() expect(require(RS.Fast).v).toBe(2) end }`,
     assert.equal(inline.deferred, undefined);
     assert.deepEqual(inline.reports[0].rows.map((r: any) => [r.test, r.status]), [["slow", "failed"]]);
 
-    // no next edit: the play's start runs the specs again and warns of the failure
+    // no next edit: the play's start tells the failure (the edit's, as soon as its run ends, or its own run's)
     assert.match(await hook("E", slow), /still running/);
     const play = (await post(port, "/api/test", { feature: "play", placeId: "888" })).body;
-    assert.match(playText(play.report), /tests\/SlowSpec\.luau:3  failed/);
+    assert.match((play.report ? playText(play.report) : "") + lateText(play.late ?? []), /tests\/SlowSpec\.luau:3  failed/);
     // and E's result still waits for its next edit
     await settle();
     assert.match(await hook("E", fast), lateSlow);
@@ -1021,6 +1021,95 @@ return { ["ok"] = function() expect(require(RS.Mix).v).toBe(require(RS.Mix).v) e
     await post(port, "/api/test", { root: other, filter: ["__none__"] });
     const second = (await post(port, "/api/test", { feature: "play", placeId: "890" })).body;
     assert.match(playText(second.report) + lateText(second.late ?? []), /expected 6 \(number\) to be 99/);
+  } finally {
+    await hub.stop();
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // a file still held on Windows: the OS temp folder takes it later
+    }
+  }
+});
+
+// Item 21, last round: on every way out, an edit's late spec failure is either in an answer that
+// reached its client or still pending (for the next edit or play); a play tells an edit's failure
+// as soon as that edit's run ends, without waiting for its own run behind it
+test("late spec failures: told as soon as the edit's run ends at a play, and on every way out either delivered or still pending", { timeout: 120000 }, async (t) => {
+  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-pending-"));
+  const folder = path.join(tmp, "Game");
+  fs.mkdirSync(folder);
+  const made = project(
+    { "ReplicatedStorage/Slow.luau": "return { v = 99 }", "ReplicatedStorage/Lone.luau": "return { v = 3 }" },
+    { "SlowSpec.luau": `local RS = game:GetService("ReplicatedStorage")
+local expect = require("@quack/test").expect
+return { ["slow"] = function() task.wait(2) expect(require(RS.Slow).v).toBe(99) end }` },
+    [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("Slow", "sync/ReplicatedStorage/Slow.luau"), module("Lone", "sync/ReplicatedStorage/Lone.luau")] }],
+  );
+  fs.cpSync(made, folder, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: folder, stdio: "pipe" });
+  git("init", "-q");
+  git("add", "sync", "tests");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "green");
+  const commit = (m: string) => git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", m);
+  const registryFile = path.join(tmp, "hub-dev.json");
+  saveRegistry(registryFile, { places: { "891": { folder, name: "Game" } } });
+  const port = await freePort();
+  const hub = new QuackHub({ port, registryFile, daemonCli, log: () => {}, editTests: { graceMs: 50, maxWaitMs: 5000 } });
+  await hub.start();
+  const tests = hub.tests as any;
+  const slow = path.join(folder, "sync", "ReplicatedStorage", "Slow.luau");
+  const lone = path.join(folder, "sync", "ReplicatedStorage", "Lone.luau");
+  const hook = async (session: string, file: string) => {
+    const out = await reviewAnswer(JSON.stringify({ session_id: session, tool_input: { file_path: file } }), { client: "claude", port });
+    return out ? (JSON.parse(out).hookSpecificOutput.additionalContext as string) : "";
+  };
+  const settle = () => post(port, "/api/test", { root: folder, filter: ["__none__"] });
+  // still pending for a play: listed and not told at one yet
+  const pendingAtPlay = (needle: string) =>
+    tests.forPlay.some((r: any) => r.reports.some((rep: any) => !tests.toldAtPlay.has(rep) && rep.rows.some((row: any) => row.status !== "passed" && String(row.message).includes(needle))));
+  const told = (answer: any, needle: string) => ((answer.report ? playText(answer.report) : "") + lateText(answer.late ?? [])).includes(needle);
+  try {
+    await post(port, "/api/test", { root: folder });
+
+    // 1. a play right after the edit: the edit's failure comes when its run ends, not after the play's own run queued behind it
+    fs.writeFileSync(slow, "return { v = 21 }");
+    assert.match(await hook("P1", slow), /still running/);
+    const t0 = Date.now();
+    const first = (await post(port, "/api/test", { feature: "play", placeId: "891" })).body;
+    const ms = Date.now() - t0;
+    assert.ok(told(first, "expected 21"), JSON.stringify(first));
+    assert.equal(first.lateRunning, true, "its own run still going: said so");
+    assert.ok(ms < 3500, `told at ${ms} ms, the play's own run ends at about 4 s`);
+    // its own run, not in that answer, is pending for the next play
+    await settle();
+    assert.ok(pendingAtPlay("expected 21"), "the play's own run's failure is pending");
+
+    // 2. the client gave up before the answer: nothing counts as told, the next play tells it
+    fs.writeFileSync(slow, "return { v = 22 }");
+    assert.match(await hook("P2", slow), /still running/);
+    await settle();
+    commit("twenty-two");
+    assert.deepEqual(await tests.beforePlay("891", undefined, () => false), {});
+    assert.ok(pendingAtPlay("expected 22"), "a cancelled play leaves it pending");
+    const again = (await post(port, "/api/test", { feature: "play", placeId: "891" })).body;
+    assert.ok(told(again, "expected 22"), JSON.stringify(again));
+    assert.ok(!pendingAtPlay("expected 22"), "delivered: no longer pending at a play");
+
+    // 3. the session's next edit whose answer cannot reach its hook: the result stays for the one after
+    fs.writeFileSync(slow, "return { v = 23 }");
+    assert.match(await hook("P3", slow), /still running/);
+    await settle();
+    const lost = await tests.edited([lone], { session: "P3", edit: "lost", open: () => false });
+    assert.equal(lost.late, undefined, "not taken into a closed connection");
+    assert.match(await hook("P3", lone), /expected 23 \(number\) to be 99/);
+
+    // 4. no edit's run going: the play's own run is waited for and its report comes whole, as before
+    commit("twenty-three");
+    fs.writeFileSync(slow, "return { v = 24 }");
+    const own = (await post(port, "/api/test", { feature: "play", placeId: "891" })).body;
+    assert.match(playText(own.report), /expected 24 \(number\) to be 99/);
+    assert.equal(own.lateRunning, undefined);
   } finally {
     await hub.stop();
     try {

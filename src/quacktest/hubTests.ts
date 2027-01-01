@@ -562,6 +562,13 @@ export class HubTests {
    * play ran again is told by its own report instead. Each is told at one play; they stay for the
    * sessions' next edits
    */
+  /** Edits' runs still going in this play's project (only its own: another game's specs never hold its start) */
+  private async editRunsFor(here: (root: string) => Promise<boolean>, key: string): Promise<Promise<unknown>[]> {
+    const waits: Promise<unknown>[] = [];
+    for (const [k, entry] of this.inFlight) if (k === key || (await here(entry.root))) waits.push(...entry.runs);
+    return waits;
+  }
+
   private async lateFailures(placeId: string, root: string, ranAgain: Set<string>, placePlay: boolean, waitMs: number, playReport?: TestReport): Promise<{ late: LateResult[]; running: boolean; told: TestReport[] }> {
     const playStarted = playReport ? this.startedOf.get(playReport) : undefined;
     const key = fileKey(root);
@@ -572,9 +579,7 @@ export class HubTests {
       return places.get(k);
     };
     const here = async (r: string) => fileKey(r) === key || (placePlay && (await placeOfRoot(r)) === placeId);
-    // only this play's own runs: another game's specs never hold its start
-    const waits: Promise<unknown>[] = [];
-    for (const [k, entry] of this.inFlight) if (k === key || (await here(entry.root))) waits.push(...entry.runs);
+    const waits = await this.editRunsFor(here, key);
     // never long: a run still going then is told at the next play, or with its session's next edit, and the play says so
     const settled = waits.length ? await this.within(Promise.allSettled(waits).then(() => true), waitMs, false) : true;
     const out: LateResult[] = [];
@@ -686,17 +691,33 @@ export class HubTests {
     const root = folder ?? synced;
     if (!root) return {};
     let report: TestReport | undefined;
+    let own: Promise<TestReport> | undefined;
     // a folder with no specs runs nothing, and still tells its worktrees' late failures
     if (hasSpecs(root)) {
       // (a diff that fails: every spec, as with no synced folder)
       const files = synced ? await playTestFiles(root, synced).catch(() => null) : null;
-      // the play's own run as before: the client gives it 10 s after the play is up
-      if (files?.length !== 0) report = await this.playRun(root, files ?? undefined);
+      if (files?.length !== 0) own = this.playRun(root, files ?? undefined);
     }
     const placePlay = !folder || (!!synced && fileKey(folder) === fileKey(synced));
+    let found: { late: LateResult[]; running: boolean; told: TestReport[] } | undefined;
+    if (own) {
+      // the play's own run waits behind the edits' runs of its project: their failures are told as soon as those
+      // end, without waiting for it; with none going, it is waited for as before (the client gives it 10 s)
+      const placeOfRoot = async (r: string) => (this.options.placeOf ? await this.options.placeOf(r).catch(() => undefined) : (await this.options.owner(r).catch(() => ({ placeId: undefined }))).placeId);
+      const here = async (r: string) => fileKey(r) === fileKey(root) || (placePlay && (await placeOfRoot(r)) === placeId);
+      const editsGoing = (await this.editRunsFor(here, fileKey(root))).length > 0;
+      const early = editsGoing ? this.lateFailures(placeId, root, new Set(), placePlay, Math.max(0, deadline - Date.now())) : undefined;
+      const first = await Promise.race([own.then((r) => ({ r, e: undefined })), ...(early ? [early.then((e) => ({ r: undefined, e }))] : [])]);
+      if (first.r) report = first.r;
+      else if (first.e && first.e.late.length) {
+        found = { ...first.e, running: true };
+        // its own run's failures are not in this answer: the next play tells them
+        void own.then((r) => this.addForPlay({ files: [], at: playAt, reports: [r], play: true }));
+      } else report = await own;
+    }
     // a play's run that failed part way ran nothing for sure: its rows clear no older failure
     const ranAgain = new Set(report && !report.error ? report.rows.map((t) => t.spec) : []);
-    const { late, running, told } = await this.lateFailures(placeId, root, ranAgain, placePlay, Math.max(0, deadline - Date.now()), report);
+    const { late, running, told } = found ?? (await this.lateFailures(placeId, root, ranAgain, placePlay, Math.max(0, deadline - Date.now()), report));
     // the play's client gave up already (it waits 10 s): nothing counts as told, and this play's own failures go to the next one
     // the play's list dropped some of this play's projects past its size: counted first, consumed only once the answer can go
     let dropped = 0;
@@ -713,6 +734,8 @@ export class HubTests {
       return {};
     }
     for (const rep of told) this.toldAtPlay.add(rep);
+    // this play's own report reached its client: a play sharing the run never tells it again as late
+    if (report) this.toldAtPlay.add(report);
     for (const k of consumed) this.forPlayDropped.delete(k);
     return { ...(report ? { report } : {}), ...(late.length ? { late } : {}), ...(dropped ? { lateDropped: dropped } : {}), ...(running ? { lateRunning: true } : {}) };
   }
