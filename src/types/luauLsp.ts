@@ -23,6 +23,22 @@ const ASSETS: Record<string, { zip: string; sha256: string }> = {
 /** globalTypes.d.luau of the same tag */
 const DEFINITIONS_SHA256 = "e722cb7e0c4f50402f29c1d60d45fa9be107a5166627b0d3fa503c307df4069f";
 
+/** The services every place has, as Studio's Explorer shows them; game.Workspace is in the definitions */
+const SERVICES = ["Players", "Lighting", "MaterialService", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "SoundService", "StarterGui", "StarterPack", "StarterPlayer", "Teams", "TextChatService"];
+
+/**
+ * The definitions with those services as members of game. luau-lsp takes them from the sourcemap
+ * only, and Quack's leaves out a service with nothing in it: `game.Players` was an error (02/01/27).
+ * A service the sourcemap has keeps its children: the sourcemap's type wins
+ */
+export function withServices(definitions: string): string {
+  const missing = SERVICES.filter((s) => !definitions.includes(`\n\t${s}: ${s}\n`));
+  if (!missing.length) return definitions;
+  const at = "\n\tWorkspace: Workspace\n";
+  if (definitions.split(at).length !== 2) throw new Error("the Roblox definitions have no single DataModel.Workspace to put the services next to");
+  return definitions.replace(at, `${at}${missing.map((s) => `\t${s}: ${s}\n`).join("")}`);
+}
+
 export const LUAU_LSP_EXE = process.platform === "win32" ? "luau-lsp.exe" : "luau-lsp";
 export const DEFINITIONS_FILE = "globalTypes.d.luau";
 
@@ -73,8 +89,9 @@ export async function fetchTypeChecker(dir = luauLspDir(), platform = `${process
     const zip = await download(`https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/${asset.zip}`, asset.sha256);
     keep(exe, unzipEntry(zip, (name) => /(^|\/)luau-lsp(\.exe)?$/.test(name)), 0o755);
   }
-  if (!fs.existsSync(definitions)) {
-    keep(definitions, await download(`https://raw.githubusercontent.com/JohnnyMorganz/luau-lsp/${LUAU_LSP_VERSION}/scripts/globalTypes.d.luau`, DEFINITIONS_SHA256));
-  }
+  // a checkout may still have the file as it was downloaded
+  const had = fs.existsSync(definitions) ? fs.readFileSync(definitions, "utf8") : undefined;
+  const text = withServices(had ?? (await download(`https://raw.githubusercontent.com/JohnnyMorganz/luau-lsp/${LUAU_LSP_VERSION}/scripts/globalTypes.d.luau`, DEFINITIONS_SHA256)).toString("utf8"));
+  if (text !== had) keep(definitions, Buffer.from(text, "utf8"));
   return { exe, definitions };
 }

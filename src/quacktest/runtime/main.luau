@@ -614,6 +614,10 @@ local function requireModule(module)
 	local r = realm.current()
 	return loadOnce(module, r, function()
 		local rel = fileOf[module]
+		if not rel and engine then
+			local original = engine.copiedFrom(module)
+			rel = original and fileOf[original]
+		end
 		if not rel then
 			ctx.outside(`{module:GetFullName()} has no file on disk (only Studio has its text)`)
 		end

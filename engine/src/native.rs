@@ -91,6 +91,15 @@ pub fn engine(lua: &Lua) -> LuaResult<LuaTable> {
     out.set("luau", luau)?;
 
     // loadTree(path): the sourcemap's tree -> game, { { instance, file } }
+    // The ModuleScript a cloned one was copied from, which has the file (main.luau's require)
+    out.set(
+        "copiedFrom",
+        lua.create_function(|lua, inst: LuaUserDataRef<Instance>| {
+            inst.copied_from()
+                .map(|original| instance_to_lua(lua, original))
+                .transpose()
+        })?,
+    )?;
     out.set(
         "loadTree",
         lua.create_function(|lua, path: String| {

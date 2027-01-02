@@ -90,6 +90,20 @@ test("types: the whole project in a folder with an accent gives the same errors,
   }
 });
 
+test("types: a service the sourcemap leaves out is still a member of game, and a wrong name still is not", { skip: missing() }, async () => {
+  const { root, file } = project();
+  // Quack's sourcemap has no Players (nothing in it in edit mode)
+  fs.writeFileSync(file("Services.luau"), '--!strict\nprint(game.Players.LocalPlayer, game.Teams:GetTeams(), game.TextChatService.ChatVersion)\nprint(game.ReplicatedStorage.Empty.Name)\nprint(game.Playerz)\nlocal wrong: number = game.Players\nreturn wrong\n');
+  const service = new TypeService({ placeFolders: async () => [] });
+  try {
+    const { findings, error } = await service.check({ root, files: [file("Services.luau")] });
+    assert.equal(error, undefined);
+    assert.deepEqual(findings.map((f) => f.line), [4, 5], JSON.stringify(findings));
+  } finally {
+    service.stop();
+  }
+});
+
 test("types: a checker that cannot start is named in the answer", { skip: missing() }, async () => {
   const { root, file } = project();
   const broken = path.join(base, process.platform === "win32" ? "broken-lsp.exe" : "broken-lsp");

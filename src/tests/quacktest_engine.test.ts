@@ -354,6 +354,39 @@ test("engine: the tree and the environment: an unknown class is a Folder, twins 
   assert.match(report.rows[0].message ?? "", /tests\/BadSpec\.luau:4: /, "a syntax error names the spec and its line");
 });
 
+test("engine: a cloned ModuleScript runs its original's file, as a module of its own", async (t) => {
+  if (!own()) return t.skip("no engine of Quack's own: node scripts/build-engine.mjs");
+  await allPass({
+    "CloneSpec.luau": `local storage = game:GetService("ReplicatedStorage")
+return {
+  ["a clone, and a clone of it, load again and are not the original's value"] = function()
+    local copy = storage.A:Clone()
+    local again = copy:Clone()
+    expect(require(copy).limit).toBe(2)
+    expect(require(again).limit).toBe(2)
+    expect(require(copy)).never.toBe(require(storage.A))
+    expect(require(copy)).toBe(require(copy))
+  end,
+  ["one inside a cloned folder, its original destroyed"] = function()
+    local folder = Instance.new("Folder")
+    storage.A:Clone().Parent = folder
+    local copy = folder:Clone()
+    folder:Destroy()
+    expect(require(copy.A).limit).toBe(2)
+  end,
+  ["a clone made after its original was destroyed"] = function()
+    local first = storage.A:Clone()
+    first:Destroy()
+    expect(require(first:Clone()).limit).toBe(2)
+  end,
+  ["a module made by the game still has no file"] = function()
+    local made = Instance.new("ModuleScript")
+    expect(function() require(made:Clone()) end).toThrow("has no file on disk")
+  end,
+}`,
+  }, 4);
+});
+
 test("engine: one that cannot start leaves the run to Lune, and the report says so", async (t) => {
   if (!findLune()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
   const root = project({ "OneSpec.luau": "return { one = function() expect(1).toBe(1) end }" });

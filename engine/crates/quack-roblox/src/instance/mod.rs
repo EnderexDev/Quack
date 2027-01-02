@@ -1,9 +1,10 @@
 #![allow(clippy::missing_panics_doc)]
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt,
     hash::{Hash, Hasher},
+    sync::{LazyLock, Mutex},
 };
 
 #[cfg(feature = "mlua")]
@@ -61,7 +62,46 @@ pub struct Instance {
     pub(crate) class_name: Ustr,
 }
 
+/// The first `ModuleScript` each cloned one was copied from: the clone runs the same file
+static COPIES: LazyLock<Mutex<HashMap<DomRef, DomRef>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A clone has its original's children, in the same order
+fn remember_copies(dom: &WeakDom, from: DomRef, to: DomRef) {
+    let mut copies = COPIES.lock().expect("the copies' lock is never poisoned");
+    let mut left = vec![(from, to)];
+    while let Some((from, to)) = left.pop() {
+        let (Some(original), Some(copy)) = (dom.get_by_ref(from), dom.get_by_ref(to)) else {
+            continue;
+        };
+        if original.class == "ModuleScript" {
+            let first = copies.get(&from).copied().unwrap_or(from);
+            copies.insert(to, first);
+        }
+        left.extend(
+            original
+                .children()
+                .iter()
+                .copied()
+                .zip(copy.children().iter().copied()),
+        );
+    }
+}
+
 impl Instance {
+    /// The `ModuleScript` this one was cloned from, the first of a chain of clones
+    #[must_use]
+    pub fn copied_from(&self) -> Option<Self> {
+        let first = *COPIES
+            .lock()
+            .expect("the copies' lock is never poisoned")
+            .get(&self.dom_ref)?;
+        Some(Self {
+            dom_ref: first,
+            ..*self
+        })
+    }
+
     /**
         Builds an `Instance` from a dom object that has already been
         borrowed out of its dom, without acquiring any new locks.
@@ -251,10 +291,15 @@ impl Instance {
                     .with_properties(inst.properties.clone());
                 let root = dom.root_ref();
                 let dom_ref = dom.insert(root, builder);
+                remember_copies(dom, self.dom_ref, dom_ref);
                 Self { dom_ref, ..*self }
             });
         }
-        let new_ref = self.with_dom_mut(|dom| dom.clone_within(self.dom_ref));
+        let new_ref = self.with_dom_mut(|dom| {
+            let new_ref = dom.clone_within(self.dom_ref);
+            remember_copies(dom, self.dom_ref, new_ref);
+            new_ref
+        });
         let new_inst = Self::new(self.dom_id, new_ref);
         new_inst.set_parent(None);
         new_inst

@@ -21,6 +21,7 @@ has release notes with the details and the source commits.
 
 ### Fixed
 
+- Quack Test: `require` of a cloned ModuleScript runs the original's file, as a module of its own, instead of answering that it has no file on disk.
 - Desktop app: "Connect to AI" opens its dialog again, from Settings, the notice and the tour.
 - Desktop app: a switch or a language change in Settings keeps the game typed in "Add a game" and the unsaved Cloud writes choices; the first-run screen is no longer redrawn (losing the focus) each time an unregistered Studio retries; a merge that failed says so on its conflict page; the windows cannot reach the hub's guarded routes through an encoded path.
 - Plugin: `quack build` and `push` keep two scripts of the same name under one parent, and a Folder beside a script of its name, instead of destroying the first; a normal connect shows its "Synced with Quack" notice again; a resumed connect no longer logs "Unknown message type: pushConfig"; a script tab Studio refused to close is not reported closed; clicking a part outside the view says so instead of "behind the camera".
