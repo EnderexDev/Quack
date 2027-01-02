@@ -783,6 +783,8 @@ See
                             *Headless.luau spec runs only here, and a test in it may be
                             { server = function(player) end, client = function(player) end }: each
                             half on its side, with T.input.type / key / click in the client's.
+                            A spec that drives T.network runs over the real client and remotes, in
+                            a play with the game's own scripts off, as outside Studio.
                             tests/setup.luau does not run. At most 8 Studios of small places or 3
                             of large ones on the machine, all runs together ("size": "small" in
                             tests/headless.json for a place between 1 and 5 MB); a run waits for

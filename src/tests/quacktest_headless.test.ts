@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runTestCommand } from "../quacktest/command.js";
 import { findHeadlessStudio, signedIn } from "../quacktest/headless/find.js";
-import { classify, executeHeadless, located, type HeadlessOptions } from "../quacktest/headless/run.js";
+import { classify, drivesNetwork, executeHeadless, located, type HeadlessOptions } from "../quacktest/headless/run.js";
 import { CAPS, KEEP_FREE, NEEDS, placeSize, realSystem, Slots, type SlotSystem } from "../quacktest/headless/slots.js";
 import { inputCalls, luaString } from "../quacktest/headless/studio.js";
 import { engine } from "../quacktest/lune.js";
@@ -168,8 +168,8 @@ function readCopy(file: string): any {
     script,
     `local fs, roblox, serde = require("@lune/fs"), require("@lune/roblox"), require("@lune/serde")
 local g = roblox.deserializePlace(fs.readFile("${path.basename(file)}"))
-local out = { sources = {}, http = g:GetService("HttpService").HttpEnabled, ngr = tostring(g:GetService("Workspace").NextGenerationReplication) }
-for _, d in g:GetDescendants() do if d.ClassName == "ModuleScript" or d.ClassName == "Script" or d.ClassName == "LocalScript" then out.sources[d:GetFullName()] = d.Source end end
+local out = { off = {}, sources = {}, http = g:GetService("HttpService").HttpEnabled, ngr = tostring(g:GetService("Workspace").NextGenerationReplication) }
+for _, d in g:GetDescendants() do if d.ClassName == "ModuleScript" or d.ClassName == "Script" or d.ClassName == "LocalScript" then out.sources[d:GetFullName()] = d.Source if d.ClassName ~= "ModuleScript" then out.off[d:GetFullName()] = d.Disabled == true end end end
 out.parents, out.dups = {}, {}
 for _, d in g:GetService("ReplicatedStorage"):GetChildren() do if d.Name == "Dup" then table.insert(out.dups, d.ClassName .. " " .. d.Source) end end
 for _, n in { "A", "B", "C", "Kid", "Deep" } do local d = g:GetService("ReplicatedStorage"):FindFirstChild(n, true) if d then
@@ -615,7 +615,7 @@ local spec = {
 }
 local control = { OnClientEvent = { Connect = function(_, fn) onClient = fn end }, FireServer = function(_, m) table.insert(sent, m) end }
 local tests = { WaitForChild = function() return "SPEC" end }
-local folder = { Expect = "EXPECT", Tests = tests, WaitForChild = function(_, name) return if name == "Control" then control else {} end }
+local folder = { Expect = "EXPECT", Network = "NETWORK", Tests = tests, WaitForChild = function(_, name) return if name == "Control" then control else {} end }
 local services = {
   RunService = { IsServer = function() return false end },
   LogService = { MessageOut = { Connect = function() end } },
@@ -630,7 +630,9 @@ local active, stopped
 local run = luau.load(source, { environment = {
   KEPT = function(a, s) active, stopped = a, s end, task = task, script = { Parent = folder },
   game = { GetService = function(_, name) return services[name] end },
-  require = function(what) return if what == "EXPECT" then function() return {} end else spec end,
+  require = function(what)
+    return if what == "EXPECT" then function() return {} end elseif what == "NETWORK" then function() return { api = {}, muted = function() return false end } end else spec
+  end,
 } })()
 run.client()
 local function count(t) local c = 0 for _ in t do c += 1 end return c end
@@ -678,4 +680,176 @@ test("headless: a Luau string holds any text, and a failure in a game module kee
   const names = { "ReplicatedStorage.My Shop.v2": "sync/ReplicatedStorage/My Shop/v2.luau", "ReplicatedStorage.QuackHeadless.Tests.ASpec": "tests/ASpec.luau" };
   const failure = { message: "ReplicatedStorage.My Shop.v2:7: boom", traceback: "ReplicatedStorage.My Shop.v2:7 function buy\nReplicatedStorage.QuackHeadless.Tests.ASpec:12\nReplicatedStorage.QuackHeadless.Runner:3" };
   assert.deepEqual(located(failure, "tests/ASpec.luau", names), { message: "sync/ReplicatedStorage/My Shop/v2.luau:7: boom", line: 12, where: "sync/ReplicatedStorage/My Shop/v2.luau:7" });
+});
+
+test("headless: a spec that drives T.network gets a play with the game's own scripts off, the others the game's", async (t) => {
+  assert.equal(drivesNetwork('local n = require("@quack/test").network\nn.client(function() end)'), true);
+  assert.equal(drivesNetwork('local T = require("@quack/test")\n-- not T.network.client(fn)\n--[[ T.network.spy(r)\n]]\nT.network.player()\nreturn { a = { client = function() end } }'), false);
+  if (noLune()) return t.skip(noLune());
+  const copies: Record<string, any> = {};
+  const f = fake({ ASpec: ["a"], NetSpec: ["n"], ZSpec: ["z"] }, {});
+  fs.writeFileSync(path.join(f.root, "sync", "ReplicatedStorage", "Main.server.luau"), "print(1)");
+  fs.writeFileSync(path.join(f.root, "sync", "ReplicatedStorage", "Hud.client.luau"), "print(2)");
+  fs.writeFileSync(path.join(f.root, "tests", "NetSpec.luau"), 'local T = require("@quack/test")\nreturn { n = function() T.network.client(function() end) end }');
+  const r = await executeHeadless({
+    ...f.options,
+    // called once each Studio started: its copy is there to read
+    pastSignIn: async () => {
+      const dir = path.join(f.options.copiesDir!, fs.readdirSync(f.options.copiesDir!)[0]);
+      // the last Studio's own copy went with it
+      const copy = fs.readdirSync(dir).find((n) => /^quack-headless-.*\.rbxl$/.test(n))!;
+      fs.copyFileSync(path.join(dir, copy), path.join(f.dir, "seen.rbxl"));
+      copies[Object.keys(copies).length + 1] = readCopy(path.join(f.dir, "seen.rbxl"));
+    },
+  });
+  assert.equal(r.error, undefined);
+  assert.deepEqual(statuses(r), { a: "passed", n: "passed", z: "passed" });
+  assert.equal(f.launched().length, 2, "one Studio for the two game specs, one for the network's");
+  const runner = { "ServerScriptService.QuackHeadlessServer": false, "StarterPlayer.StarterPlayerScripts.QuackHeadlessClient": false };
+  assert.deepEqual(copies[1].off, { ...runner, "ReplicatedStorage.Main": false, "ReplicatedStorage.Hud": false });
+  assert.deepEqual(copies[2].off, { ...runner, "ReplicatedStorage.Main": true, "ReplicatedStorage.Hud": true });
+  assert.equal(copies[2].http, false);
+  assert.match(reportText(r), /1 spec that drives T\.network ran in a play with the game's own scripts off \(2\)/);
+});
+
+test("headless: T.network's two sides follow one test, each running its own part", (t) => {
+  if (noLune()) return t.skip(noLune());
+  // the real module twice, as the server's and the client's, with only messages between them
+  const dir = tmp("network");
+  const runtime = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "quacktest", "runtime");
+  fs.copyFileSync(path.join(runtime, "headless-network.luau"), path.join(dir, "network.txt"));
+  fs.writeFileSync(
+    path.join(dir, "main.luau"),
+    `local fs, luau, task, serde = require("@lune/fs"), require("@lune/luau"), require("@lune/task"), require("@lune/serde")
+local function copy(v)
+  if typeof(v) == "Instance" or (type(v) == "table" and v.hidden) then return nil end
+  if type(v) ~= "table" or v.IsA then return if type(v) == "function" then nil else v end
+  assert(getmetatable(v) == nil, "a table with a metatable was sent")
+  local out = {} for k, x in v do out[copy(k)] = copy(x) end return out
+end
+local function signal()
+  local s = { list = {} }
+  function s:Connect(fn) table.insert(s.list, fn) return { Disconnect = function() table.remove(s.list, table.find(s.list, fn)) end } end
+  function s:Fire(...) for _, fn in table.clone(s.list) do task.spawn(fn, ...) end end
+  return s
+end
+local function remote()
+  local r = { ClassName = "RemoteEvent", OnServerEvent = signal(), OnClientEvent = signal() }
+  function r.IsA(_, class) return class == "RemoteEvent" end
+  function r.FireClient(...) local a = table.pack(...) task.defer(function() r.OnClientEvent:Fire(table.unpack(a, 3, a.n)) end) end
+  function r.FireServer(...) local a = table.pack(...) task.defer(function() r.OnServerEvent:Fire("player", table.unpack(a, 2, a.n)) end) end
+  return r
+end
+local ONLY_HERE = require("@lune/roblox").Instance.new("Folder") -- an instance the other side does not have: it arrives as nil
+local source = fs.readFile("network.txt")
+local function capture(e) return if type(e) == "table" then { message = e.message, expect = e.__quackExpect } else { message = tostring(e) } end
+local server, client
+local function side(isServer)
+  return luau.load(source, { environment = { task = task } })()({
+    isServer = isServer, capture = capture, takeOutput = function() return { "printed" } end, frame = function() task.wait() end,
+    outside = function(what) error("[outside Studio] " .. what, 0) end,
+    send = function(message, ...)
+      local args = table.pack(copy(message), ...)
+      task.defer(function()
+        if isServer and args[1].op == "follow" then
+          client.begin(args[1])
+          local ok, err = pcall(client.test)
+          client.followed = { ok, if ok then nil else capture(err).message }
+          client.finish(args[1].id)
+          server.receive({ op = "followed", id = args[1].id, why = client.followed[2] })
+        else
+          (if isServer then client else server).receive(table.unpack(args, 1, args.n))
+        end
+      end)
+    end,
+  })
+end
+server, client = side(true), side(false)
+local id, out = 0, {}
+-- the same test function for both sides, given its side's T.network and name
+local function run(name, test)
+  id += 1
+  client.followed = nil
+  client.test = function() test(client.api, "client") end
+  server.begin({ id = id, parts = {}, name = name, limit = 5 })
+  local ok, err = pcall(test, server.api, "server")
+  local failure = if ok then nil else capture(err)
+  local _, printed = server.finish(id)
+  out.printed = (out.printed or 0) + #printed
+  task.wait(0.05)
+  client.finish(id) -- the runner's stop
+  out[name] = { ok = ok, message = failure and failure.message, expect = failure and failure.expect, followed = client.followed ~= nil, muted = client.muted() }
+  return out[name]
+end
+local hidden = { IsA = function() return true end, ClassName = "RemoteEvent", OnServerEvent = signal(), hidden = true }
+local ran = {}
+run("each part on its side", function(network, side)
+  local held = network.server(function() table.insert(ran, "server in " .. side) return setmetatable({ coins = 1 }, {}) end)
+  local got, second = network.client(function() table.insert(ran, "client in " .. side) return { 1, [5] = "five", name = "x", nested = { true } }, nil end)
+  local odd = network.client(function() return { kept = 1, [3] = newproxy(true), lost = ONLY_HERE } end)
+  if side == "server" then
+    assert(odd.kept == 1 and odd.lost == nil, "a value only one side has is left out alone")
+    assert(not pcall(function() return odd[3].x end), "what a remote does not carry is a stand-in, never nil")
+  end
+  local deep = {} for _ = 1, 40 do deep = { deep, deep } end
+  assert(side == "client" or not pcall(function() return (network.client(function() return deep end))[1] end))
+  if side == "client" then network.client(function() return deep end) end
+  assert(got[1] == 1 and got[5] == "five" and got.name == "x" and got.nested[1] == true and second == nil)
+  if side == "server" then assert(held.coins == 1) else
+    local ok, why = pcall(function() return held.coins end)
+    assert(not ok and string.find(tostring(why), "stays on the server", 1, true), tostring(why))
+  end
+  network.flush()
+end)
+out.ran = ran
+local r = remote()
+run("a spy counts what crosses, in order, both ways", function(network, side)
+  network.server(function() r:FireClient("player", "before the spy") end)
+  network.flush()
+  local log = network.spy(r)
+  network.server(function() r:FireClient("player", 1) r:FireClient("player", 2) end)
+  network.flush()
+  if side == "server" then
+    assert(#log == 2 and log[1].direction == "toClient" and log[1].args[1] == 1 and log[2].args[1] == 2, #log)
+  end
+  network.client(function() r:FireServer("up") end)
+  network.flush()
+  if side == "server" then assert(#log == 3 and log[3].direction == "toServer" and log[3].args[1] == "up", #log) end
+  assert(network.spy(r) == log)
+end)
+run("a remote the client does not see is said", function(network) network.spy(hidden) end)
+run("a failed expectation in the client fails the test", function(network)
+  network.client(function() error({ __quackExpect = true, message = "expected 1 to be 2" }, 0) end)
+end)
+run("an error of the client can be caught by the test", function(network, side)
+  local ok, why = pcall(network.client, function() error("mine", 0) end)
+  assert(not ok and why == "mine", tostring(why))
+  assert(network.client(function() return side end) == "client")
+end)
+run("the client's own code fails where only the server can go", function(network, side)
+  if side == "client" then error("ServerScriptService is empty here", 0) end
+  network.client(function() end)
+end)
+run("the two sides take different ways", function(network, side)
+  network.client(function() end)
+  if side == "server" then network.client(function() end) else network.server(function() end) end
+end)
+run("no client needed, none follows", function(network) network.server(function() return 1 end) network.flush(1) end)
+out.connections = #r.OnClientEvent.list + #r.OnServerEvent.list
+print(serde.encode("json", out))
+require("@lune/process").exit(0) -- a client left waiting is the runner's to cancel`,
+  );
+  const out = JSON.parse(execFileSync(engine()!.exe, ["run", "main.luau"], { cwd: dir, encoding: "utf8", timeout: 30_000 }));
+  const passed = (name: string, followed = true) => assert.deepEqual(out[name], { ok: true, followed, muted: false }, `${name}: ${JSON.stringify(out[name])}`);
+  passed("each part on its side");
+  assert.ok(out.printed > 0, "what the client printed comes with its answers");
+  assert.deepEqual(out.ran, ["server in server", "client in client"], "each function ran once, on its own side");
+  passed("a spy counts what crosses, in order, both ways");
+  assert.deepEqual([out["a failed expectation in the client fails the test"].expect, out["a failed expectation in the client fails the test"].message], [true, "expected 1 to be 2"]);
+  passed("an error of the client can be caught by the test");
+  assert.match(out["the client's own code fails where only the server can go"].message, /\[outside Studio\] the client could not follow the test to this call \(ServerScriptService is empty here\)/);
+  assert.match(out["the two sides take different ways"].message, /could not follow.*went different ways/);
+  assert.match(out["a remote the client does not see is said"].message, /could not follow.*the client does not have the remote/);
+  passed("no client needed, none follows", false);
+  assert.equal(out.connections, 0, "a spy listens only during its test");
 });

@@ -83,6 +83,12 @@ const hashOf = (file: string) => createHash("sha256").update(fs.readFileSync(fil
 /** A name, which of the siblings with that name and kind, and the kind ("any": the sync folder alone cannot tell) */
 type Step = [string, number, "script" | "other" | "any"];
 
+/** A spec that drives T.network's client or listens to a remote: it runs in a play with the game's own scripts off */
+export function drivesNetwork(text: string): boolean {
+  const code = text.replace(/--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*/g, "");
+  return /@quack\/test/.test(code) && /\bnetwork\b/.test(code) && /[.:]\s*(?:client|spy)\s*\(/.test(code);
+}
+
 /** Where a script is in the place, from its service down */
 function stepsOf(node: TreeNode, complete: boolean): Step[] {
   const steps: Step[] = [];
@@ -143,6 +149,8 @@ interface Prepared {
   replication: string;
   sourceReplication: string;
   http: boolean;
+  /** The game's scripts turned off in the copy for T.network */
+  quieted?: number;
   stores?: { calls: number; scripts: number; missed: number };
 }
 
@@ -308,7 +316,9 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
       .filter((f) => path.basename(f) !== SETUP_FILE || path.dirname(f) !== path.join(root, TESTS_DIR))
       .map((file) => ({ file, rel: relOf(root, file), parts: relOf(path.join(root, TESTS_DIR), file).replace(/\.luau?$/, "").split("/") }));
     const master = path.join(dir, "master.rbxl");
-    const job = { base, out: master, result: path.join(dir, "prepared.json"), runtime: lune.dir, scripts: disk.scripts, synced: disk.synced, tests, memoryStores: o.memoryStores === true };
+    const quietMaster = path.join(dir, "quiet.rbxl");
+    const quiet = new Set(specs.filter((s) => drivesNetwork(fs.readFileSync(s.file, "utf8"))));
+    const job = { base, out: master, ...(quiet.size ? { quiet: quietMaster } : {}), result: path.join(dir, "prepared.json"), runtime: lune.dir, scripts: disk.scripts, synced: disk.synced, tests, memoryStores: o.memoryStores === true };
     const jobFile = path.join(dir, "job.json");
     fs.writeFileSync(jobFile, JSON.stringify(job));
     await new Promise<void>((resolve, reject) => {
@@ -328,6 +338,7 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
       info.stores = prepared.stores;
       info.notes.push(`In-memory data: calls to DataStoreService, MemoryStoreService and MessagingService replaced: ${prepared.stores.calls}, in ${prepared.stores.scripts} script${prepared.stores.scripts === 1 ? "" : "s"}; nothing here was saved${prepared.stores.missed ? `. Scripts that also name one some other way, and there still get the real one, which fails in a local file: ${prepared.stores.missed}` : ""}.`);
     }
+    if (quiet.size) info.notes.push(`${quiet.size} spec${quiet.size === 1 ? "" : "s"} that drive${quiet.size === 1 ? "s" : ""} T.network ran in a play with the game's own scripts off (${prepared.quieted}), as outside Studio; the client and the remotes are the real ones.`);
     const size = (info.size = placeSize(fs.statSync(base).size, prepared.instances, config.size));
     const limits: Limits = { ...LIMITS[size], ...o.limits };
     const asked = Number.isFinite(o.workers) ? Math.max(1, Math.floor(o.workers!)) : 1;
@@ -381,6 +392,8 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
       if (!queue.length) return slot.release();
       info.workers++;
       let studio: HeadlessStudio | undefined;
+      // which copy it has open: the game's, or the one with the game's scripts off
+      let studioQuiet = false;
       let copy = "";
       const dispose = async (s: HeadlessStudio, politely: boolean) => {
         if (politely) {
@@ -389,7 +402,8 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
         } else await s.kill();
         for (const f of [copy, `${copy}.lock`]) removeFile(f);
       };
-      const launch = async (): Promise<HeadlessStudio> => {
+      const launch = async (spec: SpecFile): Promise<HeadlessStudio> => {
+        studioQuiet = quiet.has(spec);
         for (let attempt = 1; ; attempt++) {
           let session: StudioMcpClient;
           try {
@@ -406,7 +420,7 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
             // none listed: the copy's own name is still unique
           }
           copy = path.join(dir, `quack-headless-${id}-${index}-${++info.launches}.rbxl`);
-          fs.copyFileSync(master, copy);
+          fs.copyFileSync(studioQuiet ? quietMaster : master, copy);
           const s = await slots.signIn(async () => {
             // another worker may have found there is no sign-in while this one waited
             if (stopped) return undefined;
@@ -478,13 +492,19 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
 
       try {
         while (!stopped) {
-          const spec = queue.shift();
+          // first the ones the open Studio can take: another copy is another launch
+          const same = studio ? queue.findIndex((s) => quiet.has(s) === studioQuiet) : 0;
+          const [spec] = queue.splice(Math.max(0, same), 1);
           if (!spec) break;
           open.push(spec);
+          if (studio && quiet.has(spec) !== studioQuiet) {
+            await dispose(studio, true);
+            studio = undefined;
+          }
           const parts = relOf(path.join(root, TESTS_DIR), spec.file).replace(/\.luau?$/, "").split("/");
           let names: string[] | undefined;
           try {
-            studio ??= await launch();
+            studio ??= await launch(spec);
             const live = studio;
             const answer = await live.step("loading the spec", testTimeout * 1000 + limits.grace, (left) => live.bridge({ op: "list", parts, limit: testTimeout }, left()));
             if (answer.failure) finished(spec, null, answer.failure, list<string>(answer.failure.output));
@@ -507,7 +527,7 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
             if (!studio) {
               // the test before this one took its Studio down: the rest go on in a new one
               try {
-                studio = await launch();
+                studio = await launch(spec);
               } catch (error) {
                 failed(spec, name, error);
                 if (++launchFailures >= 2) stopped = `Studio did not get to a play twice in a row: ${(error as Error).message}`;

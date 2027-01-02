@@ -6,6 +6,7 @@
 --
 -- A test is a function (it runs on the server) or { server = fn?, client = fn? }: each half runs on
 -- its own side of the play at the same time, given the player, and the test passes when both return.
+-- T.network in a test's function is headless-network.luau: the client follows the test step by step.
 
 local HttpService = game:GetService("HttpService")
 local LogService = game:GetService("LogService")
@@ -69,32 +70,46 @@ local function pathOf(gui): string
 	return "LocalPlayer.PlayerGui." .. table.concat(names, ".")
 end
 
+local sendOver -- to the other side, set once the play's remote is there
+local capture, takeOutput
+local Network = require(folder.Network)({
+	isServer = isServer,
+	outside = outside,
+	send = function(...)
+		sendOver(...)
+	end,
+	capture = function(e)
+		return capture(e)
+	end,
+	takeOutput = function()
+		return takeOutput()
+	end,
+	frame = function()
+		RunService.Heartbeat:Wait()
+	end,
+})
+Network.api.player = function()
+	return Players.LocalPlayer or Players:GetPlayers()[1] or Players.PlayerAdded:Wait()
+end
+
+local expect = require(folder.Expect)(ctx)
+-- What an expectation is in the client's copy of a test's own code: nothing, whatever is asked of it
+local unchecked
+unchecked = setmetatable({}, {
+	__index = function(_, key)
+		return if key == "never" then unchecked else function() end
+	end,
+})
+
 Runner.api = {
-	expect = require(folder.Expect)(ctx),
-	-- Lune's simulated network has no twin in a real play: what can mean the same does, the rest says so
-	network = {
-		server = function(fn, ...)
-			if not isServer then
-				outside("network.server from the client: write the test as { server = ..., client = ... }")
-			end
-			return fn(...)
-		end,
-		client = function()
-			outside("network.client simulates a client in Lune only: write the test as { server = ..., client = ... } in a *Headless.luau file")
-		end,
-		spy = function()
-			outside("network.spy exists in Lune only")
-		end,
-		flush = function(frames: number?)
-			for _ = 1, frames or 3 do
-				RunService.Heartbeat:Wait()
-			end
-		end,
-		player = function()
-			return Players.LocalPlayer or Players:GetPlayers()[1] or Players.PlayerAdded:Wait()
-		end,
-	},
+	expect = function(value)
+		return if Network.muted() then unchecked else expect(value)
+	end,
+	network = Network.api,
 	resetData = function()
+		if Network.muted() then
+			return
+		end
 		if not isServer then
 			error("the data is the server's: call resetData in the test's server half", 2)
 		end
@@ -157,7 +172,7 @@ end)
 local function clearOutput()
 	printed, dropped = {}, 0
 end
-local function takeOutput()
+takeOutput = function()
 	task.wait() -- signals may be deferred: what was printed last arrives with the next resumption
 	local out = printed
 	if dropped > 0 then
@@ -167,7 +182,7 @@ local function takeOutput()
 	return out
 end
 
-local function capture(e)
+capture = function(e)
 	return { message = clean(ctx.message(e)), expect = type(e) == "table" and e.__quackExpect == true or nil, traceback = debug.traceback(nil, 2) }
 end
 
@@ -236,8 +251,29 @@ end
 function Runner.client()
 	local control = folder:WaitForChild("Control")
 	ask = folder:WaitForChild("Input")
+	sendOver = function(...)
+		control:FireServer(...)
+	end
 	local active, stopped = {}, {}
+	-- The client's copy of a test the server leads: how it ends is the server's to say
+	local function follow(message)
+		active[message.id] = true
+		running = message.id
+		Network.begin(message)
+		local failure = half(message.parts, message.name, "client", message.limit, function()
+			return stopped[message.id] == true
+		end, Players.LocalPlayer)
+		active[message.id] = nil
+		stopped[message.id] = nil
+		Network.finish(message.id)
+		control:FireServer({ op = "followed", id = message.id, why = failure and failure.message })
+	end
 	control.OnClientEvent:Connect(function(message)
+		if message.op == "follow" then
+			return follow(message)
+		elseif message.op == "step" then
+			return Network.receive(message)
+		end
 		if message.op == "stop" then
 			if active[message.id] then
 				stopped[message.id] = true
@@ -293,9 +329,18 @@ function Runner.server()
 		return coroutine.yield()
 	end
 
-	control.OnServerEvent:Connect(function(player, message)
+	sendOver = function(...)
+		local player = next(clients)
+		if not player then
+			outside("the play's client never started the runner")
+		end
+		control:FireClient(player, ...)
+	end
+	control.OnServerEvent:Connect(function(player, message, ...)
 		if message.op == "ready" then
 			clients[player] = true
+		elseif message.op == "answer" or message.op == "heard" or message.op == "followed" then
+			Network.receive(message, ...)
 		elseif message.op == "done" and current and current.id == message.id then
 			current.finish("client", message.failure, message.output)
 		end
@@ -359,7 +404,11 @@ function Runner.server()
 				if why and side == "client" then
 					why.side = "client"
 				end
-				if why and both and player then
+				local followed, printedThere = Network.finish(id)
+				for _, line in printedThere do
+					table.insert(output, "[client] " .. line)
+				end
+				if player and (followed or (why and both)) then
 					control:FireClient(player, { op = "stop", id = id })
 				end
 				current = nil
@@ -381,6 +430,9 @@ function Runner.server()
 			end
 		end
 		if (not both or test.server) and not over then
+			if not both then
+				Network.begin({ id = id, parts = m.parts, name = m.name, limit = m.limit })
+			end
 			task.spawn(function()
 				local why = half(m.parts, m.name, "server", m.limit, function()
 					return over

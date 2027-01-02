@@ -264,6 +264,7 @@ local function module(name: string, file: string)
 end
 module("Runner", `{job.runtime}/headless-runner.luau`)
 module("Expect", `{job.runtime}/expect.luau`)
+module("Network", `{job.runtime}/headless-network.luau`)
 module("StoresCore", `{job.runtime}/stores.luau`)
 module("Stores", `{job.runtime}/headless-stores.luau`)
 folder:SetAttribute("MemoryStores", job.memoryStores == true)
@@ -281,10 +282,12 @@ for _, t in job.tests do
 end
 
 local START = `require(game:GetService("ReplicatedStorage"):WaitForChild("QuackHeadless"):WaitForChild("Runner")).`
-make("Script", "QuackHeadlessServer", game:GetService("ServerScriptService")).Source = START .. "server()"
+local serverHalf = make("Script", "QuackHeadlessServer", game:GetService("ServerScriptService"))
+serverHalf.Source = START .. "server()"
 local starterPlayer = game:GetService("StarterPlayer")
 local playerScripts = starterPlayer:FindFirstChild("StarterPlayerScripts") or make("StarterPlayerScripts", "StarterPlayerScripts", starterPlayer)
-make("LocalScript", "QuackHeadlessClient", playerScripts).Source = START .. "client()"
+local clientHalf = make("LocalScript", "QuackHeadlessClient", playerScripts)
+clientHalf.Source = START .. "client()"
 
 -- ---------------------------------------------------------------------------------------------
 -- Data stores in memory (asked for): calls that name the service literally read the runner's
@@ -359,4 +362,17 @@ fs.writeFile(job.out, roblox.serializePlace(game))
 local copy = roblox.deserializePlace(fs.readFile(job.out))
 result.replication = replication(copy)
 result.http = http(copy)
+
+-- The same copy with the game's own scripts off, for the specs that drive T.network: as outside Studio,
+-- only the spec runs the game's modules, so the client has asked the server for nothing yet
+if job.quiet then
+	result.quieted = 0
+	for _, inst in game:GetDescendants() do
+		if (inst.ClassName == "Script" or inst.ClassName == "LocalScript") and inst ~= serverHalf and inst ~= clientHalf and not inst.Disabled then
+			inst.Disabled = true
+			result.quieted += 1
+		end
+	end
+	fs.writeFile(job.quiet, roblox.serializePlace(game))
+end
 fs.writeFile(job.result, serde.encode("json", result))
