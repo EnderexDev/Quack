@@ -13,7 +13,8 @@
 --
 -- The test's own code (outside those calls) is the server's: on the client its expectations are not
 -- checked, the server checks them. A value that cannot cross (a function, a table with a metatable) is
--- a stand-in on the other side, which says so when it is read.
+-- a stand-in on the other side, which says so when it is read. An expectation in a thread the test's own
+-- code starts (task.spawn outside network.client) is checked on the client too: keep those in server(fn).
 
 return function(deps)
 	local isServer: boolean = deps.isServer
@@ -23,6 +24,8 @@ return function(deps)
 	local frame = deps.frame
 
 	local session = nil -- the running test's
+	local testThread = nil -- what runs the test's function on this side
+	local stray = nil -- the first expectation that failed in another thread: a callback the test left
 
 	-- ---------------------------------------------------------------------------------------------
 	-- What crosses
@@ -266,7 +269,7 @@ return function(deps)
 
 	local function stepOf(s, index: number, kind: string)
 		while not s.steps[index] do
-			if session ~= s then
+			if session ~= s or s.ended then
 				error("the test ended", 0)
 			end
 			task.wait()
@@ -365,9 +368,43 @@ return function(deps)
 		end
 		return s.followed == true, s.printed
 	end
+	-- Around a test's function, in the thread that runs it
+	function Network.enter()
+		testThread, stray = coroutine.running(), nil
+	end
+	function Network.settle()
+		local s = session
+		if isServer and s and s.followed then
+			-- the client gets to its end too, and what failed there has been told by then
+			send({ op = "end", id = s.id })
+			while session == s and not s.lost do
+				task.wait()
+			end
+		elseif s and not isServer then
+			-- the server may still be in the test: what fails here until it ends counts
+			while session == s and not s.ended do
+				task.wait()
+			end
+		end
+		testThread = nil
+		if stray then
+			error({ __quackExpect = true, message = stray }, 0)
+		end
+	end
+	-- An expectation failed. In the test's own thread the error ends the test; in a callback's it would
+	-- only be printed, so it is kept and the test fails when it ends
+	function Network.failed(message: string)
+		if not testThread or coroutine.running() == testThread then
+			return
+		elseif not isServer and session then
+			send({ op = "stray", id = session.id, message = message })
+		else
+			stray = stray or message
+		end
+	end
 	-- The client's copy of the test's own code: its expectations are the server's to check
 	function Network.muted(): boolean
-		return not isServer and session ~= nil and session.inside == nil
+		return not isServer and session ~= nil and session.inside == nil and coroutine.running() == testThread
 	end
 	function Network.receive(message, ...)
 		local s = session
@@ -383,7 +420,14 @@ return function(deps)
 			if log then
 				table.insert(log, { direction = "toClient", args = { ... } })
 			end
+		elseif message.op == "stray" then
+			stray = stray or message.message
+		elseif message.op == "end" then
+			s.ended = true
 		elseif message.op == "followed" then
+			for _, line in message.output or {} do
+				table.insert(s.printed, line)
+			end
 			s.lost = message.why or "its copy of the test ended first"
 		end
 	end

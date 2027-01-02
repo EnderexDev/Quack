@@ -631,7 +631,7 @@ local run = luau.load(source, { environment = {
   KEPT = function(a, s) active, stopped = a, s end, task = task, script = { Parent = folder },
   game = { GetService = function(_, name) return services[name] end },
   require = function(what)
-    return if what == "EXPECT" then function() return {} end elseif what == "NETWORK" then function() return { api = {}, muted = function() return false end } end else spec
+    return if what == "EXPECT" then function() return {} end elseif what == "NETWORK" then function() return { api = {}, muted = function() return false end, enter = function() end, settle = function() end, failed = function() end } end else spec
   end,
 } })()
 run.client()
@@ -770,9 +770,9 @@ local id, out = 0, {}
 local function run(name, test)
   id += 1
   client.followed = nil
-  client.test = function() test(client.api, "client") end
+  client.test = function() client.enter() test(client.api, "client") client.settle() end
   server.begin({ id = id, parts = {}, name = name, limit = 5 })
-  local ok, err = pcall(test, server.api, "server")
+  local ok, err = pcall(function() server.enter() test(server.api, "server") server.settle() end)
   local failure = if ok then nil else capture(err)
   local _, printed = server.finish(id)
   out.printed = (out.printed or 0) + #printed
@@ -834,6 +834,26 @@ run("the two sides take different ways", function(network, side)
   network.client(function() end)
   if side == "server" then network.client(function() end) else network.server(function() end) end
 end)
+-- an expectation that fails in a callback, after the call that made it returned
+run("a late failure in the client fails the test", function(network, side)
+  network.client(function()
+    task.delay(0.03, function() out.lateMuted = client.muted() client.failed("late, client") end)
+  end)
+  out.ownMuted = out.ownMuted or client.muted()
+  task.wait(0.1)
+end)
+run("a failure in the client after its copy of the test ended", function(network, side)
+  network.client(function() task.delay(0.05, function() client.failed("after its end") end) end)
+  if side == "server" then task.wait(0.15) end
+end)
+run("a late failure in the server fails the test", function(network, side)
+  network.server(function() task.delay(0.02, function() server.failed("late, server") end) end)
+  task.wait(0.1)
+end)
+run("the client's copy left behind does not hold the test", function(network, side)
+  network.client(function() end)
+  if side == "client" then network.flush() end
+end)
 run("no client needed, none follows", function(network) network.server(function() return 1 end) network.flush(1) end)
 out.connections = #r.OnClientEvent.list + #r.OnServerEvent.list
 print(serde.encode("json", out))
@@ -850,6 +870,12 @@ require("@lune/process").exit(0) -- a client left waiting is the runner's to can
   assert.match(out["the client's own code fails where only the server can go"].message, /\[outside Studio\] the client could not follow the test to this call \(ServerScriptService is empty here\)/);
   assert.match(out["the two sides take different ways"].message, /could not follow.*went different ways/);
   assert.match(out["a remote the client does not see is said"].message, /could not follow.*the client does not have the remote/);
+  assert.equal(out["a late failure in the client fails the test"].message, "late, client");
+  assert.equal(out["a late failure in the client fails the test"].expect, true);
+  assert.deepEqual([out.lateMuted, out.ownMuted], [false, true], "only the client's copy of the test's own code is unchecked");
+  assert.equal(out["a failure in the client after its copy of the test ended"].message, "after its end");
+  assert.equal(out["a late failure in the server fails the test"].message, "late, server");
+  passed("the client's copy left behind does not hold the test");
   passed("no client needed, none follows", false);
   assert.equal(out.connections, 0, "a spy listens only during its test");
 });

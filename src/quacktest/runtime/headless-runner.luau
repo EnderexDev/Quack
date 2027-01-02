@@ -30,7 +30,9 @@ function ctx.message(e: any): string
 	end
 	return tostring(e)
 end
+local Network
 function ctx.failExpect(message: string)
+	Network.failed(message)
 	error({ __quackExpect = true, message = message }, 0)
 end
 local function outside(what: string)
@@ -72,7 +74,7 @@ end
 
 local sendOver -- to the other side, set once the play's remote is there
 local capture, takeOutput
-local Network = require(folder.Network)({
+Network = require(folder.Network)({
 	isServer = isServer,
 	outside = outside,
 	send = function(...)
@@ -242,7 +244,11 @@ local function half(parts, name: string, side: string, limit: number, cancelled,
 		return { message = `a test is a function, or a table with a server and a client function`, traceback = "" }
 	end
 	clearOutput()
-	return limited(limit, cancelled, fn, player)
+	return limited(limit, cancelled, function(...)
+		Network.enter()
+		fn(...)
+		Network.settle()
+	end, player)
 end
 
 -- ---------------------------------------------------------------------------------------------
@@ -266,12 +272,13 @@ function Runner.client()
 		active[message.id] = nil
 		stopped[message.id] = nil
 		Network.finish(message.id)
-		control:FireServer({ op = "followed", id = message.id, why = failure and failure.message })
+		local output = failure and failure.output or takeOutput()
+		control:FireServer({ op = "followed", id = message.id, why = failure and failure.message, output = output })
 	end
 	control.OnClientEvent:Connect(function(message)
 		if message.op == "follow" then
 			return follow(message)
-		elseif message.op == "step" then
+		elseif message.op == "step" or message.op == "end" then
 			return Network.receive(message)
 		end
 		if message.op == "stop" then
@@ -339,7 +346,7 @@ function Runner.server()
 	control.OnServerEvent:Connect(function(player, message, ...)
 		if message.op == "ready" then
 			clients[player] = true
-		elseif message.op == "answer" or message.op == "heard" or message.op == "followed" then
+		elseif message.op == "answer" or message.op == "heard" or message.op == "stray" or message.op == "followed" then
 			Network.receive(message, ...)
 		elseif message.op == "done" and current and current.id == message.id then
 			current.finish("client", message.failure, message.output)
