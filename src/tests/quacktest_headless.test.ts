@@ -101,7 +101,9 @@ interface Fake {
   flag(text: string): void;
   calls(): any[];
   launched(): string[];
-  studiosAlive(): number;
+  studiosAlive(): Promise<number>;
+  /** The same by pid alone, cheap enough to sample every few ms; a pid once seen dead stays dead, whoever takes it */
+  pidsAlive(): number;
 }
 
 /** A project, its base place and the fake programs */
@@ -117,6 +119,7 @@ function fake(tests: Record<string, string[]>, o: { source?: string; system?: Pa
   for (const name of Object.keys(tests)) fs.writeFileSync(path.join(root, "tests", `${name}.luau`), `local T = require("@quack/test")\nreturn {}`);
   const base = basePlace(root, o.replication, o.twins);
   const node = process.execPath;
+  const dead = new Set<number>();
   const read = (f: string) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f), "utf8").trim().split("\n") : []);
   return {
     dir,
@@ -136,7 +139,23 @@ function fake(tests: Record<string, string[]>, o: { source?: string; system?: Pa
     flag: (text) => fs.writeFileSync(path.join(dir, "flags"), text),
     calls: () => read("calls").map((l) => JSON.parse(l)),
     launched: () => read("launched"),
-    studiosAlive: () => fs.readdirSync(dir).filter((f) => /^studio-\d+\.json$/.test(f) && realSystem.alive(Number(/\d+/.exec(f)![0]))).length,
+    pidsAlive: () =>
+      fs.readdirSync(dir).filter((file) => {
+        const pid = Number(/^studio-(\d+)\.json$/.exec(file)?.[1]);
+        if (!pid || dead.has(pid)) return false;
+        if (!realSystem.alive(pid)) dead.add(pid);
+        return !dead.has(pid);
+      }).length,
+    // by command line too: Windows gives a dead Studio's pid to any new process, and the suite starts hundreds
+    studiosAlive: async () => {
+      let alive = 0;
+      for (const file of fs.readdirSync(dir)) {
+        const pid = Number(/^studio-(\d+)\.json$/.exec(file)?.[1]);
+        if (!pid || !realSystem.alive(pid)) continue;
+        if (process.platform !== "win32" || (await realSystem.commandLine(pid)).includes(dir)) alive++;
+      }
+      return alive;
+    },
   };
 }
 
@@ -201,10 +220,27 @@ test("headless: passes and failures, each with its line; Studio stopped, closed 
   assert.ok(f.calls().some((c) => c.name === "start_stop_play" && c.is_start === false), "the play was stopped");
   assert.ok(f.calls().some((c) => c.name === "close_place"), "the place was closed");
   assert.ok(f.calls().every((c) => c.studio_id !== "user"), "the user's own Studio is never called");
-  assert.equal(f.studiosAlive(), 0);
+  assert.equal(await f.studiosAlive(), 0);
   assert.equal(copiesLeft(f), 0);
   assert.equal(slotsHeld(f), 0);
   assert.equal(createHash("sha256").update(fs.readFileSync(f.options.base!)).digest("hex"), before);
+});
+
+test("headless: the check for a Studio left open finds one, and not a process that took a dead one's pid", async (t) => {
+  if (noLune()) return t.skip(noLune());
+  const f = fake({ ASpec: ["a"] });
+  const launch = (...args: string[]) => spawn(process.execPath, args, { stdio: "ignore", windowsHide: true });
+  const studio = launch(path.join(f.dir, "studio.mjs"), f.dir, "-localPlaceFile", "x.rbxl", "--headless");
+  const other = launch("-e", "setInterval(() => {}, 1000)");
+  try {
+    for (const until = Date.now() + 10_000; Date.now() < until && f.pidsAlive() === 0; ) await new Promise((r) => setTimeout(r, 20));
+    fs.writeFileSync(path.join(f.dir, `studio-${other.pid}.json`), "{}");
+    assert.equal(f.pidsAlive(), 2);
+    assert.equal(await f.studiosAlive(), process.platform === "win32" ? 1 : 2);
+  } finally {
+    studio.kill();
+    other.kill();
+  }
 });
 
 test("headless: a stuck test, a test past its limit and a Studio that dies are told apart, and the rest still runs", async (t) => {
@@ -218,7 +254,7 @@ test("headless: a stuck test, a test past its limit and a Studio that dies are t
   assert.equal(new Set(f.launched()).size, 4, "every launch has a copy of its own name");
   assert.equal(r.stats.failed, 0);
   assert.equal(reportFailed(r), true);
-  assert.equal(f.studiosAlive(), 0);
+  assert.equal(await f.studiosAlive(), 0);
   assert.equal(copiesLeft(f), 0);
 });
 
@@ -252,7 +288,7 @@ test("headless: each step has its limit: a launch, a play start, a stop and a cl
   assert.match(dead.r.error!, /twice in a row.*code 3.*1 spec did not run/);
   assert.match(http.r.error!, /not a local place with HTTP off/);
   for (const { f } of [lists, plays, stops, closes, dead, http]) {
-    assert.equal(f.studiosAlive(), 0);
+    assert.equal(await f.studiosAlive(), 0);
     assert.equal(copiesLeft(f), 0);
     assert.equal(slotsHeld(f), 0);
   }
@@ -298,7 +334,7 @@ test("headless: two runs' Studios sign in one at a time", async (t) => {
   const broken = fake({ ASpec: ["a"] });
   const r = await executeHeadless({ ...broken.options, pastSignIn: async () => { throw new Error("the wait broke"); } });
   assert.match(r.rows[0]?.message ?? r.error!, /the wait broke/);
-  assert.equal(broken.launched().length >= 0 && broken.studiosAlive(), 0, "its Studio is not left open");
+  assert.equal(await broken.studiosAlive(), 0, "its Studio is not left open");
 });
 
 test("headless: text and Return go in two calls, never one", async (t) => {
@@ -492,7 +528,7 @@ test("headless: two runs at once stay under the cap, the one left over waits and
   const a = fake(many(8), { slotsDir });
   const b = fake(many(2), { slotsDir });
   let most = 0;
-  const watch = setInterval(() => (most = Math.max(most, a.studiosAlive() + b.studiosAlive())), 15);
+  const watch = setInterval(() => (most = Math.max(most, a.pidsAlive() + b.pidsAlive())), 15);
   const [ra, rb] = await Promise.all([executeHeadless({ ...a.options, workers: 9 }), new Promise((r) => setTimeout(r, 700)).then(() => executeHeadless(b.options))]);
   clearInterval(watch);
   assert.equal(ra.stats.passed, 16);
@@ -519,14 +555,14 @@ await executeHeadless({ ...${JSON.stringify({ ...plain, testTimeout: 60 })}, pas
   const runner = spawn(process.execPath, [script], { stdio: "ignore" });
   for (const until = Date.now() + 20_000; !f.calls().some((c) => String(c.code).includes('"op":"next"')) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
   assert.ok(f.calls().some((c) => String(c.code).includes('"op":"next"')), "killed in the middle of a test");
-  assert.equal(f.studiosAlive(), 1);
+  assert.equal(await f.studiosAlive(), 1);
   runner.kill("SIGKILL");
   await new Promise((r) => runner.on("exit", r));
   assert.equal(copiesLeft(f), 1);
   fs.writeFileSync(path.join(f.dir, "tests.json"), JSON.stringify({ ASpec: ["a"] }));
   const r = await executeHeadless(f.options);
   assert.deepEqual(statuses(r), { a: "passed" });
-  assert.equal(f.studiosAlive(), 0);
+  assert.equal(await f.studiosAlive(), 0);
   assert.equal(copiesLeft(f), 0);
   assert.equal(slotsHeld(f), 0);
 });
