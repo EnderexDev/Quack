@@ -6,6 +6,8 @@ has release notes with the details and the source commits.
 
 ## [Unreleased]
 
+## [1.0.69] - 2027-01-02
+
 ### Added
 
 - `quack test --headless` (and `headless` in the MCP `test` tool) runs Quack Test's specs in a real play, in Roblox Studios with no window: real server, client, remotes in both directions, physics and input. Each Studio opens its own copy of a local place file (`--base`, or `base` in `tests/headless.json`) with the scripts as they are on disk, and the file itself is only read. A `*Headless.luau` spec runs only here, and its tests may have a `server` and a `client` half. `T.network` works there too: its client code runs in the real client and its remotes cross the real network, in a play with the game's own scripts off, as outside Studio. A stuck test, a failed one and a Studio that died are reported apart, and the rest still runs. At most 8 Studios of small places or 3 of large ones run at once on the machine, every run counted. `--memory-stores` gives the game in-memory DataStores, MemoryStores and messages. It needs Windows and a Studio build with headless mode, which Roblox has in early access.
@@ -714,7 +716,8 @@ until its place is reopened with the new plugin.
   place config lives in `ServerStorage.Quack` (`ServerStorage.Azul` is still read)
 - No update check against npm
 
-[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.68...HEAD
+[Unreleased]: https://github.com/EnderexDev/Quack/compare/v1.0.69...HEAD
+[1.0.69]: https://github.com/EnderexDev/Quack/compare/v1.0.68...v1.0.69
 [1.0.68]: https://github.com/EnderexDev/Quack/compare/v1.0.67...v1.0.68
 [1.0.67]: https://github.com/EnderexDev/Quack/compare/v1.0.66...v1.0.67
 [1.0.66]: https://github.com/EnderexDev/Quack/compare/v1.0.65...v1.0.66
