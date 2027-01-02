@@ -17,6 +17,7 @@
 --    core GUI) is accepted and does nothing. What gives the game data only Roblox has (physics,
 --    the web, purchases) is left missing: the run says it did not run outside Studio.
 
+local LuneDateTime = require("@lune/datetime")
 local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
 local task = require("@lune/task")
@@ -605,6 +606,9 @@ return function(ctx)
 	-- -------------------------------------------------------------------------------------------
 	-- RunService
 
+	implementMethod("Workspace", "GetServerTimeNow", function()
+		return LuneDateTime.now().unixTimestampMillis / 1000
+	end)
 	-- a run here ends with its process: no server closes, so the function never runs
 	implementMethod("DataModel", "BindToClose", function(_, fn)
 		if type(fn) ~= "function" then

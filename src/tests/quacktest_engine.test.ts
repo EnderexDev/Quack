@@ -397,6 +397,11 @@ test("engine: what an older game's modules use as they load: BindToClose, the de
     expect(ran).toBe(false)
     expect(function() game:BindToClose(1) end).toThrow("BindToClose")
   end,
+  ["GetServerTimeNow is the time now, with its fraction"] = function()
+    local now = workspace:GetServerTimeNow()
+    expect(math.abs(now - os.time()) < 5).toBe(true)
+    expect(workspace:GetServerTimeNow() >= now).toBe(true)
+  end,
   ["debug's profiler and memory tags do nothing"] = function()
     debug.profilebegin("a")
     debug.profileend()
@@ -409,7 +414,7 @@ test("engine: what an older game's modules use as they load: BindToClose, the de
   };
   if (findLune()) {
     const onLune = await executeTests({ root: project(specs), engine: "lune" });
-    assert.equal(onLune.stats.passed, 2, reportText(onLune, true));
+    assert.equal(onLune.stats.passed, 3, reportText(onLune, true));
   }
   if (!own()) return t.skip("no engine of Quack's own: node scripts/build-engine.mjs");
   await allPass({
@@ -422,8 +427,7 @@ test("engine: what an older game's modules use as they load: BindToClose, the de
     expect(function() return Enum.Font.NoSuchFont end).toThrow("does not exist")
   end,
 }`,
-  }, 3);
-});
+  }, 4);});
 
 test("engine: one that cannot start leaves the run to Lune, and the report says so", async (t) => {
   if (!findLune()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
