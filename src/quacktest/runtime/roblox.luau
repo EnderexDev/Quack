@@ -605,6 +605,12 @@ return function(ctx)
 	-- -------------------------------------------------------------------------------------------
 	-- RunService
 
+	-- a run here ends with its process: no server closes, so the function never runs
+	implementMethod("DataModel", "BindToClose", function(_, fn)
+		if type(fn) ~= "function" then
+			error("BindToClose takes a function", 2)
+		end
+	end)
 	implementMethod("RunService", "IsServer", function()
 		return realm.current() == "server"
 	end)

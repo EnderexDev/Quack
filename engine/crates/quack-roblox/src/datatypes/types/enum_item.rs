@@ -3,7 +3,7 @@ use core::fmt;
 use mlua::prelude::*;
 use rbx_dom_weak::types::EnumItem as DomEnumItem;
 
-use super::{super::*, Enum, enum_to_lua};
+use super::{super::*, Enum, enum_to_lua, legacy_enum_items::LEGACY_ENUM_ITEMS};
 
 /**
     An implementation of the [EnumItem](https://create.roblox.com/docs/reference/engine/datatypes/EnumItem) Roblox datatype.
@@ -20,6 +20,11 @@ pub struct EnumItem {
 impl EnumItem {
     pub(crate) fn from_enum_and_name(parent: &Enum, name: impl AsRef<str>) -> Option<Self> {
         let enum_name = name.as_ref();
+        // the name Roblox gave it since, when this is an old one it still takes
+        let enum_name = LEGACY_ENUM_ITEMS
+            .iter()
+            .find(|(e, old, _)| *e == parent.desc.name && *old == enum_name)
+            .map_or(enum_name, |(_, _, now)| *now);
         parent.desc.items.iter().find_map(|(name, v)| {
             if *name == enum_name {
                 Some(Self {

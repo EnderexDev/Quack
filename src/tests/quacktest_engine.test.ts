@@ -387,6 +387,44 @@ return {
   }, 4);
 });
 
+test("engine: what an older game's modules use as they load: BindToClose, the debug library's tags, an enum item's old name", async (t) => {
+  const specs = {
+    "OldGameSpec.luau": `return {
+  ["BindToClose takes a function and never runs it here"] = function()
+    local ran = false
+    expect(game:BindToClose(function() ran = true end)).toBe(nil)
+    task.wait()
+    expect(ran).toBe(false)
+    expect(function() game:BindToClose(1) end).toThrow("BindToClose")
+  end,
+  ["debug's profiler and memory tags do nothing"] = function()
+    debug.profilebegin("a")
+    debug.profileend()
+    debug.setmemorycategory("b")
+    debug.resetmemorycategory()
+    expect(type(debug.traceback())).toBe("string")
+    expect(debug.info(1, "l") ~= nil).toBe(true)
+  end,
+}`,
+  };
+  if (findLune()) {
+    const onLune = await executeTests({ root: project(specs), engine: "lune" });
+    assert.equal(onLune.stats.passed, 2, reportText(onLune, true));
+  }
+  if (!own()) return t.skip("no engine of Quack's own: node scripts/build-engine.mjs");
+  await allPass({
+    ...specs,
+    "OldNameSpec.luau": `return {
+  ["an old name is the item it became"] = function()
+    expect(Enum.Font.GothamSemibold).toBe(Enum.Font.GothamMedium)
+    expect(Enum.Font.GothamSemibold.Name).toBe("GothamMedium")
+    expect(Enum.Font:FromName("GothamSemibold")).toBe(Enum.Font.GothamMedium)
+    expect(function() return Enum.Font.NoSuchFont end).toThrow("does not exist")
+  end,
+}`,
+  }, 3);
+});
+
 test("engine: one that cannot start leaves the run to Lune, and the report says so", async (t) => {
   if (!findLune()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
   const root = project({ "OneSpec.luau": "return { one = function() expect(1).toBe(1) end }" });

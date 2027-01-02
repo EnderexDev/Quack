@@ -989,6 +989,29 @@ local parent = script.parent.Main
   assert.deepEqual(installed.findings.filter((f) => f.rule.startsWith("remote-")).map((f) => f.rule), ["remote-no-listener"]);
 });
 
+test("analyze: a Rojo .meta.json that keeps unknown instances leaves its node open, and gives a folder its class", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "quack-rojo-meta-"));
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), text);
+  };
+  write("default.project.json", JSON.stringify({ name: "Game", tree: { $className: "DataModel", ReplicatedStorage: { $path: "src" } } }));
+  // what rbxlx-to-rojo writes for a script with instances under it: Studio has them, the disk does not
+  write("src/Mobs.lua", "local a = script.Animations\nreturn a\n");
+  write("src/Mobs.meta.json", '{ "ignoreUnknownInstances": true }');
+  write("src/Shut.lua", "local a = script.Animations\nreturn a\n");
+  write("src/Shut.meta.json", '{ "ignoreUnknownInstances": false }');
+  write("src/Broken.meta.json", "{ not json");
+  write("src/Kit/init.luau", "return script.Parts\n");
+  write("src/Kit/init.meta.json", '{ "ignoreUnknownInstances": true }');
+  write("src/Screen/init.meta.json", '{ "className": "ScreenGui", "ignoreUnknownInstances": true }');
+  write("src/Screen/Use.lua", "script.Parent.Enabled = false\nreturn script.Parent.Frame\n");
+  const tree = (await treeFromProject(root))!;
+  const r = analyzeProject(root, { tree });
+  assert.deepEqual(r.findings.map((f) => `${path.basename(f.file)}:${f.line} ${f.rule}`), ["Shut.lua:1 missing-child"], JSON.stringify(r.findings));
+  assert.equal(tree.byFile.get(fileKey(path.join(root, "src/Screen/Use.lua")))?.parent?.className, "ScreenGui");
+});
+
 test("analyze: a path that climbs into a Starter container, a type, or a vendored package is not reported", () => {
   // Seen in Seven Sins and ExxoCreation 2 (10/11/26): types never run, and TopbarPlus's Janitor
   // looks for the framework it was written for

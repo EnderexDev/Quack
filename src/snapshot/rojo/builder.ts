@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { log } from "../../util/log.js";
@@ -778,6 +779,30 @@ export class RojoSnapshotBuilder {
     return "Folder";
   }
 
+  /**
+   * Tree mode: what a folder's `.meta.json` files say of the tree. A node that keeps unknown
+   * instances (rbxlx-to-rojo writes one for every script with instances under it) has children the
+   * disk does not say; `init.meta.json` may also give the folder its class
+   */
+  private async readMeta(dirPath: string, names: string[], destPath: string[], results: InstanceData[]): Promise<void> {
+    for (const name of names) {
+      let meta: any;
+      try {
+        meta = JSON.parse(await fs.readFile(path.join(dirPath, name), "utf-8"));
+      } catch {
+        continue; // Rojo itself refuses it: nothing to learn from it here
+      }
+      const own = name === "init.meta.json";
+      if (meta?.ignoreUnknownInstances === true) this.noteOpen(own ? destPath : [...destPath, name.slice(0, -".meta.json".length)]);
+      if (own && destPath.length > 1 && typeof meta?.className === "string") {
+        this.ensureFolder(destPath, results);
+        const key = destPath.join("/");
+        const node = results.find((i) => i.path.join("/") === key);
+        if (node?.className === "Folder") node.className = meta.className;
+      }
+    }
+  }
+
   private async walkDirectory(
     dirPath: string,
     destPath: string[],
@@ -788,6 +813,18 @@ export class RojoSnapshotBuilder {
     if (this.isIgnored(dirPath)) return;
 
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    await this.walkEntries(dirPath, entries, destPath, results, definedChildren, skipSubProject);
+    if (this.treeMode) await this.readMeta(dirPath, entries.filter((e) => e.isFile() && e.name.endsWith(".meta.json")).map((e) => e.name), destPath, results);
+  }
+
+  private async walkEntries(
+    dirPath: string,
+    entries: Dirent[],
+    destPath: string[],
+    results: InstanceData[],
+    definedChildren: Set<string>,
+    skipSubProject: boolean,
+  ): Promise<void> {
 
     // Pre-index sibling scripts and model files once per directory (avoids O(entries^2) scans)
     let initEntry: typeof entries[number] | undefined;

@@ -8,6 +8,7 @@ mod content;
 mod r#enum;
 mod r#enum_item;
 mod r#enums;
+mod legacy_enum_items;
 mod faces;
 mod font;
 mod number_range;

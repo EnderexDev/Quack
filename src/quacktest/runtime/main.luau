@@ -520,6 +520,11 @@ local function base(r: string)
 		end
 	end
 	b.typeof = ctx.typeof
+	-- Roblox's own part of the debug library marks the profiler, which a run here does not have
+	b.debug = table.clone(debug)
+	for _, name in { "profilebegin", "profileend", "setmemorycategory", "resetmemorycategory" } do
+		b.debug[name] = function() end
+	end
 	b.print = function(...)
 		ctx.output("print", joined(...))
 	end
