@@ -365,7 +365,7 @@ test("engine: one that cannot start leaves the run to Lune, and the report says 
     const report = await executeTests({ root, engine: "quack" });
     assert.equal(report.stats.passed, 1, reportText(report, true));
     assert.equal(report.stats.engine, "lune");
-    assert.match(reportText(report), /these ran on Lune instead\n1 passed.*on Lune\.$/s);
+    assert.match(reportText(report), /^Quack's engine (?:could not start|exited) \(.+\): these ran on Lune instead\n1 passed.*on Lune\.$/s);
     // one that starts and dies at once: the run on Lune still has the place's own tree
     process.env.QUACK_ENGINE = process.execPath;
     const died = await executeTests({ root, engine: "quack" });

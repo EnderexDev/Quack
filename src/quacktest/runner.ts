@@ -91,12 +91,18 @@ export class EngineProcess {
   constructor(engine: Engine, tree: TreeSource, options: { waitTimeout?: number } = {}) {
     // tmp: this process's own name for the tree it may build, never another's
     const boot = JSON.stringify({ engine: engine.kind, tree: { source: tree.source, cache: tree.cache }, waitTimeout: options.waitTimeout ?? 2, tmp: `${process.pid}-${++started}-${Math.random().toString(36).slice(2, 8)}` });
-    this.child = spawn(engine.exe, ["run", engine.main, boot], {
-      cwd: engine.dir,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      env: process.env,
-    });
+    const name = engine.kind === "quack" ? "Quack's engine" : "Lune";
+    try {
+      this.child = spawn(engine.exe, ["run", engine.main, boot], {
+        cwd: engine.dir,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        env: process.env,
+      });
+    } catch (error) {
+      // Windows refuses a damaged exe here, before there is a process
+      throw new Error(`${name} could not start (${(error as Error).message})`);
+    }
     this.child.stdin!.on("error", () => {});
     let readyResolve!: (r: Ready) => void;
     let readyReject!: (e: Error) => void;
@@ -169,7 +175,6 @@ export class EngineProcess {
       if (!isReady) readyReject(error);
       this.onExit?.(error);
     };
-    const name = engine.kind === "quack" ? "Quack's engine" : "Lune";
     this.child.on("error", (error) => gone(`${name} could not start (${error.message})`));
     // close, not exit: it comes once stdout is read to its end, so the answer is never lost
     this.child.on("close", (code) => gone(`${name} exited (code ${code})`));

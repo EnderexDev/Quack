@@ -14,14 +14,15 @@ const { analyzeFindings, runTypes, TypeService } = await import("../types/check.
 const { QuackHub } = await import("../hub/hub.js");
 const { saveRegistry } = await import("../hub/registry.js");
 const { findTypeChecker } = await import("../types/luauLsp.js");
+const { TypeServer } = await import("../types/server.js");
 
 test.after(() => removeDir(base));
 
 const missing = () => (findTypeChecker() ? undefined : "no luau-lsp: node scripts/fetch-luau-lsp.mjs");
 
 let made = 0;
-function project(): { root: string; file: (rel: string) => string } {
-  const root = path.join(base, `p${++made}`);
+function project(name = ""): { root: string; file: (rel: string) => string } {
+  const root = path.join(base, `p${++made}`, name);
   const files: Record<string, string> = {
     "sync/ReplicatedStorage/Prices.luau": "--!strict\nlocal Prices = {}\nfunction Prices.of(level: number): number\n\treturn level * 10\nend\nreturn Prices\n",
     "sync/ReplicatedStorage/Shop.luau": '--!strict\nlocal Prices = require(script.Parent.Prices)\nlocal part = Instance.new("Part")\npart.Anchord = true\nreturn Prices.of("two")\n',
@@ -73,6 +74,59 @@ test("types: a file's errors through an open server, a dependency's change inclu
     assert.equal(service.size, 0);
   } finally {
     service.stop();
+  }
+});
+
+test("types: the whole project in a folder with an accent gives the same errors, none of a require", { skip: missing() }, async () => {
+  const { root } = project("Ação [DEV]");
+  const service = new TypeService({ placeFolders: async () => [] });
+  try {
+    const all = await service.check({ root, files: [] });
+    assert.equal(all.error, undefined);
+    assert.deepEqual(all.findings.map((f) => `${path.basename(f.file)}:${f.line}`), ["Shop.luau:4", "Shop.luau:5"], JSON.stringify(all.findings));
+    assert.equal(all.files, 3);
+  } finally {
+    service.stop();
+  }
+});
+
+test("types: a checker that cannot start is named in the answer", { skip: missing() }, async () => {
+  const { root, file } = project();
+  const broken = path.join(base, process.platform === "win32" ? "broken-lsp.exe" : "broken-lsp");
+  fs.writeFileSync(broken, "not a program", { mode: 0o755 });
+  const kept = process.env.QUACK_LUAU_LSP;
+  process.env.QUACK_LUAU_LSP = broken;
+  const service = new TypeService({ placeFolders: async () => [] });
+  try {
+    for (const files of [[], [file("Shop.luau")]]) assert.match((await service.check({ root, files })).error ?? "", process.platform === "win32" ? /^luau-lsp could not start \(/ : /^luau-lsp/);
+  } finally {
+    service.stop();
+    if (kept === undefined) delete process.env.QUACK_LUAU_LSP;
+    else process.env.QUACK_LUAU_LSP = kept;
+  }
+});
+
+test("types: many files are opened together, so none makes the checker start the others again", { skip: missing() }, async () => {
+  const { root, file } = project();
+  const checker = findTypeChecker()!;
+  const server = new TypeServer(checker, root, path.join(root, "sourcemap.json"));
+  const sent: string[] = [];
+  const send = (server as any).send.bind(server);
+  (server as any).send = (m: { method?: string }) => {
+    if (m.method?.startsWith("textDocument/")) sent.push(m.method.slice(13));
+    send(m);
+  };
+  try {
+    const found = await server.check([file("Shop.luau"), file("Fine.luau")]);
+    assert.deepEqual(found.map((f) => f.line), [4, 5]);
+    assert.deepEqual(sent, ["didOpen", "didOpen", "diagnostic", "diagnostic", "didClose", "didClose"]);
+    // one that went away ends the answer, and what was opened is closed
+    sent.length = 0;
+    await assert.rejects(server.check([file("Fine.luau"), file("Gone.luau")]), /ENOENT/);
+    assert.deepEqual(sent, ["didOpen", "didClose"]);
+    assert.ok(server.alive);
+  } finally {
+    server.stop();
   }
 });
 

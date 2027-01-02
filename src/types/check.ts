@@ -61,6 +61,15 @@ export class TypeService {
     // the same file by two names is one
     const req = { ...asked, files: [...new Map(asked.files.map((f) => [fileKey(f), path.resolve(f)])).values()] };
     const root = path.resolve(req.root);
+    // `luau-lsp analyze` takes its own folder's name in Windows' code page: in one with an accent no
+    // require was found. The server is told it in UTF-8
+    if (!req.files.length && process.platform === "win32" && /[^\x00-\x7f]/.test(root)) {
+      try {
+        req.files = scriptsOf(root);
+      } catch {
+        // checkAll says why
+      }
+    }
     const answer = (findings: TypeFinding[], error?: string): TypeReport => ({ root, findings, files: req.files.length, ms: Date.now() - started, ...(error ? { error } : {}) });
     const checker = findTypeChecker();
     if (!checker) return answer([], NOT_HERE);
@@ -121,18 +130,24 @@ export class TypeService {
 /** How long the whole project may take */
 const ALL_MS = 5 * 60_000;
 
+/** The folder of a project's scripts */
+const scriptsFolder = (root: string) => (fs.existsSync(path.join(root, "sync")) ? path.join(root, "sync") : root);
+
+function scriptsOf(root: string): string[] {
+  return fs.readdirSync(scriptsFolder(root), { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && /\.luau?$/i.test(e.name)).map((e) => path.join(e.parentPath, e.name));
+}
+
 /** `luau-lsp analyze` over the whole project */
 async function checkAll(root: string, placeFolders?: () => Promise<string[]>): Promise<TypeReport> {
   const started = Date.now();
   const checker = findTypeChecker();
-  const sync = path.join(root, "sync");
-  const folder = fs.existsSync(sync) ? sync : root;
+  const folder = scriptsFolder(root);
   const report = (findings: TypeFinding[], files: number, error?: string): TypeReport => ({ root, findings, files, ms: Date.now() - started, ...(error ? { error } : {}) });
   if (!checker) return report([], 0, NOT_HERE);
   const sourcemap = await sourcemapOf(root, placeFolders);
   let files: number;
   try {
-    files = fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && /\.luau?$/i.test(e.name)).length;
+    files = scriptsOf(root).length;
   } catch (error) {
     return report([], 0, `the project's scripts could not be read (${(error as Error).message})`);
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { runAnalyze } from "../analyze/command.js";
 import { parseLuau } from "../analyze/luau/parser.js";
 import { resolveScopes } from "../analyze/luau/scope.js";
 import { warningsOf } from "../analyze/luau/warnings.js";
-import { withSelene } from "../analyze/selene.js";
+import { findSelene, withSelene } from "../analyze/selene.js";
 import { ResidentAnalysis } from "../auto/resident.js";
 import { reviewText } from "../control/review.js";
 import { removeDir } from "./removeDir.js";
@@ -165,6 +166,17 @@ test("the review after an edit gives the warnings the edit brought, not the ones
   assert.deepEqual(again.warnings.map((w) => `${w.line} ${w.rule}`), ["5 shadowing"]);
   assert.match(reviewText({ findings: [], elsewhere: [], warnings: answer.warnings }), /^1 new warning in the file\(s\) just edited/);
   assert.equal(reviewText({ findings: [], elsewhere: [], warnings: [] }), "");
+});
+
+test("quack analyze --linter selene: a project folder with brackets in its name is read, not taken for a pattern", async (t) => {
+  if (spawnSync(findSelene(), ["--version"], { windowsHide: true }).status !== 0) return t.skip("no selene installed");
+  const outer = project({ "Game [DEV]/sync/ReplicatedStorage/A.luau": "print(Missing)\nreturn nil\n" });
+  t.after(() => removeDir(outer));
+  const out: string[] = [];
+  const code = await runAnalyze({ cwd: path.join(outer, "Game [DEV]"), files: [], json: true, linter: "selene", out: (l) => out.push(l) });
+  const report = JSON.parse(out.join("\n"));
+  assert.deepEqual(report.findings.map((f: { rule: string; line: number; file: string }) => [f.rule, f.line, path.basename(f.file)]), [["selene:undefined_variable", 1, "A.luau"]]);
+  assert.equal(code, 1);
 });
 
 test("quack analyze --linter selene: selene's findings in place of the linter's, the place's own checks kept; none installed is said", async (t) => {

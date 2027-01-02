@@ -85,7 +85,13 @@ export class TypeServer {
       types: { roblox: true, definitionFiles: [] },
       fflags: { enableByDefault: true, sync: false },
     };
-    const child = spawn(this.checker.exe, ["lsp", "--stdio", `--definitions:@roblox=${definitionsOf(this.checker, this.root)}`], { cwd: this.root, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let child: ChildProcess;
+    try {
+      child = spawn(this.checker.exe, ["lsp", "--stdio", `--definitions:@roblox=${definitionsOf(this.checker, this.root)}`], { cwd: this.root, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    } catch (error) {
+      // Windows refuses a damaged exe here, before there is a process
+      throw new Error(`luau-lsp could not start (${(error as Error).message})`);
+    }
     this.child = child;
     child.on("error", (error) => this.end(new Error(`luau-lsp could not start (${error.message})`)));
     child.on("close", (code) => this.end(new Error(`luau-lsp exited (code ${code})${this.stderr.trim() ? `: ${this.stderr.trim().split("\n").slice(-3).join(" | ")}` : ""}`)));
@@ -263,8 +269,17 @@ export class TypeServer {
         this.changed.clear();
         this.send({ method: "workspace/didChangeWatchedFiles", params: { changes } });
       }
+      // all opened, then asked, then closed: opening or closing one makes the checker start again on
+      // every module that reaches it (150 files of a game whose modules require each other in a
+      // circle: 17 s, over a minute one by one)
       const found: TypeFinding[] = [];
-      for (const file of files) found.push(...(await this.diagnose(file, fs.readFileSync(file, "utf8"))));
+      const opened: [file: string, uri: string][] = [];
+      try {
+        for (const file of files) opened.push([file, this.open(file, fs.readFileSync(file, "utf8"))]);
+        for (const [file, uri] of opened) found.push(...(await this.ask(file, uri)));
+      } finally {
+        for (const [, uri] of opened) this.closeDocument(uri);
+      }
       return onlyNew ? this.sinceHead(found) : found;
     });
     this.queue = run;

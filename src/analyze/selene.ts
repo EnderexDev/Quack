@@ -36,8 +36,9 @@ export async function seleneReport(report: AnalyzeReport, files: string[], linte
     fs.writeFileSync(config, 'std = "roblox"\n');
   }
   try {
-    const sync = path.join(root, "sync");
-    const targets = files.length ? files : [fs.existsSync(sync) ? sync : root];
+    // from the project's folder: selene looks in a folder by pattern, and "Game [DEV]" in the whole
+    // path matched nothing, a clean answer with no script read
+    const targets = files.length ? files : [fs.existsSync(path.join(root, "sync")) ? "sync" : "."];
     const run = (batch: string[]) => new Promise<string>((resolve, reject) => {
       execFile(findSelene(), ["--display-style", "json2", "--config", config, ...batch], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, windowsHide: true, timeout: 120_000 }, (error, stdout, stderr) => {
         // it exits 1 when it finds something: an answer is one that ends with its summary
