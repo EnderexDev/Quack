@@ -2,13 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { projectRoot } from "../analyze/command.js";
 import { executeTests } from "./execute.js";
+import type { EngineKind } from "./lune.js";
 import { executeHeadless, type HeadlessOptions } from "./headless/run.js";
 import { reportFailed, reportText, type TestReport } from "./report.js";
 
 /**
- * `quack test` (and the MCP tool `test`): the specs of tests/ run in Lune against the place's
- * tree, with no Studio. The hub runs them when it is up (its process has the tree loaded
- * already); with no hub this process starts Lune for the run. Exit 0 when every test passed, 1
+ * `quack test` (and the MCP tool `test`): the specs of tests/ run on Quack's engine against
+ * the place's tree, with no Studio. The hub runs them when it is up (its process has the tree
+ * loaded already); with no hub this process starts the engine for the run. Exit 0 when every test passed, 1
  * when one failed, did not run outside Studio, or the run could not happen. With --headless the
  * specs run in a real play instead (headless/run.ts), same output and exit codes.
  */
@@ -21,6 +22,8 @@ export interface TestCommand {
   filter?: string;
   /** Seconds one test may take (default 10) */
   testTimeout?: number;
+  /** quack test --engine: Quack's own, or Lune */
+  engine?: EngineKind;
   json: boolean;
   verbose: boolean;
   out: (line: string) => void;
@@ -29,7 +32,7 @@ export interface TestCommand {
   /** The headless run (tests replace it) */
   executeHeadless?: (o: HeadlessOptions) => Promise<TestReport>;
   /** Asks the hub to run it; resolves null when there is no hub (or one too old to know /api/test) */
-  hub?: (body: { root: string; files: string[]; filter?: string[]; testTimeout?: number }) => Promise<TestReport | null>;
+  hub?: (body: { root: string; files: string[]; filter?: string[]; testTimeout?: number; engine?: EngineKind }) => Promise<TestReport | null>;
   /** The registered places' folders, for a worktree's sourcemap when the run is local */
   placeFolders?: () => Promise<string[]>;
 }
@@ -73,12 +76,12 @@ export async function runTestCommand(c: TestCommand): Promise<number> {
     // null: no hub, or one too old for this; any other error of the hub is the answer, never
     // run a second time here (a timeout means the hub is still running it)
     try {
-      report = await c.hub({ root, files, ...(filter ? { filter } : {}), ...(c.testTimeout ? { testTimeout: c.testTimeout } : {}) });
+      report = await c.hub({ root, files, ...(filter ? { filter } : {}), ...(c.testTimeout ? { testTimeout: c.testTimeout } : {}), ...(c.engine ? { engine: c.engine } : {}) });
     } catch (error) {
       report = { root, rows: [], stats: { passed: 0, failed: 0, notRun: 0, specs: 0, ms: 0, tree: "" }, error: `the hub could not run it: ${(error as Error).message}` };
     }
   }
-  report ??= await executeTests({ root, files, filter, placeFolders: c.placeFolders, testTimeout: c.testTimeout });
+  report ??= await executeTests({ root, files, filter, placeFolders: c.placeFolders, testTimeout: c.testTimeout, ...(c.engine ? { engine: c.engine } : {}) });
   c.out(c.json ? JSON.stringify(report, null, 2) : reportText(report, c.verbose));
   return reportFailed(report) ? 1 : 0;
 }

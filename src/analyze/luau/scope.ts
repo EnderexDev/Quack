@@ -26,6 +26,8 @@ export interface Decl {
   methodOf?: NameExpr;
   /** The function it names: `local function f`, `local f = function` */
   func?: FunctionExpr;
+  /** The declaration of the same name still in sight where this one is made, which it hides */
+  hides?: Decl;
 }
 
 export interface Scopes {
@@ -63,6 +65,8 @@ export function resolveScopes(chunk: Chunk): Scopes {
 
   const declare = (scope: Scope, b: Binding, kind: Decl["kind"], init?: Expr, methodOf?: NameExpr, func?: FunctionExpr): Decl => {
     const d: Decl = { name: b.name, at: b.start, kind, init, assigned: [], top: scope === root, methodOf, func: func ?? (init?.kind === "Function" ? init : undefined) };
+    const hidden = scope.find(b.name);
+    if (hidden) d.hides = hidden;
     scope.vars.set(b.name, d);
     decls.push(d);
     return d;

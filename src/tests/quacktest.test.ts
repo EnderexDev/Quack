@@ -21,7 +21,7 @@ const { editText, playText } = await import("../quacktest/text.js");
 const { QuackHub } = await import("../hub/hub.js");
 const { saveRegistry } = await import("../hub/registry.js");
 const { reviewAnswer } = await import("../control/review.js");
-const { LuneProcess } = await import("../quacktest/runner.js");
+const { EngineProcess } = await import("../quacktest/runner.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonCli = path.join(here, "..", "cli.js");
@@ -84,7 +84,7 @@ test("classify: an assertion fails, a piece of Roblox Lune lacks did not run, th
 });
 
 test("a project's specs run against its sourcemap: passes, failures and what did not run, each with its line", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const root = project(
     {
       "ReplicatedStorage/Shop.luau": `local Config = require(script.Parent.Config)
@@ -208,9 +208,10 @@ return { ["uses a helper"] = function() expect(helper.double(2)).toBe(4) end }`,
   assert.doesNotMatch(text, /price grows with the level/, "a pass is listed only in the verbose mode");
   assert.match(reportText(report, true), /passed  price grows with the level \([\d.]+ ms\)\n    \| price checked/, "verbose shows what a passed test printed");
 
-  // the tree was kept: a second run reads the .rbxl instead of the sourcemap
+  // on Lune the tree was kept: a second run reads the .rbxl instead of the sourcemap
   const source = await treeSource(root);
-  assert.ok(!("error" in source) && source.tree.cache && fs.existsSync(source.tree.cache));
+  assert.ok(!("error" in source) && source.tree.cache);
+  assert.equal(fs.existsSync(source.tree.cache), engine()!.kind === "lune");
   const again = await executeTests({ root, files: [path.join(root, "tests", "Other", "OtherSpec.luau")] });
   assert.deepEqual(again.rows.map((r) => [r.test, r.status]), [["uses a helper", "passed"]]);
 });
@@ -245,7 +246,7 @@ test("the specs an edit reaches: through the requires the analyzer reads, a help
 });
 
 test("the hub's pool: a ready process serves the next run, and none is left behind", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const root = project({ "ReplicatedStorage/A.luau": "return 1" }, { "ASpec.luau": `return { one = function() require("@quack/test").expect(require(game:GetService("ReplicatedStorage").A)).toBe(1) end }` }, [
     { name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("A", "sync/ReplicatedStorage/A.luau")] },
   ]);
@@ -268,23 +269,23 @@ test("the hub's pool: a ready process serves the next run, and none is left behi
   pool.stop();
   const stopped = await running;
   assert.ok(Date.now() - t0 < 10_000, "not after the slow test's 30 s");
-  assert.match(stopped.error ?? "", /Lune exited/);
+  assert.match(stopped.error ?? "", /(Quack's engine|Lune) exited/);
   assert.ok(await gone(pid), "the pool's process exits when the pool stops");
   assert.match((await executeTests({ root, pool })).error ?? "", /the hub is stopping/);
 });
 
 test("a ready process exits by itself when the process that started it dies", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const root = project({ "ReplicatedStorage/A.luau": "return 1" }, {}, [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("A", "sync/ReplicatedStorage/A.luau")] }]);
   const runner = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "quacktest", "runner.js");
   const lune = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "quacktest", "lune.js");
   const projectJs = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "quacktest", "project.js");
   const script = `
-    const { LuneProcess } = await import(${JSON.stringify(new URL(`file:///${runner.replace(/\\/g, "/")}`).href)});
+    const { EngineProcess } = await import(${JSON.stringify(new URL(`file:///${runner.replace(/\\/g, "/")}`).href)});
     const { engine } = await import(${JSON.stringify(new URL(`file:///${lune.replace(/\\/g, "/")}`).href)});
     const { treeSource } = await import(${JSON.stringify(new URL(`file:///${projectJs.replace(/\\/g, "/")}`).href)});
     const source = await treeSource(${JSON.stringify(root)});
-    const p = new LuneProcess(engine(), source.tree);
+    const p = new EngineProcess(engine(), source.tree);
     await p.ready;
     console.log(p.pid);
     process.exit(0);
@@ -299,7 +300,7 @@ test("a ready process exits by itself when the process that started it dies", as
 });
 
 test("quack test with no specs says so and exits 0; with one that fails, exits 1", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const none = project({ "ReplicatedStorage/A.luau": "return 1" }, {});
   const lines: string[] = [];
   assert.equal(await runTestCommand({ cwd: none, files: [], json: false, verbose: false, out: (l) => lines.push(l) }), 0);
@@ -314,7 +315,7 @@ test("quack test with no specs says so and exits 0; with one that fails, exits 1
 });
 
 test("a worktree runs its own scripts against the synced checkout's sourcemap, its new script included", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe", encoding: "utf8" });
   const checkout = project(
     { "ReplicatedStorage/Price.luau": "return { of = function(l) return 10 * l end }" },
@@ -341,7 +342,7 @@ return { ["bonus"] = function() expect(require(game:GetService("ReplicatedStorag
 });
 
 test("hub: /api/test runs explicit suites and selects specs for edits and plays", { timeout: 120000 }, async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-hub-"));
   const folder = path.join(tmp, "Game");
   fs.mkdirSync(folder);
@@ -426,30 +427,30 @@ return { ["count"] = function() expect(require(RS.Pets).count).toBe(4) end }`,
   assert.equal(hub.tests.pool.size, 0, "the hub's stop leaves no Quack Test process");
 });
 
-test("the kept tree: two runs building it at once both pass, and a cut one is built again", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+test("the tree Lune keeps: two runs building it at once both pass, and a cut one is built again", async (t) => {
+  if (!engine("lune")) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const root = project({ "ReplicatedStorage/A.luau": "return 1" }, { "ASpec.luau": `return { one = function() require("@quack/test").expect(require(game:GetService("ReplicatedStorage").A)).toBe(1) end }` }, [
     { name: "ReplicatedStorage", className: "ReplicatedStorage", children: [module("A", "sync/ReplicatedStorage/A.luau")] },
   ]);
-  const [a, b, c] = await Promise.all([executeTests({ root }), executeTests({ root }), executeTests({ root })]);
+  const [a, b, c] = await Promise.all([executeTests({ root, engine: "lune" }), executeTests({ root, engine: "lune" }), executeTests({ root, engine: "lune" })]);
   for (const r of [a, b, c]) assert.equal(r.stats.passed, 1, r.error ?? r.rows[0]?.message);
   const source = await treeSource(root);
   assert.ok(!("error" in source));
   const cache = source.tree.cache!;
   assert.deepEqual(fs.readdirSync(path.dirname(cache)).filter((n) => n.endsWith(".tmp")), [], "no temporary file left behind");
   fs.writeFileSync(cache, "not a place");
-  const again = await executeTests({ root });
+  const again = await executeTests({ root, engine: "lune" });
   assert.equal(again.stats.passed, 1, again.error ?? again.rows[0]?.message);
   assert.ok(fs.statSync(cache).size > 100, "the cut tree was replaced");
   // a run keeps the tree and its index alive together (the prune drops what no run touched)
   const old = new Date(Date.now() - 30 * 86400_000);
   for (const f of [cache, `${cache}.index.json`]) fs.utimesSync(f, old, old);
-  await executeTests({ root });
+  await executeTests({ root, engine: "lune" });
   for (const f of [cache, `${cache}.index.json`]) assert.ok(fs.statSync(f).mtimeMs > Date.now() - 60_000, `${path.basename(f)} touched`);
 });
 
 test("the pool remakes a ready process when the project's sourcemap changes, before the next run", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const tree = (names: string[]): MapNode[] => [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: names.map((n) => module(n, `sync/ReplicatedStorage/${n}.luau`)) }];
   const root = project({ "ReplicatedStorage/A.luau": "return 1", "ReplicatedStorage/B.luau": "return 2" }, { "ASpec.luau": `return { one = function() require("@quack/test").expect(require(game:GetService("ReplicatedStorage").A)).toBe(1) end }` }, tree(["A"]));
   const pool = new StandbyPool({ refreshMs: 60_000 });
@@ -489,7 +490,7 @@ test("the review hook waits a few seconds at most for the specs, and says they w
 
 test("a run is limited by its silence, not its length: a long run with progress ends, a stuck load or an early exit fails fast", async (t) => {
   const real = engine();
-  if (!real) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!real) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   // five tests of 0.4 s each under a 1 s silence limit: every test's end is a sign of life
   const root = project({ "ReplicatedStorage/A.luau": "return 1" }, { "SlowSpec.luau": `local T = {}
 for i = 1, 5 do T["slow " .. i] = function() task.wait(0.4) end end
@@ -498,7 +499,7 @@ return T` }, [{ name: "ReplicatedStorage", className: "ReplicatedStorage", child
   assert.ok(!("error" in source));
   // no cache folder: the tree's write fails, the run does not
   const tree = { ...source.tree, cache: path.join(root, "no", "such", "folder", "tree.rbxl") };
-  const long = await new LuneProcess(real, tree).run({ root, specs: findSpecs(root), testTimeout: 5 }, 1000);
+  const long = await new EngineProcess(real, tree).run({ root, specs: findSpecs(root), testTimeout: 5 }, 1000);
   assert.equal((long.specs as any[])[0].tests.length, 5);
   assert.ok((long.specs as any[])[0].tests.every((x: any) => x.ok), JSON.stringify(long));
 
@@ -506,27 +507,27 @@ return T` }, [{ name: "ReplicatedStorage", className: "ReplicatedStorage", child
   const fake = (code: string) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-engine-"));
     fs.writeFileSync(path.join(dir, "main.luau"), code);
-    return { lune: real.lune, main: path.join(dir, "main.luau"), dir };
+    return { kind: real.kind, exe: real.exe, main: path.join(dir, "main.luau"), dir };
   };
   const t0 = Date.now();
-  const hung = new LuneProcess(fake(`require("@lune/task").wait(60)`), tree);
+  const hung = new EngineProcess(fake(`require("@lune/task").wait(60)`), tree);
   await assert.rejects(hung.run({ root, specs: [] }, 800), /no progress for 1 s/);
   assert.ok(Date.now() - t0 < 5000, "the limit counts the load too");
   assert.ok(await gone(hung.pid!), "the stuck process is stopped");
   assert.equal(hung.exitedAlone, false, "stopped by the limit: never taken for a tree Lune could not read");
 
   // a runtime that says it is ready and exits before the request: the run fails at once
-  const early = new LuneProcess(fake(`require("@lune/stdio").write("@@quacktest-ready@@ {}\\n")`), tree);
+  const early = new EngineProcess(fake(`require("@lune/stdio").write("@@quacktest-ready@@ {}\\n")`), tree);
   await early.ready;
   const until = Date.now() + 5000;
   while (early.alive && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
   const t1 = Date.now();
-  await assert.rejects(early.run({ root, specs: [] }, 60_000), /Lune exited/);
+  await assert.rejects(early.run({ root, specs: [] }, 60_000), /(Quack's engine|Lune) exited/);
   assert.ok(Date.now() - t1 < 1000, "not after the minute of silence");
   assert.equal(early.exitedAlone, true);
 
   // an answer past 64 MB is said as such, not lost in silence
-  const huge = new LuneProcess(fake(`local stdio = require("@lune/stdio")
+  const huge = new EngineProcess(fake(`local stdio = require("@lune/stdio")
 stdio.write("@@quacktest-ready@@ {}\\n")
 stdio.readLine()
 stdio.write('@@quacktest-result@@ {"crashed":"' .. string.rep("x", 65 * 1024 * 1024) .. '"}\\n')`), tree);
@@ -534,7 +535,7 @@ stdio.write('@@quacktest-result@@ {"crashed":"' .. string.rep("x", 65 * 1024 * 1
 });
 
 test("a sourcemap cut mid-write or emptied: the sync folder's tree, and the run still passes", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const root = project({ "ReplicatedStorage/A.luau": "return 1" }, { "ASpec.luau": `return { one = function() require("@quack/test").expect(require(game:GetService("ReplicatedStorage").A)).toBe(1) end }` });
   for (const text of ['{"name": "Game", "className": "DataModel", "children": [{"name": "Repl', ""]) {
     fs.writeFileSync(path.join(root, "sourcemap.json"), text);
@@ -545,7 +546,7 @@ test("a sourcemap cut mid-write or emptied: the sync folder's tree, and the run 
 });
 
 test("a sourcemap that looks whole but Lune cannot read, and a cache that cannot be written: the run still passes", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const spec = { "ASpec.luau": `return { one = function() require("@quack/test").expect(require(game:GetService("ReplicatedStorage").A)).toBe(1) end }` };
   // cut right after an object: it ends in "}" and passes the quick check, then Lune refuses it
   const root = project({ "ReplicatedStorage/A.luau": "return 1" }, spec);
@@ -594,7 +595,7 @@ test("a sourcemap that looks whole but Lune cannot read, and a cache that cannot
 
 test("the runtime's answer as one long line, in many pieces, is read whole and fast", async (t) => {
   const real = engine();
-  if (!real) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!real) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quacktest-engine-"));
   fs.writeFileSync(path.join(dir, "main.luau"), `local stdio = require("@lune/stdio")
 stdio.write("@@quacktest-ready@@ {}\\n")
@@ -604,7 +605,7 @@ stdio.write('@@quacktest-result@@ {"specs":[],"ms":1,"crashed":"' .. string.rep(
   const source = await treeSource(root);
   assert.ok(!("error" in source));
   const t0 = Date.now();
-  const raw = await new LuneProcess({ lune: real.lune, main: path.join(dir, "main.luau"), dir }, source.tree).run({ root, specs: [] }, 30_000);
+  const raw = await new EngineProcess({ kind: real.kind, exe: real.exe, main: path.join(dir, "main.luau"), dir }, source.tree).run({ root, specs: [] }, 30_000);
   assert.equal(raw.crashed?.length, 4_000_000);
   assert.ok(Date.now() - t0 < 5000);
 });
@@ -621,7 +622,7 @@ test("what setup.luau requires reaches every spec; a failing setup.luau is not c
   );
   assert.deepEqual((await reachingSpecs(root, [path.join(root, "sync", "ReplicatedStorage", "Seed.luau")])).map((s) => s.name), ["ASpec", "BSpec"]);
   assert.deepEqual((await reachingSpecs(root, [path.join(root, "sync", "ReplicatedStorage", "Other.luau")])).map((s) => s.name), ["ASpec"]);
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   fs.writeFileSync(path.join(root, "tests", "setup.luau"), "error('setup broke')");
   const report = await executeTests({ root });
   assert.deepEqual(report.rows.map((r) => [r.spec, r.test, r.status]), [["tests/setup.luau", null, "failed"]]);
@@ -642,7 +643,7 @@ test("quack test refuses a timeout of 0, and a hub's error is said instead of ru
 });
 
 test("Signal:Once and Signal:Wait work on queued RemoteEvent signals fired before listening", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const root = project(
     { "ReplicatedStorage/Ping.luau": "return 1" },
     {
@@ -720,7 +721,7 @@ async function gone(pid: number): Promise<boolean> {
 
 
 test("the stores take a DataStoreSetOptions with its metadata, and a sorted map's range honours sort keys", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const root = project({ "ReplicatedStorage/A.luau": "return 1" }, { "StoreSpec.luau": `local expect = require("@quack/test").expect
 local function keys(rows)
 	local out = {}
@@ -773,7 +774,7 @@ return {
 });
 
 test("a script's file gone from disk takes only the script: what its folder still holds stays requirable", async (t) => {
-  if (!engine()) return t.skip("no Lune: node scripts/fetch-lune.mjs");
+  if (!engine()) return t.skip("no engine: node scripts/build-engine.mjs or fetch-lune.mjs");
   const tree = [{ name: "ReplicatedStorage", className: "ReplicatedStorage", children: [
     { ...module("Foo", "sync/ReplicatedStorage/Foo.luau"), children: [module("Bar", "sync/ReplicatedStorage/Foo/Bar.luau")] },
   ] }];

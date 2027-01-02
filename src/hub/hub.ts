@@ -26,6 +26,8 @@ import type { StudioPort, Timings } from "../queue/queue.js";
 import { AnalysisService } from "../auto/service.js";
 import { HubAutomation } from "../auto/hubAuto.js";
 import { HubTests } from "../quacktest/hubTests.js";
+import { projectRoot } from "../analyze/locator.js";
+import { TypeService } from "../types/check.js";
 import { AUTO_FEATURES, autoSettingsPath, flavorFile, type AutoFeature, type AutoPatch } from "../auto/settings.js";
 import { ErrorsWatch } from "../auto/errorsWatch.js";
 import { LINKED_MAX, readLinkedGames, updateLinkedGames } from "../auto/linkedGames.js";
@@ -344,6 +346,8 @@ export class QuackHub {
   readonly auto: HubAutomation;
   /** Quack Test: the runs asked for, the ones after an AI's edit and before a play, and the ready processes */
   readonly tests: HubTests;
+  /** `quack types`: a luau-lsp kept open per project */
+  readonly types: TypeService;
   private autoTimer?: NodeJS.Timeout;
 
   constructor(private readonly options: HubOptions) {
@@ -364,6 +368,7 @@ export class QuackHub {
       placeOf: (root) => this.auto.placeOf(root),
       log: (line) => this.log(line),
     });
+    this.types = new TypeService({ placeFolders: async () => Object.values(this.registry().places).map((p) => p.folder) });
     this.queues = new HubQueues({
       registryFile: options.registryFile,
       places: () => this.registry().places,
@@ -576,6 +581,7 @@ export class QuackHub {
     if (this.autoTimer) clearInterval(this.autoTimer);
     this.auto.stop();
     this.tests.stop();
+    this.types.stop();
     this.analysis.stop();
     this.errorsWatch.stop();
     // A start or replacement already under way finishes first, so its daemon is in the list below
@@ -1226,7 +1232,19 @@ export class QuackHub {
             if (!filter.every((f) => typeof f === "string")) throw new ApiError(400, "filter must be a list of texts");
             const limit = body.testTimeout;
             if (limit !== undefined && (typeof limit !== "number" || !(limit > 0 && limit <= 600))) throw new ApiError(400, "testTimeout must be seconds, 600 at most");
-            this.tests.run(body.root as string, files as string[], filter as string[], limit as number | undefined).then((report) => send(200, report), fail);
+            const engine = body.engine;
+            if (engine !== undefined && engine !== "quack" && engine !== "lune") throw new ApiError(400, "engine must be quack or lune");
+            this.tests.run(body.root as string, files as string[], filter as string[], limit as number | undefined, engine).then((report) => send(200, report), fail);
+            return;
+          }
+          if (url.pathname === "/api/types") {
+            // Luau's type errors in a project's scripts (quack types). Read-only
+            const files: unknown[] = body.files === undefined ? [] : Array.isArray(body.files) ? body.files : [null];
+            const script = (f: unknown) => typeof f === "string" && path.isAbsolute(f) && /\.luau?$/i.test(f) && fs.existsSync(f);
+            if (files.length > 200 || !files.every(script)) throw new ApiError(400, "files must be absolute paths of scripts on disk, 200 at most");
+            // a project, never any folder: the checker watches all of it
+            if (typeof body.root !== "string" || !path.isAbsolute(body.root) || projectRoot(body.root) !== path.resolve(body.root)) throw new ApiError(400, "root must be the absolute path of a project folder (one with sync/ or a project file)");
+            this.types.check({ root: body.root, files: files as string[], onlyNew: body.onlyNew === true }).then((report) => send(200, report), fail);
             return;
           }
           if (url.pathname === "/api/automation") {

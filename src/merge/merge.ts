@@ -4,6 +4,7 @@ import path from "node:path";
 import { config, readMergeSettings, type AiProvider, type QuackConfig } from "../config.js";
 import { claudeArgs, codexArgs, codexReply, detectAiCached, resolveAi, skippedNote, type Detected } from "./ai.js";
 import { run } from "./cli.js";
+import { findTypeChecker } from "../types/luauLsp.js";
 import { log } from "../util/log.js";
 
 /**
@@ -161,7 +162,7 @@ async function withTempFiles<T>(
   }
 }
 
-/** luau-lsp from config, else the newest one Rokit installed, else PATH */
+/** luau-lsp from config, else the newest one Rokit installed, else the one Quack carries */
 export function findLuauLsp(): string | null {
   if (config.merge.luauLsp) return config.merge.luauLsp;
   const storage = path.join(os.homedir(), ".rokit", "tool-storage", "johnnymorganz", "luau-lsp");
@@ -174,7 +175,7 @@ export function findLuauLsp(): string | null {
   } catch {
     // not installed through Rokit
   }
-  return null;
+  return findTypeChecker()?.exe ?? null;
 }
 
 const exeName = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);

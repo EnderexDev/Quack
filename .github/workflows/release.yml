@@ -39,7 +39,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app/src-tauri
+          workspaces: |
+            app/src-tauri
+            engine
 
       - name: Install
         run: npm ci
@@ -51,6 +53,8 @@ jobs:
         run: |
           npm run build
           node scripts/fetch-lune.mjs
+          node scripts/fetch-luau-lsp.mjs
+          node scripts/build-engine.mjs
           node --test --test-concurrency=6 "dist/tests/*.test.js"
 
       - name: Version

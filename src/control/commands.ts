@@ -20,6 +20,7 @@ import { ANALYTICS_KINDS, defaultAnalyticsBody } from "../cloud/analytics.js";
 import { RobloxHttpError } from "../cloud/http.js";
 import { counted, fmtCount, isRetryStatus, logClockOffMs, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, QUERY_MAX, unionSessions, rateWindows, relevantSessions, searchSessionLogs, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, spanText, SESSION_SAMPLE_MAX, summarizeByVersion, TOTAL_CAP, versionColumn, WINDOW_DAYS_MAX, windowStart, windowStartHours, type LogLine, type PlaySession, type SpanKnown, type SpanStart, type VersionColumn, type VersionSummary } from "../cloud/observability.js";
 import { projectRoot, runAnalyze } from "../analyze/command.js";
+import { runTypes, type TypeReport } from "../types/check.js";
 import { projectFileOf, sourcemapFromProject } from "../analyze/project.js";
 import type { GameTree, SourcemapNode } from "../analyze/tree.js";
 import { buttonsCode, installCode, probeErrorLine, productionErrorAt, probeErrors, readCode, removeCode, requireCode, signature, type CollectedError } from "../analyze/probe.js";
@@ -99,6 +100,13 @@ interface Options {
   daemons: boolean;
   /** test --headless: in Studios with no window, on copies of --base, --workers at once */
   headless: boolean;
+  /** test --engine: quack (default) or lune */
+  engine?: "quack" | "lune";
+  /** analyze --warnings and --linter */
+  warnings: boolean;
+  linter?: "quack" | "selene";
+  /** types --new */
+  onlyNew: boolean;
   base?: string;
   workers?: string;
   memoryStores: boolean;
@@ -316,6 +324,10 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       follow: { type: "boolean", short: "f" },
       connected: { type: "boolean" },
       headless: { type: "boolean" },
+      engine: { type: "string" },
+      warnings: { type: "boolean" },
+      linter: { type: "string" },
+      new: { type: "boolean" },
       base: { type: "string" },
       workers: { type: "string" },
       "memory-stores": { type: "boolean" },
@@ -507,10 +519,16 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
     if (!Number.isFinite(value) || value < 0) throw new UsageError(`--${name} must be a number`);
     return value;
   };
+  if (values.engine !== undefined && values.engine !== "quack" && values.engine !== "lune") throw new UsageError("--engine is quack or lune");
+  if (values.linter !== undefined && values.linter !== "quack" && values.linter !== "selene") throw new UsageError("--linter is quack or selene");
   return {
     command: positionals[0],
     args: positionals.slice(1),
     options: {
+      engine: values.engine as "quack" | "lune" | undefined,
+      warnings: values.warnings === true,
+      linter: values.linter as "quack" | "selene" | undefined,
+      onlyNew: values.new === true,
       json: values.json === true,
       verbose: values.verbose === true,
       yes: values.yes === true,
@@ -722,7 +740,13 @@ See
   conflict <id> [place]     A conflict's saved disk version and the script as it is now
   choices                   Connections waiting for a choice (folder in use, second Studio, Set up)
   doctor                    Checks the hub, its build, the plugin and the registered folders
-  analyze [file...] [--path <folder>] [--json]   A static check of the synced Luau: Quack's
+  types [file...] [--new] [--path <folder>] [--json]   The type errors of the scripts named, or of
+                            the whole project, by Luau's own checker (luau-lsp, which Quack
+                            carries, with Roblox's types and the place's tree). The hub keeps it
+                            open: the first check takes seconds, the next ones milliseconds a
+                            file. --new leaves out the errors the files had at git's HEAD. Exit 1
+                            when it finds something
+  analyze [file...] [--path <folder>] [--warnings] [--linter quack|selene] [--json]   A static check of the synced Luau: Quack's
                             own parser and linter (a syntax error, an undefined variable, a
                             wrong argument count...), and what only Quack knows (the tree, which
                             module each require reaches): a module member that is not there
@@ -733,17 +757,23 @@ See
                             modules the text cannot tell. Files: only those reported (the whole
                             place is still read). Exit 1 when it finds something. In a Rojo
                             project (a project file, no sync folder) the tree comes from the
-                            project file
-  test [file...] [--path <folder>] [--filter <a,b>] [--timeout <s>] [--verbose] [--json]   Quack Test: the specs
-                            of the project's tests/ (next to sync/, never in the game) run in
-                            Lune against the place's tree, no Studio needed. A spec is a module
+                            project file. Warnings (a local that hides another, a global by a
+                            missing "local", names and values that do not match, a deprecated
+                            member) never fail it: listed for the files named, or with
+                            --warnings. --linter selene gives the installed selene's findings in
+                            place of Quack's linter's
+  test [file...] [--path <folder>] [--filter <a,b>] [--timeout <s>] [--engine quack|lune] [--verbose] [--json]   Quack Test: the specs
+                            of the project's tests/ (next to sync/, never in the game) run on
+                            Quack's engine against the place's tree, no Studio needed. A spec is a module
                             named *Spec.luau returning { ["name"] = function() ... end }, with
                             require("@quack/test").expect(x).toBe(y); tests/setup.luau runs first.
                             Files: spec files to run, or scripts (only the specs whose requires
                             reach them run). Lists what failed and what did not run outside
-                            Studio (a piece of Roblox Lune lacks, named), each with file:line;
+                            Studio (a piece of Roblox it lacks, named), each with file:line;
                             --verbose lists every test and its prints; --timeout is each test's
-                            limit (default 10 s). Exit 1 unless all passed
+                            limit (default 10 s). --engine lune runs them on Lune, the engine
+                            before Quack's own (QUACK_TEST_ENGINE=lune: always). Exit 1 unless
+                            all passed
   test --headless [--base <file.rbxl>] [--workers <n>] [--memory-stores] [--slot-wait <s>]   The
                             same specs in a real play, in Studios with no window (Windows, a
                             Studio build with headless mode, signed in): real server, client,
@@ -1411,6 +1441,8 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
         root: options.path,
         files: [...args, ...(options.files ? options.files.split(",").map((f) => f.trim()).filter(Boolean) : [])],
         json: options.json,
+        warnings: options.warnings,
+        ...(options.linter ? { linter: options.linter } : {}),
         out: ctx.out,
         placeFolders: async () => ((await client.get("/api/state")).places as Place[]).map((p) => p.folder),
         // only a play already running is read: analyze never starts one
@@ -1424,6 +1456,25 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
           evalServer: (placeId, code, timeoutMs) => studio(ctx, { placeId, folder: "" }, "eval", { code, peer: "server", timeoutMs }, timeoutMs),
         },
       });
+    case "types":
+      return runTypes({
+        cwd: ctx.cwd,
+        root: options.path,
+        files: [...args, ...(options.files ? options.files.split(",").map((f) => f.trim()).filter(Boolean) : [])],
+        onlyNew: options.onlyNew,
+        json: options.json,
+        out: ctx.out,
+        // the hub keeps the checker open; no hub (or an older one): this process starts one
+        hub: async (body) => {
+          try {
+            return (await client.post("/api/types", { ...body }, 6 * 60_000)) as TypeReport;
+          } catch (error) {
+            if (error instanceof HubOffline || (error instanceof HubError && error.status === 404)) return null;
+            throw error;
+          }
+        },
+        placeFolders: async () => ((await client.get("/api/state")).places as Place[]).map((p) => p.folder),
+      });
     case "test":
       if (!options.headless && (options.base !== undefined || options.workers !== undefined || options.memoryStores || options.slotWait !== undefined)) throw new UsageError("--base, --workers, --memory-stores and --slot-wait go with --headless");
       return runTestCommand({
@@ -1432,6 +1483,7 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
         files: [...args, ...(options.files ? options.files.split(",").map((f) => f.trim()).filter(Boolean) : [])],
         filter: options.filter,
         testTimeout: options.timeout,
+        ...(options.engine ? { engine: options.engine } : {}),
         json: options.json,
         verbose: options.verbose,
         out: ctx.out,

@@ -1,10 +1,11 @@
 --!nocheck
--- Quack Test's runtime: one Lune process runs one batch of specs against the place's tree.
+-- Quack Test's runtime: one process runs one batch of specs against the place's tree, on Quack's
+-- own engine (engine/) or on Lune, the way back. `boot.engine` says which.
 --
---   lune run main.luau <boot JSON> (or a file holding it)
+--   quack-engine run main.luau <boot JSON> (or a file holding it)
 --
--- It loads the tree first (the .rbxl kept from an earlier build, else built from the sourcemap
--- or the tree file Quack wrote, then kept), prints a ready line, and waits for one request line
+-- It loads the tree first (Quack's engine reads the sourcemap or the tree file Quack wrote; on
+-- Lune, the .rbxl kept from an earlier build, else built from them and kept), prints a ready line, and waits for one request line
 -- on stdin. The hub starts it before anyone asks (a standby: the tree is loaded by the time a
 -- run comes) and replaces it after its run, since a test may change the tree; the CLI with no
 -- hub starts it and writes the request at once. Closing stdin before a request ends it. The
@@ -35,7 +36,10 @@ local bootArg = assert(process.args[1], "usage: main.luau <boot JSON, or a file 
 local boot = serde.decode("json", if string.sub(bootArg, 1, 1) == "{" then bootArg else fs.readFile(bootArg))
 local Instance = roblox.Instance
 
-local ctx = { Enum = roblox.Enum, waitTimeout = boot.waitTimeout or 2 }
+-- What only Quack's engine has; nil on Lune
+local engine = if boot.engine == "quack" then require("@quack/engine") else nil
+
+local ctx = { Enum = roblox.Enum, waitTimeout = boot.waitTimeout or 2, engine = engine }
 
 -- ---------------------------------------------------------------------------------------------
 -- Errors: what a failure says, where it happened, whether it is the code's or the run's
@@ -229,6 +233,17 @@ end
 
 local function loadTree()
 	local t = boot.tree
+	if engine then
+		local scripts
+		game, scripts = engine.loadTree(t.source)
+		fileOf = setmetatable({}, { __mode = "k" })
+		byFile = {}
+		for _, entry in scripts do
+			fileOf[entry[1]] = entry[2]
+			byFile[entry[2]] = entry[1]
+		end
+		return true, #scripts
+	end
 	local built = false
 	local index
 	-- a kept tree that cannot be read (cut, or from another Lune) is built again and replaced
@@ -401,10 +416,7 @@ local network = require("./roblox")(ctx)
 local tags = require("./tags")(ctx)
 local expect = require("./expect")(ctx)
 
-local count = 0
-for _ in game:GetDescendants() do
-	count += 1
-end
+local count = if engine then engine.count(game) else #game:GetDescendants()
 stdio.write(READY .. serde.encode("json", { ms = math.floor((os.clock() - started) * 1000), instances = count, scripts = scriptCount, built = built }) .. "\n")
 
 -- ---------------------------------------------------------------------------------------------
@@ -461,6 +473,12 @@ local function base(r: string)
 		return bases[r]
 	end
 	local b = {}
+	if engine then
+		-- Luau's own library, which Lune's load adds to each environment by itself
+		for name, value in engine.luau do
+			b[name] = value
+		end
+	end
 	for key, value in roblox do
 		if string.match(key, "^%u") then
 			b[key] = value
@@ -528,11 +546,20 @@ local function envFor(r: string, script: any, from: any)
 end
 
 local function compile(rel: string, file: string, env)
-	local ok, source = pcall(fs.readFile, file)
+	local ok, source
+	if engine then
+		source = engine.readFile(file)
+		ok = source ~= nil
+	else
+		ok, source = pcall(fs.readFile, file)
+	end
 	if not ok then
 		ctx.outside(`{rel} is not on disk`)
 	end
 	userChunks[rel] = true
+	if engine then
+		return engine.load(source, "=" .. rel, env)
+	end
 	-- CollectionService:AddTag(instance, tag) and its kin, which Lune answers as instance:AddTag(tag)
 	return luau.load(tags.rewrite(source), { debugName = "=" .. rel, environment = env })
 end

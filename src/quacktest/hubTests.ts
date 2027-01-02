@@ -7,6 +7,7 @@ import type { AutoFeature } from "../auto/settings.js";
 import type { RegisteredPlace } from "../hub/registry.js";
 import { playTestFiles } from "../queue/disk.js";
 import { executeTestsCore } from "./executeCore.js";
+import type { EngineKind } from "./lune.js";
 import { StandbyPool } from "./pool.js";
 import { findSpecs, pruneTrees } from "./project.js";
 import type { TestReport } from "./report.js";
@@ -46,9 +47,9 @@ export class HubTests {
   /** Each project's runs, one after the other: two at once would each start a process and build its tree */
   private readonly queues = new Map<string, Promise<unknown>>();
 
-  private execute(root: string, files?: string[], filter?: string[], testTimeout?: number): Promise<TestReport> {
+  private execute(root: string, files?: string[], filter?: string[], testTimeout?: number, engine?: EngineKind): Promise<TestReport> {
     const key = fileKey(root);
-    const run = (this.queues.get(key) ?? Promise.resolve()).catch(() => {}).then(() => this.executeNow(root, files, filter, testTimeout));
+    const run = (this.queues.get(key) ?? Promise.resolve()).catch(() => {}).then(() => this.executeNow(root, files, filter, testTimeout, engine));
     this.queues.set(key, run);
     void run.finally(() => {
       if (this.queues.get(key) === run) this.queues.delete(key);
@@ -56,12 +57,13 @@ export class HubTests {
     return run;
   }
 
-  private executeNow(root: string, files?: string[], filter?: string[], testTimeout?: number): Promise<TestReport> {
+  private executeNow(root: string, files?: string[], filter?: string[], testTimeout?: number, engine?: EngineKind): Promise<TestReport> {
     return executeTestsCore({
       root,
       ...(files?.length ? { files } : {}),
       ...(filter?.length ? { filter } : {}),
       ...(testTimeout ? { testTimeout } : {}),
+      ...(engine ? { engine } : {}),
       pool: this.pool,
       placeFolders: async () => this.folders(),
       reach: async (r, f) => {
@@ -72,8 +74,8 @@ export class HubTests {
   }
 
   /** `quack test` and the MCP tool */
-  run(root: string, files?: string[], filter?: string[], testTimeout?: number): Promise<TestReport> {
-    return this.execute(path.resolve(root), files, filter, testTimeout);
+  run(root: string, files?: string[], filter?: string[], testTimeout?: number, engine?: EngineKind): Promise<TestReport> {
+    return this.execute(path.resolve(root), files, filter, testTimeout, engine);
   }
 
   /** After an AI's edit: per project, the specs the edited files reach; nothing when none does */

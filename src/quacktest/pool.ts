@@ -1,19 +1,18 @@
 import { fileKey } from "../analyze/tree.js";
 import type { Engine } from "./lune.js";
 import type { TreeSource } from "./project.js";
-import { LuneProcess } from "./runner.js";
+import { EngineProcess } from "./runner.js";
 
 /**
- * The hub's Quack Test processes (his call, 23/11/26: kept ready instead of embedding Lune). One
- * per project folder, holding the place's tree loaded (0.6 s from the kept .rbxl for the Astral
- * copy's 272k instances, ~130 MB, no CPU while it waits), so a run pays only for its specs. A
+ * The hub's Quack Test processes (his call, 23/11/26: kept ready instead of embedded). One
+ * per project folder, holding the place's tree loaded (no CPU while it waits), so a run pays only for its specs. A
  * process runs one request and exits, since a test may change the tree; the next one starts
  * loading right after, while nobody waits. A project whose tree changed (a sourcemap rewritten
  * when a script is made or moved in Studio, or a newer runtime) gets a new one within refreshMs,
  * also while nobody waits. One left unused for idleMs is stopped.
  */
 interface Kept {
-  proc: LuneProcess;
+  proc: EngineProcess;
   root: string;
   key: string;
   timer: NodeJS.Timeout;
@@ -39,7 +38,7 @@ export interface PoolOptions {
 export class StandbyPool {
   private readonly kept = new Map<string, Kept>();
   /** Processes taken for a run and not released yet */
-  private readonly running = new Set<LuneProcess>();
+  private readonly running = new Set<EngineProcess>();
   private stopped = false;
   private refreshing = false;
   private readonly refresher: NodeJS.Timeout;
@@ -67,19 +66,19 @@ export class StandbyPool {
    * The project's ready process, or a new one; `warm` says whether it was started before this run.
    * It stays the pool's until the run ends (stop() ends it too); none once the pool is stopped
    */
-  take(root: string, engine: Engine, tree: TreeSource): { proc: LuneProcess; warm: boolean } {
+  take(root: string, engine: Engine, tree: TreeSource): { proc: EngineProcess; warm: boolean } {
     if (this.stopped) throw new Error("the hub is stopping");
     const id = fileKey(root);
     const key = StandbyPool.key(engine, tree);
     const kept = this.kept.get(id);
-    let taken: { proc: LuneProcess; warm: boolean } | undefined;
+    let taken: { proc: EngineProcess; warm: boolean } | undefined;
     if (kept) {
       this.kept.delete(id);
       clearTimeout(kept.timer);
       if (kept.key === key && kept.proc.alive) taken = { proc: kept.proc, warm: true };
       else kept.proc.kill();
     }
-    taken ??= { proc: new LuneProcess(engine, tree), warm: false };
+    taken ??= { proc: new EngineProcess(engine, tree), warm: false };
     const proc = taken.proc;
     this.running.add(proc);
     proc.ready.then(
@@ -90,7 +89,7 @@ export class StandbyPool {
   }
 
   /** A taken process's run is over */
-  release(proc: LuneProcess): void {
+  release(proc: EngineProcess): void {
     this.running.delete(proc);
     proc.kill();
   }
@@ -106,7 +105,7 @@ export class StandbyPool {
       clearTimeout(old.timer);
       old.proc.kill();
     }
-    const proc = new LuneProcess(engine, tree);
+    const proc = new EngineProcess(engine, tree);
     const timer = setTimeout(() => {
       if (this.kept.get(id)?.proc !== proc) return;
       this.kept.delete(id);

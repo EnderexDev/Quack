@@ -35,6 +35,8 @@ export interface ResidentAnswer {
   findings: Finding[];
   /** Findings in other files that the place did not have at the last run (a caller the edit broke); empty on a project's first run */
   elsewhere: Finding[];
+  /** Warnings of the files asked for that they did not have at the last run; empty on a project's first run */
+  warnings: Finding[];
   stats: AnalyzeReport["stats"];
 }
 
@@ -62,12 +64,15 @@ const CLOCK_MARGIN_MS = 50;
 interface Baseline {
   at: number;
   ids: Set<string>;
+  /** How many of each warning there were: a second one that says the same is new */
+  warned: Map<string, number>;
 }
 
 /** Projects kept at once: the Astral's parses take ~340 MB */
 const MAX_PROJECTS = 3;
 
-const identity = (f: Finding) => `${fileKey(f.file)}|${f.rule}|${f.message}`;
+// a shadowing warning names the line of the other local, which moves with any edit above it
+const identity = (f: Finding) => `${fileKey(f.file)}|${f.rule}|${f.message.replace(/ of line \d+$/, "")}`;
 
 function stampOf(file: string | undefined): string {
   if (!file) return "none";
@@ -171,7 +176,10 @@ export class ResidentAnalysis {
     const wanted = req.files?.length ? new Set(req.files.map((f) => fileKey(path.resolve(f)))) : null;
     const findings = wanted ? report.findings.filter((f) => wanted.has(fileKey(f.file))) : report.findings;
     const ids = new Set(report.findings.map(identity));
+    const warned = new Map<string, number>();
+    for (const f of report.warnings) warned.set(identity(f), (warned.get(identity(f)) ?? 0) + 1);
     let elsewhere: Finding[] = [];
+    let warnings: Finding[] = [];
     if (wanted) {
       const edited = Math.min(...[...(req.files ?? [])].map((f) => {
         try {
@@ -184,11 +192,20 @@ export class ResidentAnalysis {
       // run that started right after the write looks earlier than it: only one that started
       // CLOCK_MARGIN_MS before the edit counts as before it
       const before = entry.baselines.filter((b) => b.at < edited - CLOCK_MARGIN_MS).sort((a, b) => b.at - a.at)[0];
+      if (before) {
+        const left = new Map(before.warned);
+        warnings = report.warnings.filter((f) => {
+          if (!wanted.has(fileKey(f.file))) return false;
+          const n = left.get(identity(f)) ?? 0;
+          if (n) left.set(identity(f), n - 1);
+          return !n;
+        });
+      }
       if (before) elsewhere = report.findings.filter((f) => !wanted.has(fileKey(f.file)) && !before.ids.has(identity(f)));
     }
     // a run over given texts is not the disk: never a later review's baseline
-    if (!asCommitted) entry.baselines.push({ at: started, ids });
+    if (!asCommitted) entry.baselines.push({ at: started, ids, warned });
     if (entry.baselines.length > BASELINES) entry.baselines.shift();
-    return { findings, elsewhere, stats: report.stats };
+    return { findings, elsewhere, warnings, stats: report.stats };
   }
 }

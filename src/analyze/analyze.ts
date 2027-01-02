@@ -4,6 +4,7 @@ import type { Binding, Block, Chunk, Expr, FunctionExpr, Stat } from "./luau/ast
 import { LuauSyntaxError } from "./luau/lexer.js";
 import { TESTEZ_GLOBALS } from "./luau/globals.js";
 import { lintChunk, type LintFinding } from "./luau/lint.js";
+import { warningsOf } from "./luau/warnings.js";
 import { parseLuau } from "./luau/parser.js";
 import { resolveScopes, valueOf, type Decl, type NameExpr, type Scopes } from "./luau/scope.js";
 import { classMembers, ROBLOX_MEMBERS } from "./robloxMembers.js";
@@ -70,6 +71,8 @@ export type ParseCache = Map<string, { stamp: string; parsed: ScriptFile }>;
 export interface AnalyzeReport {
   root: string;
   findings: Finding[];
+  /** The linter's warnings (luau/warnings.ts): code that runs, never a reason to fail */
+  warnings: Finding[];
   stats: {
     scripts: number;
     tree: "sourcemap" | "sync folder";
@@ -221,6 +224,7 @@ interface Facts {
 
 interface ScriptDerived {
   lint?: LintFinding[];
+  warnings?: LintFinding[];
   fieldEntries?: Array<[string, string | null]>;
   declaredNames?: string[];
   declByValue?: Map<Expr, Decl>;
@@ -868,6 +872,7 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
       return { open: false, keys: own };
     };
     const findings: Finding[] = [];
+    const warnings: Finding[] = [];
     let memberUses = 0;
     let instancePaths = 0;
     let loaderCalls = 0;
@@ -902,13 +907,19 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
       const lintFindings = s._derived?.lint ?? lintChunk(s.chunk!, { globals: TEST_FILE.test(s.file) ? TESTEZ_GLOBALS : undefined, scopes: s.scopes });
       if (s._derived && !s._derived.lint) s._derived.lint = lintFindings;
       for (const f of lintFindings) add(f.at, f.rule, f.message);
+      const found = s._derived?.warnings ?? warningsOf(s.chunk!, s.scopes!, TEST_FILE.test(s.file) ? TESTEZ_GLOBALS : undefined);
+      if (s._derived && !s._derived.warnings) s._derived.warnings = found;
+      for (const f of found) if (!silenced(s, f.at, f.rule)) warnings.push({ file: s.file, ...lineCol(s.lineStarts, f.at), rule: f.rule, message: f.message });
     }
 
-    findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column);
+    const byPlace = (a: Finding, b: Finding) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column;
+    findings.sort(byPlace);
+    warnings.sort(byPlace);
     const opaque = [...moduleKeys].filter(([n, k]) => k.open && k.why !== "no file" && !liveRead.has(n)).map(([n, k]) => ({ file: n.file!, why: k.why! }));
     return {
       root,
       findings,
+      warnings,
       stats: {
         scripts: scripts.length,
         tree: tree.complete ? "sourcemap" : "sync folder",
@@ -2711,7 +2722,10 @@ const SELENE_NAMES: Record<string, string> = {
   constant_table_comparison: "constant-table-compare", duplicate_keys: "duplicate-key", ifs_same_cond: "ifs-same-cond",
   incorrect_standard_library_use: "std-arg-count", mismatched_arg_count: "mismatched-arg-count", suspicious_reverse_loop: "reverse-loop",
   type_check_inside_call: "type-check-inside-call", roblox_incorrect_color3_new_bounds: "color3-bounds",
+  shadowing: "shadowing", unbalanced_assignments: "unbalanced-assignments", unscoped_variables: "unscoped-variables", deprecated: "deprecated",
 };
+/** Quack's rules that have a selene one behind them (`--linter selene` puts selene's in their place) */
+export const SELENE_RULES: ReadonlySet<string> = new Set(Object.values(SELENE_NAMES));
 
 /** `-- quack: allow(rule, ...)` or `-- selene: allow(rule, ...)` on the finding's line or the line above */
 function silenced(s: ScriptFile, at: number, rule: string): boolean {

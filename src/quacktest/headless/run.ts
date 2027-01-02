@@ -312,7 +312,7 @@ export async function executeHeadless(o: HeadlessOptions): Promise<TestReport> {
     const jobFile = path.join(dir, "job.json");
     fs.writeFileSync(jobFile, JSON.stringify(job));
     await new Promise<void>((resolve, reject) => {
-      execFile(lune.lune, ["run", path.join(lune.dir, "headless-prep.luau"), jobFile], { cwd: lune.dir, windowsHide: true, timeout: 180_000 }, (error, _out, stderr) =>
+      execFile(lune.exe, ["run", path.join(lune.dir, "headless-prep.luau"), jobFile], { cwd: lune.dir, windowsHide: true, timeout: 180_000 }, (error, _out, stderr) =>
         error ? reject(new Error(`the copy of the place could not be made: ${String(stderr || error.message).replace(/\x1b\[[0-9;]*m/g, "").trim().slice(0, 600)}`)) : resolve(),
       );
     });

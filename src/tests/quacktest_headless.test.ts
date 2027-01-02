@@ -157,7 +157,7 @@ ${twins ? `for _, class in { "Script", "ModuleScript" } do local d = roblox.Inst
 local old = roblox.Instance.new("ModuleScript") old.Name = "Old" old.Source = "return 'old'" old.Parent = g:GetService("ServerStorage")` : ""}
 fs.writeFile("base.rbxl", roblox.serializePlace(g))`,
   );
-  execFileSync(engine()!.lune, ["run", script], { cwd: root });
+  execFileSync(engine()!.exe, ["run", script], { cwd: root });
   return file;
 }
 
@@ -177,7 +177,7 @@ for _, n in { "A", "B", "C", "Kid", "Deep" } do local d = g:GetService("Replicat
   out.parents[n] = d.Parent.ClassName .. " " .. d.Parent.Name .. ": " .. table.concat(kids, ",") end end
 print(serde.encode("json", out))`,
   );
-  return JSON.parse(execFileSync(engine()!.lune, ["run", script], { cwd: path.dirname(file), encoding: "utf8" }));
+  return JSON.parse(execFileSync(engine()!.exe, ["run", script], { cwd: path.dirname(file), encoding: "utf8" }));
 }
 
 const statuses = (r: Awaited<ReturnType<typeof executeHeadless>>) => Object.fromEntries(r.rows.map((x) => [x.test ?? x.spec, x.status]));
@@ -645,7 +645,7 @@ local done = {}
 for _, m in sent do if m.op == "done" then table.insert(done, m.id) end end
 print(serde.encode("json", { active = count(active), stopped = count(stopped), done = #done, last = done[#done] }))`,
   );
-  const out = JSON.parse(execFileSync(engine()!.lune, ["run", "client.luau"], { cwd: dir, encoding: "utf8" }));
+  const out = JSON.parse(execFileSync(engine()!.exe, ["run", "client.luau"], { cwd: dir, encoding: "utf8" }));
   assert.deepEqual(out, { active: 0, stopped: 0, done: 20, last: 20 });
 });
 

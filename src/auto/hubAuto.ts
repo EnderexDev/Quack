@@ -45,6 +45,8 @@ export interface ReviewAnswer {
   placeId?: string;
   findings: PanelFinding[];
   elsewhere: PanelFinding[];
+  /** New warnings in the files just edited; never given to the pre-commit check, which they do not stop */
+  warnings?: PanelFinding[];
   ms?: number;
 }
 
@@ -204,6 +206,7 @@ export class HubAutomation {
       const rel = (f: Finding) => (several ? { ...this.relative(root, f), file: f.file.replace(/\\/g, "/") } : this.relative(root, f));
       out.findings.push(...answer.findings.map(rel));
       out.elsewhere.push(...answer.elsewhere.map(rel));
+      if (feature === "review" && answer.warnings.length) out.warnings = [...(out.warnings ?? []), ...answer.warnings.map(rel)];
     }
     if (!ran) return { ...out, disabled: true };
     return { ...out, ms: Date.now() - started };

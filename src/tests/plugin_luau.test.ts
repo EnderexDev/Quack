@@ -52,7 +52,7 @@ local function answer(value) print("ANSWER" .. serde.encode("json", value)) end
 `;
 
 function lab(t: { skip: (why: string) => void }, body: string): any {
-  const lune = engine()?.lune;
+  const lune = engine()?.exe;
   if (!lune) return void t.skip("no Lune: node scripts/fetch-lune.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-plugin-lab-"));
   try {

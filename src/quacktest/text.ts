@@ -56,6 +56,8 @@ export interface TestReport {
     tree: string;
     /** Whether a standby had the tree ready (the hub) or this run loaded it */
     warm?: boolean;
+    /** What ran them: Quack's engine or Lune */
+    engine?: "quack" | "lune";
   };
   /** Only on a headless run */
   headless?: HeadlessInfo;
@@ -93,7 +95,7 @@ export function summaryLine(r: TestReport): string {
   }
   const total = s.passed + s.failed + s.notRun;
   const parts = [`${s.passed} passed`, `${s.failed} failed`, `${s.notRun} did not run outside Studio`];
-  return `${parts.join(", ")}: ${n(total, "test")} in ${n(s.specs, "spec")}, ${(s.ms / 1000).toFixed(1)} s, ${s.tree}${s.warm === false ? " (tree loaded for this run)" : ""}.`;
+  return `${parts.join(", ")}: ${n(total, "test")} in ${n(s.specs, "spec")}, ${(s.ms / 1000).toFixed(1)} s, ${s.tree}${s.warm === false ? " (tree loaded for this run)" : ""}${s.engine === "lune" ? ", on Lune" : ""}.`;
 }
 
 /** One line per test that failed or did not run, then the summary; verbose lists every test and what each printed */
@@ -106,7 +108,8 @@ export function reportText(r: TestReport, verbose = false): string {
     if (verbose) for (const o of t.output ?? []) lines.push(`    | ${o}`);
   }
   if (r.note) lines.push(r.note);
-  else if (!r.error || (r.headless && r.rows.length)) lines.push(summaryLine(r));
+  // a run can have both: it says why it was on Lune, and how it went
+  if ((!r.note || r.rows.length > 0) && (!r.error || (r.headless && r.rows.length))) lines.push(summaryLine(r));
   if (r.headless) lines.push(...r.headless.notes);
   return lines.join("\n");
 }

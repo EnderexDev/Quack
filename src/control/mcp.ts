@@ -530,13 +530,14 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "analyze",
-    description: "A static check of a synced project's Luau with what Quack knows and a linter does not: the place's instance tree (the sourcemap) and which module each require or Library.getX(\"Name\") reaches. Finds a module member that is not there (X:Removed() after X lost it: the call errors at run time), a child the tree lacks (:WaitForChild(\"Typo\") waits forever, .Missing errors), and what Quack's own Luau linter finds in any project (a syntax error with the line the unclosed block opened at, an undefined variable such as a local function called above its definition, a wrong argument count, a duplicate table key). Reads the disk, a second or two for a whole game, with no Studio needed. When a play is already running in the place's Studio, it also reads there the keys of the modules whose text does not say them (wrapped, a metatable, extended by another module), only modules the game's server requires anyway; it never starts a play. It stays quiet where it cannot be sure (a module filled on demand, a child made by code), so what it reports is worth reading. Run it after editing scripts, before a playtest. Errors when it finds something.",
+    description: "A static check of a synced project's Luau with what Quack knows and a linter does not: the place's instance tree (the sourcemap) and which module each require or Library.getX(\"Name\") reaches. Finds a module member that is not there (X:Removed() after X lost it: the call errors at run time), a child the tree lacks (:WaitForChild(\"Typo\") waits forever, .Missing errors), and what Quack's own Luau linter finds in any project (a syntax error with the line the unclosed block opened at, an undefined variable such as a local function called above its definition, a wrong argument count, a duplicate table key). Reads the disk, a second or two for a whole game, with no Studio needed. When a play is already running in the place's Studio, it also reads there the keys of the modules whose text does not say them (wrapped, a metatable, extended by another module), only modules the game's server requires anyway; it never starts a play. It stays quiet where it cannot be sure (a module filled on demand, a child made by code), so what it reports is worth reading. Warnings (a local hiding another, a global by a missing local, names and values that do not match, a deprecated member) are listed for the files named and are never an error. Run it after editing scripts, before a playtest. Errors when it finds something.",
     inputSchema: {
       type: "object",
       properties: {
         files: { type: "array", items: { type: "string" }, description: "Report only these script files (absolute, or from the project folder or its sync folder); the whole place is still read. Default: every script" },
         path: { type: "string", description: "The project folder (the one holding sync/). Default: found from the first file or the folder the AI runs in" },
-        json: { type: "boolean", description: "The whole report as JSON: findings (file, line, column, rule, message), stats, the modules not checked and why" },
+        warnings: { type: "boolean", description: "With no files: list the whole project's warnings too, not only their count" },
+        json: { type: "boolean", description: "The whole report as JSON: findings and warnings (file, line, column, rule, message), stats, the modules not checked and why" },
       },
     },
     argv: (args) => {
@@ -546,13 +547,32 @@ export const TOOLS: Tool[] = [
         "analyze",
         ...(Array.isArray(files) ? (files as string[]) : []),
         ...(text(args, "path").length ? [`--path=${args.path}`] : []),
+        ...(args.warnings === true ? ["--warnings"] : []),
         ...(args.json === true ? ["--json"] : []),
       ];
     },
   },
   {
+    name: "types",
+    description: "The type errors of a project's Luau scripts, by Luau's own checker (luau-lsp, which Quack carries, with Roblox's API types and the place's instance tree): a nil used without a check, a wrong argument type, a property or method a Roblox class does not have. No Studio needed. The hub keeps the checker open per project: the first check takes seconds, the next ones milliseconds a file. A project that never used types has many old errors, so after an edit ask for the edited files with onlyNew. What analyze finds (module members, children of the tree, remotes) is another check: run both. Errors when it finds something.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        files: { type: "array", items: { type: "string" }, description: "Script files (absolute, or from the project folder or its sync folder). Default: the whole project (seconds, up to half a minute for a big game)" },
+        onlyNew: { type: "boolean", description: "Only the errors these files did not have at git's HEAD: what the edit brought" },
+        path: { type: "string", description: "The project folder (the one holding sync/). Default: found from the first file or the folder the AI runs in" },
+        json: { type: "boolean", description: "The report as JSON: findings (file, line, column, rule, message)" },
+      },
+    },
+    argv: (args) => {
+      const files = args.files;
+      if (files !== undefined && (!Array.isArray(files) || files.some((f) => typeof f !== "string" || !f || f.startsWith("-")))) throw new ToolInputError("files must be a list of paths, none starting with \"-\"");
+      return ["types", ...(Array.isArray(files) ? (files as string[]) : []), ...(text(args, "path").length ? [`--path=${args.path}`] : []), ...(args.onlyNew === true ? ["--new"] : []), ...(args.json === true ? ["--json"] : [])];
+    },
+  },
+  {
     name: "test",
-    description: "Quack Test: runs the project's Luau specs outside Studio, in Lune, against the place's instance tree (the sourcemap), in about a second, with no Studio and no play. Specs live in tests/ next to sync/ and never reach the game: a module named *Spec.luau that returns { [\"test name\"] = function() ... end }, using `local T = require(\"@quack/test\")` for `T.expect(x).toBe(y)` (also toEqual, toBeNil, toBeTruthy, toBeCloseTo, toBeGreaterThan, toContain, toThrow, and .never before any) and `T.network` (client(fn) and server(fn) run code as each side, flush() lets remotes arrive, player() is the one simulated player). tests/setup.luau runs first and makes what only a play has (attributes, values, instances made at run time). DataStores and MemoryStores are in memory and empty at each test; signals (Changed, AttributeChanged, ChildAdded) fire a frame after the change. Answers only what failed and what did not run outside Studio (a piece of Roblox this run lacks, named: physics, the web, a child made during the play), each with file:line, then a summary. Write a spec for a module's logic (prices, rewards, guards, data changes) and run it after changing that module, before a playtest. Errors unless every test passed.",
+    description: "Quack Test: runs the project's Luau specs outside Studio, on Quack's own engine, against the place's instance tree (the sourcemap), in about a second, with no Studio and no play. Specs live in tests/ next to sync/ and never reach the game: a module named *Spec.luau that returns { [\"test name\"] = function() ... end }, using `local T = require(\"@quack/test\")` for `T.expect(x).toBe(y)` (also toEqual, toBeNil, toBeTruthy, toBeCloseTo, toBeGreaterThan, toContain, toThrow, and .never before any) and `T.network` (client(fn) and server(fn) run code as each side, flush() lets remotes arrive, player() is the one simulated player). tests/setup.luau runs first and makes what only a play has (attributes, values, instances made at run time). DataStores and MemoryStores are in memory and empty at each test; signals (Changed, AttributeChanged, ChildAdded) fire once the code that made the change yields, as Roblox's deferred signals do. Answers only what failed and what did not run outside Studio (a piece of Roblox this run lacks, named: physics, the web, a child made during the play), each with file:line, then a summary. Write a spec for a module's logic (prices, rewards, guards, data changes) and run it after changing that module, before a playtest. Errors unless every test passed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -565,6 +585,7 @@ export const TOOLS: Tool[] = [
         headless: { type: "boolean", description: "Run them in a real play instead, in a Studio with no window that Quack starts and ends on a copy of a local place file (about 13 s for a short suite; Windows, a Studio build with headless mode, signed in): real server, client, remotes, physics and input. Also runs *Headless.luau specs, whose tests may be { server = function(player) end, client = function(player) end }, with T.input.type(textBox, text, \"Return\"), T.input.key and T.input.click in the client half. Not for several players, EditableImage, text sizes, Premium, looks or device sizes: those need a play in Studio" },
         base: { type: "string", description: "headless: the .rbxl to copy (only read). Default: \"base\" in tests/headless.json" },
         workers: { type: "number", description: "headless: Studios at once (default 1; at most 8 of a small place, 3 of a large one, over the whole machine)" },
+        engine: { type: "string", enum: ["quack", "lune"], description: "What runs them: quack (default), Quack's own engine, or lune, the one before it, to tell whether a surprising result is the engine's" },
         memoryStores: { type: "boolean", description: "headless: DataStore, MemoryStore and Messaging in memory; a local place file reaches none of them" },
       },
     },
@@ -576,8 +597,9 @@ export const TOOLS: Tool[] = [
         ...(Array.isArray(files) ? (files as string[]) : []),
         ...(text(args, "path").length ? [`--path=${args.path}`] : []),
         ...(text(args, "filter").length ? [`--filter=${args.filter}`] : []),
+        ...(text(args, "engine").length ? [`--engine=${args.engine}`] : []),
         ...(args.headless === true ? ["--headless"] : []),
-        // without headless the command refuses these, instead of running in Lune as if they were not there
+        // without headless the command refuses these, instead of running outside Studio as if they were not there
         ...(text(args, "base").length ? [`--base=${args.base}`] : []),
         ...number(args, "workers", "--workers"),
         ...(args.memoryStores === true ? ["--memory-stores"] : []),

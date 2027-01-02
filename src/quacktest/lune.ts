@@ -7,8 +7,15 @@ import zlib from "node:zlib";
 import { BUNDLED } from "../bundled.js";
 
 /**
- * Quack Test's engine: Lune (lune-org/lune, MPL-2.0), one fixed version, run as its own
- * process. The app ships the binary next to the hub (scripts/bundle-hub.mjs); a checkout gets it
+ * Quack Test's engines, each run as its own process:
+ *
+ *  - "quack", the default: Quack's own (engine/, Rust over the official Luau VM and rbx-dom, with
+ *    Lune's instances changed). It tells of each property, tag and Destroy as it happens, and
+ *    reads the place's tree by itself. `node scripts/build-engine.mjs` builds it in a checkout.
+ *  - "lune", the way back (QUACK_TEST_ENGINE=lune, `quack test --engine lune`), and what runs when
+ *    this Quack has no engine of its own (a checkout with no Rust) or it cannot start.
+ *
+ * Lune (lune-org/lune, MPL-2.0) is one fixed version. The app ships the binary next to the hub (scripts/bundle-hub.mjs); a checkout gets it
  * from `node scripts/fetch-lune.mjs` (npm test runs it), which downloads the release and checks
  * its hash. Lune 0.11.1 was checked against the Anime Astral load sweep on 23/11/26: the same
  * 973 of 1,605 modules load as on 0.10.5, module by module.
@@ -54,6 +61,27 @@ export function findLune(): string | null {
   return null;
 }
 
+export type EngineKind = "quack" | "lune";
+
+export const ENGINE_EXE = process.platform === "win32" ? "quack-engine.exe" : "quack-engine";
+
+/** Where scripts/build-engine.mjs leaves the engine it built */
+export function engineDir(root = repoRoot): string {
+  return path.join(root, "vendor", "engine");
+}
+
+/** Quack's own engine: QUACK_ENGINE, the app's copy, or the checkout's build */
+export function findQuackEngine(): string | null {
+  const candidates = [process.env.QUACK_ENGINE, BUNDLED ? path.join(here, ENGINE_EXE) : undefined, path.join(engineDir(), ENGINE_EXE)];
+  for (const c of candidates) if (c && fs.existsSync(c)) return c;
+  return null;
+}
+
+/** The engine asked for (QUACK_TEST_ENGINE, else Quack's own) */
+export function preferredEngine(): EngineKind {
+  return process.env.QUACK_TEST_ENGINE?.trim().toLowerCase() === "lune" ? "lune" : "quack";
+}
+
 /** The runtime's Luau files by name: the app's flat copies (quacktest-main.luau...) or src/quacktest/runtime */
 export function runtimeFiles(): Map<string, string> {
   const out = new Map<string, string>();
@@ -70,26 +98,34 @@ export function runtimeFiles(): Map<string, string> {
 }
 
 export interface Engine {
-  lune: string;
+  kind: EngineKind;
+  /** The binary: Quack's engine or Lune, both take `run <file> [args]` */
+  exe: string;
   main: string;
   dir: string;
 }
 
 const engineMemo = new Map<string, Engine>();
 
-/** The engine copied out of the install (see above); null when this Quack has no Lune */
-export function engine(): Engine | null {
-  const lune = findLune();
-  if (!lune) return null;
+/**
+ * The engine copied out of the install (see above). Asked for Quack's own with none here, Lune;
+ * asked for Lune, only Lune. Null when this Quack has neither
+ */
+export function engine(want: EngineKind = preferredEngine()): Engine | null {
+  const own = want === "quack" ? findQuackEngine() : null;
+  const kind: EngineKind = own ? "quack" : "lune";
+  const binary = own ?? findLune();
+  if (!binary) return null;
+  const exeName = kind === "quack" ? ENGINE_EXE : LUNE_EXE;
   const files = runtimeFiles();
-  const stamp = [lune, ...files.values()].map((f) => {
+  const stamp = [binary, ...files.values()].map((f) => {
     const st = fs.statSync(f);
     return `${f}:${st.size}:${st.mtimeMs}`;
   }).join("|");
   const kept = engineMemo.get(stamp);
-  if (kept && fs.existsSync(kept.main) && fs.existsSync(kept.lune)) return kept;
+  if (kept && fs.existsSync(kept.main) && fs.existsSync(kept.exe)) return kept;
   const hash = createHash("sha256");
-  const exe = fs.readFileSync(lune);
+  const exe = fs.readFileSync(binary);
   hash.update(exe);
   const sources = [...files].sort(([a], [b]) => a.localeCompare(b)).map(([name, file]) => [name, fs.readFileSync(file)] as const);
   for (const [name, bytes] of sources) hash.update(name).update(bytes);
@@ -104,7 +140,7 @@ export function engine(): Engine | null {
         // made in a folder of its own and renamed, so two processes never see half of one
         const temp = `${dir}.${process.pid}.${Date.now()}.tmp`;
         fs.mkdirSync(temp, { recursive: true });
-        fs.writeFileSync(path.join(temp, LUNE_EXE), exe, { mode: 0o755 });
+        fs.writeFileSync(path.join(temp, exeName), exe, { mode: 0o755 });
         for (const [file, bytes] of sources) fs.writeFileSync(path.join(temp, file), bytes);
         fs.writeFileSync(path.join(temp, ".complete"), "");
         try {
@@ -116,7 +152,7 @@ export function engine(): Engine | null {
         if (!fs.existsSync(path.join(dir, ".complete"))) throw new Error(`${dir} was not made`);
         pruneEngines(dir);
       }
-      const result: Engine = { lune: path.join(dir, LUNE_EXE), main: path.join(dir, "main.luau"), dir };
+      const result: Engine = { kind, exe: path.join(dir, exeName), main: path.join(dir, "main.luau"), dir };
       engineMemo.set(stamp, result);
       return result;
     } catch (error) {
@@ -134,7 +170,7 @@ function pruneEngines(keep: string): void {
       .filter((n) => /^engine-[0-9a-f]+$/.test(n) && path.join(base, n) !== keep)
       .map((n) => ({ dir: path.join(base, n), at: fs.statSync(path.join(base, n)).mtimeMs }))
       .sort((a, b) => b.at - a.at);
-    for (const old of engines.slice(3)) fs.rmSync(old.dir, { recursive: true, force: true });
+    for (const old of engines.slice(5)) fs.rmSync(old.dir, { recursive: true, force: true });
   } catch {
     // a folder in use (an exe still running) stays for the next time
   }
@@ -183,7 +219,7 @@ export async function fetchLune(dir = vendorDir(), platform = `${process.platfor
   const asset = LUNE_ASSETS[platform];
   if (!asset) throw new Error(`Lune ${LUNE_VERSION} has no release for ${platform}`);
   const url = `https://github.com/lune-org/lune/releases/download/v${LUNE_VERSION}/lune-${LUNE_VERSION}-${asset.zip}.zip`;
-  const response = await fetch(url, { headers: { "user-agent": "quack-test" } });
+  const response = await fetch(url, { headers: { "user-agent": "quack-test" }, signal: AbortSignal.timeout(120_000) });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   const zip = Buffer.from(await response.arrayBuffer());
   const sha = createHash("sha256").update(zip).digest("hex");
