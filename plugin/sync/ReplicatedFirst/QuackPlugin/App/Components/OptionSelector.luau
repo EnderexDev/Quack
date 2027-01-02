@@ -41,13 +41,7 @@ local function Button(outerScope: Scope, props: ButtonProps): Instance
 		Corner = Corner,
 	}
 
-	local isHovered = scope:Value(false)
-	local isPressed = scope:Value(false)
-
-	local state = getState(scope, {
-		Hovered = isHovered,
-		Pressed = isPressed,
-	})
+	local state, inputBegan, inputEnded = getState(scope)
 
 	local color = animate(
 		scope,
@@ -98,20 +92,8 @@ local function Button(outerScope: Scope, props: ButtonProps): Instance
 		TextColor3 = scope:Computed(
 			function(use) return use(props.IsSelected) and use(Theme.Colors.TextBranded) or use(Theme.Colors.Text) end
 		),
-		[OnEvent "InputBegan"] = function(input)
-			if input.UserInputType == Enum.UserInputType.MouseMovement then
-				isHovered:set(true)
-			elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-				isPressed:set(true)
-			end
-		end,
-		[OnEvent "InputEnded"] = function(input)
-			if input.UserInputType == Enum.UserInputType.MouseMovement then
-				isHovered:set(false)
-			elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-				isPressed:set(false)
-			end
-		end,
+		[OnEvent "InputBegan"] = inputBegan,
+		[OnEvent "InputEnded"] = inputEnded,
 		[OnEvent "Activated"] = function()
 			if props.Activated then props.Activated() end
 		end,

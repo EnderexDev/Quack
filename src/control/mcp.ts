@@ -36,7 +36,7 @@ interface Tool {
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const placeProp = { place: { type: "string", description: "Place id or (part of) its name. Left out: the place whose folder the AI runs in, or the only one registered." } };
+const placeProp = { place: { type: "string", description: "Place id or (part of) its name. Left out: the place whose folder (or a git worktree of it) the AI runs in, or the only one registered (never from inside another git repository)." } };
 
 /** A value from the AI becomes one argv entry: one that starts with "-" would be read as an option */
 function text(args: Record<string, unknown>, key: string, required = false): string[] {
@@ -47,6 +47,7 @@ function text(args: Record<string, unknown>, key: string, required = false): str
   }
   if (typeof value !== "string" && typeof value !== "number") throw new ToolInputError(`${key} must be a string`);
   const s = String(value);
+  if (required && !s.trim()) throw new ToolInputError(`${key} is required`);
   if (s.startsWith("-")) throw new ToolInputError(`${key} cannot start with "-"`);
   return [s];
 }
@@ -281,7 +282,10 @@ export const TOOLS: Tool[] = [
       },
     },
     argv: (args) => {
-      if (args.dumpId !== undefined) return ["crash-dumps", ...option(args, "dumpId", "dump"), ...option(args, "out", "out")];
+      if (args.dumpId !== undefined) {
+        if (typeof args.dumpId !== "string" || !args.dumpId.trim()) throw new ToolInputError("dumpId must be a non-empty string");
+        return ["crash-dumps", `--dump=${args.dumpId.trim()}`, ...option(args, "out", "out")];
+      }
       return ["crash-dumps", ...text(args, "place"), ...(args.universe !== undefined ? [`--universe=${String(args.universe)}`] : []), ...option(args, "inPlace", "in-place"), ...number(args, "version", "--version"),
         ...number(args, "days", "--days"), ...number(args, "hours", "--hours"), ...option(args, "since", "since"), ...number(args, "limit", "--limit"), ...number(args, "offset", "--offset")];
     },
@@ -298,7 +302,7 @@ export const TOOLS: Tool[] = [
       },
       required: ["place"],
     },
-    argv: (args) => ["probe", String(args.place ?? ""), ...number(args, "maxClicks", "--limit"), ...number(args, "seconds", "--seconds")],
+    argv: (args) => ["probe", ...text(args, "place", true), ...number(args, "maxClicks", "--limit"), ...number(args, "seconds", "--seconds")],
   },
   {
     name: "execute_luau",
@@ -526,13 +530,14 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "analyze",
-    description: "A static check of a synced project's Luau with what Quack knows and a linter does not: the place's instance tree (the sourcemap) and which module each require or Library.getX(\"Name\") reaches. Finds a module member that is not there (X:Removed() after X lost it: the call errors at run time), a child the tree lacks (:WaitForChild(\"Typo\") waits forever, .Missing errors), and what Quack's own Luau linter finds in any project (a syntax error with the line the unclosed block opened at, an undefined variable such as a local function called above its definition, a wrong argument count, a duplicate table key). Reads the disk, a second or two for a whole game, with no Studio needed. When a play is already running in the place's Studio, it also reads there the keys of the modules whose text does not say them (wrapped, a metatable, extended by another module), only modules the game's server requires anyway; it never starts a play. It stays quiet where it cannot be sure (a module filled on demand, a child made by code), so what it reports is worth reading. Run it after editing scripts, before a playtest. Errors when it finds something.",
+    description: "A static check of a synced project's Luau with what Quack knows and a linter does not: the place's instance tree (the sourcemap) and which module each require or Library.getX(\"Name\") reaches. Finds a module member that is not there (X:Removed() after X lost it: the call errors at run time), a child the tree lacks (:WaitForChild(\"Typo\") waits forever, .Missing errors), and what Quack's own Luau linter finds in any project (a syntax error with the line the unclosed block opened at, an undefined variable such as a local function called above its definition, a wrong argument count, a duplicate table key). Reads the disk, a second or two for a whole game, with no Studio needed. When a play is already running in the place's Studio, it also reads there the keys of the modules whose text does not say them (wrapped, a metatable, extended by another module), only modules the game's server requires anyway; it never starts a play. It stays quiet where it cannot be sure (a module filled on demand, a child made by code), so what it reports is worth reading. Warnings (a local hiding another, a global by a missing local, names and values that do not match, a deprecated member) are listed for the files named and are never an error. Run it after editing scripts, before a playtest. Errors when it finds something.",
     inputSchema: {
       type: "object",
       properties: {
         files: { type: "array", items: { type: "string" }, description: "Report only these script files (absolute, or from the project folder or its sync folder); the whole place is still read. Default: every script" },
         path: { type: "string", description: "The project folder (the one holding sync/). Default: found from the first file or the folder the AI runs in" },
-        json: { type: "boolean", description: "The whole report as JSON: findings (file, line, column, rule, message), stats, the modules not checked and why" },
+        warnings: { type: "boolean", description: "With no files: list the whole project's warnings too, not only their count" },
+        json: { type: "boolean", description: "The whole report as JSON: findings and warnings (file, line, column, rule, message), stats, the modules not checked and why" },
       },
     },
     argv: (args) => {
@@ -542,13 +547,32 @@ export const TOOLS: Tool[] = [
         "analyze",
         ...(Array.isArray(files) ? (files as string[]) : []),
         ...(text(args, "path").length ? [`--path=${args.path}`] : []),
+        ...(args.warnings === true ? ["--warnings"] : []),
         ...(args.json === true ? ["--json"] : []),
       ];
     },
   },
   {
+    name: "types",
+    description: "The type errors of a project's Luau scripts, by Luau's own checker (luau-lsp, which Quack carries, with Roblox's API types and the place's instance tree): a nil used without a check, a wrong argument type, a property or method a Roblox class does not have. No Studio needed. The hub keeps the checker open per project: the first check takes seconds, the next ones milliseconds a file. A project that never used types has many old errors, so after an edit ask for the edited files with onlyNew. What analyze finds (module members, children of the tree, remotes) is another check: run both. Errors when it finds something.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        files: { type: "array", items: { type: "string" }, description: "Script files (absolute, or from the project folder or its sync folder). Default: the whole project (seconds, up to half a minute for a big game)" },
+        onlyNew: { type: "boolean", description: "Only the errors these files did not have at git's HEAD: what the edit brought" },
+        path: { type: "string", description: "The project folder (the one holding sync/). Default: found from the first file or the folder the AI runs in" },
+        json: { type: "boolean", description: "The report as JSON: findings (file, line, column, rule, message)" },
+      },
+    },
+    argv: (args) => {
+      const files = args.files;
+      if (files !== undefined && (!Array.isArray(files) || files.some((f) => typeof f !== "string" || !f || f.startsWith("-")))) throw new ToolInputError("files must be a list of paths, none starting with \"-\"");
+      return ["types", ...(Array.isArray(files) ? (files as string[]) : []), ...(text(args, "path").length ? [`--path=${args.path}`] : []), ...(args.onlyNew === true ? ["--new"] : []), ...(args.json === true ? ["--json"] : [])];
+    },
+  },
+  {
     name: "test",
-    description: "Quack Test: runs the project's Luau specs outside Studio, in Lune, against the place's instance tree (the sourcemap), in about a second, with no Studio and no play. Specs live in tests/ next to sync/ and never reach the game: a module named *Spec.luau that returns { [\"test name\"] = function() ... end }, using `local T = require(\"@quack/test\")` for `T.expect(x).toBe(y)` (also toEqual, toBeNil, toBeTruthy, toBeCloseTo, toBeGreaterThan, toContain, toThrow, and .never before any) and `T.network` (client(fn) and server(fn) run code as each side, flush() lets remotes arrive, player() is the one simulated player). tests/setup.luau runs first and makes what only a play has (attributes, values, instances made at run time). DataStores and MemoryStores are in memory and empty at each test; signals (Changed, AttributeChanged, ChildAdded) fire a frame after the change. Answers only what failed and what did not run outside Studio (a piece of Roblox this run lacks, named: physics, the web, a child made during the play), each with file:line, then a summary. Write a spec for a module's logic (prices, rewards, guards, data changes) and run it after changing that module, before a playtest. Errors unless every test passed.",
+    description: "Quack Test: runs the project's Luau specs outside Studio, on Quack's own engine, against the place's instance tree (the sourcemap), in about a second, with no Studio and no play. Specs live in tests/ next to sync/ and never reach the game: a module named *Spec.luau that returns { [\"test name\"] = function() ... end }, using `local T = require(\"@quack/test\")` for `T.expect(x).toBe(y)` (also toEqual, toBeNil, toBeTruthy, toBeCloseTo, toBeGreaterThan, toContain, toThrow, and .never before any) and `T.network` (client(fn) and server(fn) run code as each side, flush() lets remotes arrive, player() is the one simulated player). tests/setup.luau runs first and makes what only a play has (attributes, values, instances made at run time). DataStores and MemoryStores are in memory and empty at each test; signals (Changed, AttributeChanged, ChildAdded) fire once the code that made the change yields, as Roblox's deferred signals do. Answers only what failed and what did not run outside Studio (a piece of Roblox this run lacks, named: physics, the web, a child made during the play), each with file:line, then a summary. Write a spec for a module's logic (prices, rewards, guards, data changes) and run it after changing that module, before a playtest. Errors unless every test passed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -558,6 +582,11 @@ export const TOOLS: Tool[] = [
         verbose: { type: "boolean", description: "List every test, passes too, with what the game printed during each" },
         timeoutSeconds: { type: "number", description: "How long one test may take before it fails as stuck (default 10)" },
         json: { type: "boolean", description: "The whole report as JSON: each test's status, spec line, innermost script line, message, reason and output" },
+        headless: { type: "boolean", description: "Run them in a real play instead, in a Studio with no window that Quack starts and ends on a copy of a local place file (about 13 s for a short suite; Windows, a Studio build with headless mode, signed in): real server, client, remotes, physics and input. Also runs *Headless.luau specs, whose tests may be { server = function(player) end, client = function(player) end }, with T.input.type(textBox, text, \"Return\"), T.input.key and T.input.click in the client half; a spec that drives T.network runs over the real client and remotes, in a play with the game's own scripts off. Not for several players, EditableImage, text sizes, Premium, looks or device sizes: those need a play in Studio" },
+        base: { type: "string", description: "headless: the .rbxl to copy (only read). Default: \"base\" in tests/headless.json" },
+        workers: { type: "number", description: "headless: Studios at once (default 1; at most 8 of a small place, 3 of a large one, over the whole machine)" },
+        engine: { type: "string", enum: ["quack", "lune"], description: "What runs them: quack (default), Quack's own engine, or lune, the one before it, to tell whether a surprising result is the engine's" },
+        memoryStores: { type: "boolean", description: "headless: DataStore, MemoryStore and Messaging in memory; a local place file reaches none of them" },
       },
     },
     argv: (args) => {
@@ -568,6 +597,12 @@ export const TOOLS: Tool[] = [
         ...(Array.isArray(files) ? (files as string[]) : []),
         ...(text(args, "path").length ? [`--path=${args.path}`] : []),
         ...(text(args, "filter").length ? [`--filter=${args.filter}`] : []),
+        ...(text(args, "engine").length ? [`--engine=${args.engine}`] : []),
+        ...(args.headless === true ? ["--headless"] : []),
+        // without headless the command refuses these, instead of running outside Studio as if they were not there
+        ...(text(args, "base").length ? [`--base=${args.base}`] : []),
+        ...number(args, "workers", "--workers"),
+        ...(args.memoryStores === true ? ["--memory-stores"] : []),
         ...number(args, "timeoutSeconds", "--timeout"),
         ...(args.verbose === true ? ["--verbose"] : []),
         ...(args.json === true ? ["--json"] : []),
@@ -582,14 +617,13 @@ export const TOOLS: Tool[] = [
       properties: {
         balance: { type: "boolean", description: "Also list the balance: Studio's files that differ from the commit only in numbers" },
         commitBalance: { type: "boolean", description: "Commit the balance alone, then push. Only when the user's instructions say to commit the balancer's numbers" },
-        numbersOnly: { type: "boolean", description: "The same as balance (its older name)" },
         ...placeProp,
       },
     },
     argv: (args) => [
       "changes",
       ...text(args, "place"),
-      ...(args.commitBalance === true ? ["--commit-balance"] : args.balance === true || args.numbersOnly === true ? ["--balance"] : []),
+      ...(args.commitBalance === true ? ["--commit-balance"] : args.balance === true ? ["--balance"] : []),
     ],
   },
   {
@@ -847,7 +881,8 @@ export const TOOLS: Tool[] = [
     },
     argv: (args) => {
       if (!["save", "restore", "list"].includes(String(args.action))) throw new ToolInputError("action must be save, restore or list");
-      return ["profile", String(args.action), ...(args.action !== "list" ? text(args, "name") : []), ...text(args, "place")];
+      const nameFlag = args.action !== "list" && typeof args.name === "string" && args.name !== "" ? [`--name=${args.name}`] : [];
+      return ["profile", String(args.action), ...nameFlag, ...text(args, "place")];
     },
   },
   {
@@ -1251,9 +1286,8 @@ export const TOOLS: Tool[] = [
       if (groups !== undefined && (!Array.isArray(groups) || groups.some((g) => typeof g !== "string" || !g || g.includes(",")))) throw new ToolInputError("groups must be a list of part names");
       const prompt = typeof args.prompt === "string" && args.prompt.trim() ? args.prompt.trim() : undefined;
       if (!prompt && args.image === undefined) throw new ToolInputError("give a prompt, an image, or both");
-      // The prompt as --text=: it may start with "-" and the place stays the one positional
-      return ["generate", ...text(args, "place")].concat(
-        prompt ? [`--text=${prompt}`] : [],
+      // The prompt as --text=: it may start with "-" and the place stays the one positional (empty --text= for image-only)
+      return ["generate", ...text(args, "place"), `--text=${prompt ?? ""}`].concat(
         args.image !== undefined ? [`--image=${args.image}`] : [],
         vec("size", "--size"), vec("position", "--at"),
         typeof args.parent === "string" && args.parent ? [`--parent=${args.parent}`] : [],
@@ -1421,7 +1455,10 @@ export const TOOLS: Tool[] = [
       const a = args.action === undefined ? "list" : String(args.action);
       if (!["list", "detail", "scorecard", "summary"].includes(a)) throw new ToolInputError("action must be list, detail, scorecard or summary");
       const head = ["analytics", a === "summary" ? "summary" : "insights", universeIdArg(args)];
-      if (a === "detail") return [...head, ...option(args, "id", "id")];
+      if (a === "detail") {
+        if (typeof args.id !== "string" || !args.id.trim()) throw new ToolInputError("id is required for action detail");
+        return [...head, `--id=${args.id.trim()}`];
+      }
       if (a === "scorecard") return [...head, `--scorecard=${typeof args.metric === "string" && args.metric ? args.metric : "all"}`];
       if (a === "summary") {
         if (!args.input || typeof args.input !== "object" || Array.isArray(args.input)) throw new ToolInputError("input must be an object");
@@ -1768,7 +1805,13 @@ function LIVE_TOOLS(): Tool[] {
         if (a === "get" || a === "delete") return out;
         if (args.value === undefined) throw new ToolInputError("value is required");
         if (args.sortKey !== undefined && typeof args.sortKey !== "number" && typeof args.sortKey !== "string") throw new ToolInputError("sortKey must be a number or a string");
-        return [...out, ...flag(args, "value", "value", "json"), ...number(args, "ttlSeconds", "--ttl"), ...(args.sortKey !== undefined ? [`--sort-key=${args.sortKey}`] : []), ...(a === "update" ? bool(args, "upsert", "upsert") : [])];
+        const sortFlag =
+          args.sortKey === undefined
+            ? []
+            : typeof args.sortKey === "number"
+              ? [`--numeric-sort-key=${args.sortKey}`]
+              : [`--string-sort-key=${args.sortKey}`];
+        return [...out, ...flag(args, "value", "value", "json"), ...number(args, "ttlSeconds", "--ttl"), ...sortFlag, ...(a === "update" ? bool(args, "upsert", "upsert") : [])];
       },
     },
     {
@@ -1937,40 +1980,41 @@ for (const tool of TOOLS) {
   };
 }
 
-/** The devices command's --json answer: which device is where, and the picture as an image block */
-function devicesAnswer(body: string, code: number): object[] {
+/**
+ * A --json answer that names a picture: `summaryOf`'s text, and the PNG in `image` as an image block.
+ * `needs` is the field an answer that worked has; `unread` starts the note when the PNG cannot be read back
+ */
+function imageAnswer(body: string, code: number, needs: string, image: string, unread: string, summaryOf: (result: any) => string): object[] {
   let result: any;
   try {
     result = JSON.parse(body);
   } catch {
     return [{ type: "text", text: body || "(no output)" }];
   }
-  if (code !== 0 || typeof result?.sheet !== "string") return [{ type: "text", text: typeof result?.error === "string" ? result.error : body }];
-  const order = result.shots.map((s: any) => `${s.device === "none" ? "no simulation" : s.device} (${s.width}x${s.height})`).join(", ");
-  const summary = `${result.shots.length} devices, left to right then down: ${order}. Each screenshot: ${result.shots.map((s: any) => s.file).join(" ")}. ${result.ms} ms.${errorsAfter(result)}`;
+  // --json says a refusal as { error }
+  if (code !== 0 || typeof result?.[needs] !== "string") return [{ type: "text", text: typeof result?.error === "string" ? result.error : body }];
+  const summary = summaryOf(result);
   try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(result.sheet).toString("base64"), mimeType: "image/png" }];
+    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(result[image]).toString("base64"), mimeType: "image/png" }];
   } catch (error) {
-    return [{ type: "text", text: `${summary} The picture could not be read back: ${(error as Error).message}` }];
+    return [{ type: "text", text: `${summary}${unread} could not be read back: ${(error as Error).message}` }];
   }
+}
+
+/** The devices command's --json answer: which device is where, and the picture as an image block */
+function devicesAnswer(body: string, code: number): object[] {
+  return imageAnswer(body, code, "sheet", "sheet", " The picture", (result) => {
+    const order = result.shots.map((s: any) => `${s.device === "none" ? "no simulation" : s.device} (${s.width}x${s.height})`).join(", ");
+    return `${result.shots.length} devices, left to right then down: ${order}. Each screenshot: ${result.shots.map((s: any) => s.file).join(" ")}. ${result.ms} ms.${errorsAfter(result)}`;
+  });
 }
 
 /** The record command's --json answer: one line, and the contact sheet as an image block */
 function recordAnswer(body: string, code: number): object[] {
-  let rec: any;
-  try {
-    rec = JSON.parse(body);
-  } catch {
-    return [{ type: "text", text: body || "(no output)" }];
-  }
-  if (code !== 0 || typeof rec?.file !== "string") return [{ type: "text", text: typeof rec?.error === "string" ? rec.error : body }];
-  const times = Array.isArray(rec.sheetAt) ? ` The sheet shows the frames at ${rec.sheetAt.map((ms: number) => `${(ms / 1000).toFixed(1)}`).join(", ")} s.` : "";
-  const summary = `${recordSummary(rec)} GIF: ${rec.file} Sheet: ${rec.sheet}.${times}${errorsAfter(rec)}`;
-  try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(rec.sheet).toString("base64"), mimeType: "image/png" }];
-  } catch (error) {
-    return [{ type: "text", text: `${summary} The sheet could not be read back: ${(error as Error).message}` }];
-  }
+  return imageAnswer(body, code, "file", "sheet", " The sheet", (rec) => {
+    const times = Array.isArray(rec.sheetAt) ? ` The sheet shows the frames at ${rec.sheetAt.map((ms: number) => `${(ms / 1000).toFixed(1)}`).join(", ")} s.` : "";
+    return `${recordSummary(rec)} GIF: ${rec.file} Sheet: ${rec.sheet}.${times}${errorsAfter(rec)}`;
+  });
 }
 
 /** A --json answer's play errors since the last call, as the text commands print them */
@@ -1981,41 +2025,16 @@ function errorsAfter(result: any): string {
 
 /** The asset thumbnail command's --json answer: where it was saved, and the PNG as an image block */
 function thumbnailAnswer(body: string, code: number): object[] {
-  let result: any;
-  try {
-    result = JSON.parse(body);
-  } catch {
-    return [{ type: "text", text: body || "(no output)" }];
-  }
-  if (code !== 0 || typeof result?.file !== "string") return [{ type: "text", text: typeof result?.error === "string" ? result.error : body }];
-  const summary = `Thumbnail of asset ${result.assetId} (${result.size}), saved at ${result.file}`;
-  try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(result.file).toString("base64"), mimeType: "image/png" }];
-  } catch (error) {
-    return [{ type: "text", text: `${summary}, but it could not be read back: ${(error as Error).message}` }];
-  }
+  return imageAnswer(body, code, "file", "file", ", but it", (result) => `Thumbnail of asset ${result.assetId} (${result.size}), saved at ${result.file}`);
 }
 
 /** The screenshot command's --json answer: its text, and the PNG it saved as an image block */
 function screenshotAnswer(body: string, code: number): object[] {
-  let shot: any;
-  try {
-    shot = JSON.parse(body);
-  } catch {
-    return [{ type: "text", text: body || "(no output)" }];
-  }
-  // --json says a refusal as { error }
-  if (code !== 0 || typeof shot?.file !== "string") return [{ type: "text", text: typeof shot?.error === "string" ? shot.error : body }];
-  const scaled = shot.crop ? ` (cropped to ${shot.focus})` : shot.width !== shot.nativeWidth ? ` (scaled down from ${shot.nativeWidth}x${shot.nativeHeight})` : shot.focus ? ` (camera on ${shot.focus})` : "";
-  const summary = `Screenshot of ${shot.peer === "client" ? "the play client" : "Studio in edit mode"}: ${shot.width}x${shot.height}${scaled}, ${shot.ms} ms. Saved at ${shot.file}${errorsAfter(shot)}`;
-  try {
-    return [{ type: "text", text: summary }, { type: "image", data: fs.readFileSync(shot.file).toString("base64"), mimeType: "image/png" }];
-  } catch (error) {
-    return [{ type: "text", text: `${summary}, but it could not be read back: ${(error as Error).message}` }];
-  }
+  return imageAnswer(body, code, "file", "file", ", but it", (shot) => {
+    const scaled = shot.crop ? ` (cropped to ${shot.focus})` : shot.width !== shot.nativeWidth ? ` (scaled down from ${shot.nativeWidth}x${shot.nativeHeight})` : shot.focus ? ` (camera on ${shot.focus})` : "";
+    return `Screenshot of ${shot.peer === "client" ? "the play client" : "Studio in edit mode"}: ${shot.width}x${shot.height}${scaled}, ${shot.ms} ms. Saved at ${shot.file}${errorsAfter(shot)}`;
+  });
 }
-
-export { instructions };
 
 /** Serves MCP on `input`/`output` until `input` ends */
 export function serveMcp(input: Readable, output: Writable, ctx: Context): Promise<void> {

@@ -1,18 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { placeCloudLines, runControl } from "../control/commands.js";
-import { flavorInfo, HubClient } from "../control/hubClient.js";
+import { placeCloudLines } from "../control/commands.js";
+import { HubClient } from "../control/hubClient.js";
 import { TOOLS } from "../control/mcp.js";
 import { parseDuration } from "../control/live.js";
 import { cloudOpNames, isWrite } from "../cloud/ops.js";
-import type { Dpapi } from "../cloud/vault.js";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
+import { fakeDpapi, freePort, runCli } from "./helpers.js";
 
 // The live game's Open Cloud (09/11/26): servers and settings, MessagingService, MemoryStore,
 // ordered data stores and bans, each a named operation the hub runs with its key; every change
@@ -21,20 +20,6 @@ import { saveRegistry } from "../hub/registry.js";
 
 const KEY = "sk-live-secret-0123456789";
 const UNIVERSE = "10";
-
-const fakeDpapi: Dpapi = {
-  protect: async (b) => Buffer.from([...b].reverse().map((x) => x ^ 0x5a)),
-  unprotect: async (b) => Buffer.from([...b].map((x) => x ^ 0x5a).reverse()),
-};
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
@@ -241,13 +226,7 @@ async function withLive(body: (h: { run: (...argv: string[]) => Promise<{ code: 
   await hub.start();
   const client = new HubClient(port);
   const run = async (...argv: string[]) => {
-    const out: string[] = [];
-    const code = await runControl(argv, {
-      info: flavorInfo("dev"), client, out: (l) => out.push(l), err: (l) => out.push(l),
-      confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {},
-      roblox: { dataDir, fetch: web.fetch, env: {}, sleep: async () => {} },
-    });
-    const text = out.join("\n");
+    const { code, text } = await runCli(argv, { client, cwd: dataDir, roblox: { dataDir, fetch: web.fetch, env: {}, sleep: async () => {} } });
     assert.ok(!text.includes(KEY), `the key never shows: ${text}`);
     return { code, out: text };
   };
@@ -634,7 +613,7 @@ test("mcp: the live-game tools build the same command lines (a negative amount o
   assert.deepEqual(argv("restart_servers", { universeId: "10", placeIds: ["77"], allVersions: true, bleedOffMinutes: 5 }), ["servers", "restart", "--universe=10", "--places=77", "--all-versions", "--bleed", "5"]);
   assert.deepEqual(argv("publish_message", { topic: "News", message: "-- hi", universeId: "10" }), ["message", "publish", "News", "--universe=10", "--message=-- hi"]);
   assert.deepEqual(argv("memory_store_sorted_map", { action: "update", map: "m", item: "i", value: { a: [1] }, ttlSeconds: 60, sortKey: -2, upsert: true, universeId: "10" }),
-    ["memory-store", "map", "update", "m", "i", "--universe=10", `--value={"a":[1]}`, "--ttl", "60", "--sort-key=-2", "--upsert"]);
+    ["memory-store", "map", "update", "m", "i", "--universe=10", `--value={"a":[1]}`, "--ttl", "60", "--numeric-sort-key=-2", "--upsert"]);
   assert.deepEqual(argv("memory_store_queue", { action: "discard", queue: "q", readId: "r1", universeId: "10" }), ["memory-store", "queue", "discard", "q", "r1", "--universe=10"]);
   assert.deepEqual(argv("flush_memory_store", { scope: "TEST", universeId: "10" }), ["memory-store", "flush", "--universe=10", "--test"]);
   assert.deepEqual(argv("ordered_data_store", { action: "increment", store: "Coins", entry: "55", amount: -3, universeId: "10" }), ["leaderboard", "increment", "Coins", "55", "--universe=10", "--amount=-3"]);
@@ -671,6 +650,13 @@ test("hash maps, crash dumps and the place's Roblox side (19/12/26): a list page
     const before = web.calls.length;
     assert.match((await run("memory-store", "hash", "list", "scores", ...U, "--limit", "1", "--no-values")).out, /\(1 key, 1 page read\):\n {2}a {2}\nMore: quackdev memory-store hash list \.\.\. --page p2/);
     assert.ok(!web.calls.slice(before).some((c) => c.url.pathname.endsWith(":batchGet")));
+    // The hash list's own ceiling is 200, the other lists' 100
+    assert.equal((await run("memory-store", "hash", "list", "scores", ...U, "--limit", "150", "--no-values")).code, 0);
+    assert.match((await run("memory-store", "hash", "list", "scores", ...U, "--limit", "201")).out, /--limit must be a whole number from 1 to 200/);
+    assert.match((await run("memory-store", "map", "list", "scores", ...U, "--limit", "150")).out, /--limit must be a whole number from 1 to 100/);
+    for (const bad of ["", "0x10", "1e999"]) {
+      assert.match((await run("memory-store", "map", "create", "scores", "i", ...U, "--value=1", "--ttl", "60", `--numeric-sort-key=${bad}`)).out, /--numeric-sort-key must be a number/, JSON.stringify(bad));
+    }
     const batch = await run("memory-store", "hash", "batch-get", "scores", ...U, `--keys=["b","nope","b"]`);
     assert.match(batch.out, /: 1 found, not found or expired: nope\.\n {2}b {2}\{"x":2\}/);
     assert.deepEqual(web.calls.at(-1)!.body, { keys: ["b", "nope"] }, "each key once");
@@ -784,4 +770,12 @@ test("live events, insights and alerts (19/12/26): read with no dialog, events p
     assert.match(none.out, /not enrolled in Roblox's analytics alerts .*so there is none to read/);
     assert.doesNotMatch(none.out, /adds it to the key/, "not told to add a permission the key has");
   });
+});
+
+test("memory_store_sorted_map preserves string vs numeric sortKey types across MCP and CLI", async () => {
+  const tool = TOOLS.find((t) => t.name === "memory_store_sorted_map")!;
+  const strArgv = tool.argv({ action: "create", map: "lb", item: "p1", value: { a: 1 }, ttlSeconds: 60, sortKey: "007", universeId: 10 });
+  const numArgv = tool.argv({ action: "create", map: "lb", item: "p2", value: { a: 2 }, ttlSeconds: 60, sortKey: 1e-7, universeId: 10 });
+  assert.ok(strArgv.includes("--string-sort-key=007"), `string sortKey must stay string: ${JSON.stringify(strArgv)}`);
+  assert.ok(numArgv.includes("--numeric-sort-key=1e-7"), `numeric sortKey must stay numeric: ${JSON.stringify(numArgv)}`);
 });

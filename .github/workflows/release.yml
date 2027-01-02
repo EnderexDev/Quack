@@ -39,13 +39,23 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: app/src-tauri
+          workspaces: |
+            app/src-tauri
+            engine
 
       - name: Install
         run: npm ci
 
+      # npm test with six files at once: node's own choice here is three (processors less one), and
+      # most tests wait on timers, not on the processor
       - name: Test
-        run: npm test
+        shell: bash
+        run: |
+          npm run build
+          node scripts/fetch-lune.mjs
+          node scripts/fetch-luau-lsp.mjs
+          node scripts/build-engine.mjs
+          node --test --test-concurrency=6 "dist/tests/*.test.js"
 
       - name: Version
         id: version

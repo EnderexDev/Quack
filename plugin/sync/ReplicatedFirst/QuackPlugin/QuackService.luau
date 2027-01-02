@@ -113,33 +113,18 @@ end
 	Each ancestor's full name is the one below it with ".<child name>" cut off the end, so a name
 	that holds a dot is cut whole and GetFullName runs once per instance, not once per ancestor.
 ]=]
-function QuackService.isUnderExcluded(instance: Instance, fullName: string, entries: { string }): boolean
-	if #entries == 0 then return false end
-	if entries == Config.EXCLUDED_PARENTS then
-		syncExcludeSets()
-		if not hasExcludedNames and not hasExcludedPaths then return false end
-		local current: Instance? = instance
-		local path = fullName
-		while current and current ~= game do
-			if (hasExcludedNames and excludedNameSet[current.Name]) or (hasExcludedPaths and excludedPathSet[path]) then
-				return true
-			end
-			if hasExcludedPaths then
-				path = string.sub(path, 1, #path - #current.Name - 1)
-			end
-			current = current.Parent
-		end
-		return false
-	end
+function QuackService.isUnderExcluded(instance: Instance, fullName: string): boolean
+	syncExcludeSets()
+	if not hasExcludedNames and not hasExcludedPaths then return false end
 	local current: Instance? = instance
 	local path = fullName
 	while current and current ~= game do
-		for _, entry in entries do
-			if entry ~= "" and (if string.find(entry, ".", 1, true) then path == entry else current.Name == entry) then
-				return true
-			end
+		if (hasExcludedNames and excludedNameSet[current.Name]) or (hasExcludedPaths and excludedPathSet[path]) then
+			return true
 		end
-		path = string.sub(path, 1, #path - #current.Name - 1)
+		if hasExcludedPaths then
+			path = string.sub(path, 1, #path - #current.Name - 1)
+		end
 		current = current.Parent
 	end
 	return false
@@ -152,7 +137,7 @@ function QuackService.isExcluded(instance: Instance, serviceSet: { [string]: boo
 
 	if hasExcludedNames or hasExcludedPaths then
 		local fullName = if hasExcludedPaths then instance:GetFullName() else ""
-		if QuackService.isUnderExcluded(instance, fullName, Config.EXCLUDED_PARENTS) then return true end
+		if QuackService.isUnderExcluded(instance, fullName) then return true end
 	end
 
 	-- Walk up to the service
@@ -279,27 +264,7 @@ function QuackService.getOrCreateGUID(
 end
 
 --- Utility: Get instance path
-function QuackService.getInstancePath(instance: Instance): { string }?
-	local path = {}
-	local current: Instance? = instance
-	local len = 0
-
-	while current and current ~= game do
-		len += 1
-		path[len] = current.Name
-		current = current.Parent
-	end
-
-	-- If current became nil, the instance is no longer under DataModel
-	if current ~= game then return nil end
-
-	for i = 1, len // 2 do
-		local j = len - i + 1
-		path[i], path[j] = path[j], path[i]
-	end
-
-	return path
-end
+QuackService.getInstancePath = Serializer.getInstancePathSegments
 
 --- Convert instance to data format
 function QuackService.instanceToData(
@@ -680,9 +645,9 @@ function QuackService.applySnapshotInstances(
 		return adjustedPath, protectedContainerName
 	end
 
-	local siblingOrdinalByPathClass: { [string]: number } = {}
+	-- The instances this snapshot's items already are
+	local claimed: { [Instance]: boolean } = {}
 	local existingInstancesByGuid: { [string]: Instance } = {}
-	local initialStudioGuids: { [string]: boolean } = {}
 	local resolvedInstancesByGuid: { [string]: Instance } = {}
 	local deferredPropertyApplications: { { instance: Instance, properties: { [string]: any }? } } = {}
 	-- Written together after the loop: in Team Create each one yields (setScriptSources)
@@ -711,7 +676,6 @@ function QuackService.applySnapshotInstances(
 		local guid = existing:GetDebugId(16)
 		if type(guid) == "string" and guid ~= "" then
 			existingInstancesByGuid[guid] = existing
-			initialStudioGuids[guid] = true
 		end
 		yieldIfNeeded()
 	end
@@ -773,37 +737,6 @@ function QuackService.applySnapshotInstances(
 		debugPrint(`Determined parent for instance "{item.name}" ({item.className}): {tostring(parent)}`)
 
 		local targetName = adjustedPath[#adjustedPath]
-		if QuackService.isScriptClass(item.className) then
-			local sameNameChildren = {}
-			local hasPreExistingSameNamed = false
-
-			-- Check for same-named children to determine if we need to preserve any due to studio GUID matches
-			for _, child in (parent :: Instance):GetChildren() do
-				if child.Name == targetName and child.ClassName == item.className then
-					table.insert(sameNameChildren, child)
-					local childGuid = child:GetDebugId(16)
-					if type(childGuid) == "string" and childGuid ~= "" and initialStudioGuids[childGuid] then
-						hasPreExistingSameNamed = true
-					end
-				end
-			end
-
-			-- If the target is a script and there's a pre-existing same-named script with a studio GUID, skip destroying it to avoid breaking references in the script editor.
-			-- Instead, we'll treat it as a candidate for reuse and overwrite its source and properties.
-			if not hasPreExistingSameNamed then
-				for _, child in sameNameChildren do
-					if not QuackService.isProtectedRobloxContainer(child) then
-						local childGuid = child:GetDebugId(16)
-						if type(childGuid) == "string" and childGuid ~= "" then
-							existingInstancesByGuid[childGuid] = nil
-							resolvedInstancesByGuid[childGuid] = nil
-						end
-						child:Destroy()
-					end
-				end
-			end
-		end
-
 		local existing: Instance? = nil
 		if type(item.guid) == "string" and item.guid ~= "" then
 			existing = existingInstancesByGuid[item.guid]
@@ -820,17 +753,17 @@ function QuackService.applySnapshotInstances(
 		end
 
 		if not existing then
-			local targetClassName = item.className
-			local occurrenceKey = table.concat(adjustedPath, "\u{1F}") .. "::" .. tostring(targetClassName)
-			local occurrenceOrdinal = (siblingOrdinalByPathClass[occurrenceKey] or 0) + 1
-			siblingOrdinalByPathClass[occurrenceKey] = occurrenceOrdinal
-
-			local sameNameChildren = {}
+			-- The first of this name no other item took: two same-named siblings are two instances. One
+			-- of this class first; one of another class is made over (a placeholder Folder on the way)
 			for _, child in (parent :: Instance):GetChildren() do
-				if child.Name == targetName then table.insert(sameNameChildren, child) end
+				if child.Name == targetName and not claimed[child] then
+					if child.ClassName == item.className then
+						existing = child
+						break
+					end
+					existing = existing or child
+				end
 			end
-
-			existing = sameNameChildren[occurrenceOrdinal]
 			if existing then
 				fallbackMatchCount += 1
 			end
@@ -868,7 +801,6 @@ function QuackService.applySnapshotInstances(
 			if item.className == "MeshPart" then
 				local meshData = getMeshData(item.properties)
 				if meshData then
-					local content = Content.fromUri(meshData.meshId)
 					local okMesh, meshResult = pcall(
 						function()
 							return InsertService:CreateMeshPartAsync(
@@ -927,6 +859,7 @@ function QuackService.applySnapshotInstances(
 				end
 			end
 
+			claimed[instance] = true
 			if type(item.guid) == "string" and item.guid ~= "" then
 				existingInstancesByGuid[item.guid] = instance
 				resolvedInstancesByGuid[item.guid] = instance
@@ -1058,15 +991,6 @@ function QuackService.readPushConfig(pushConfigPath: { string }): ({ [string]: a
 	}
 
 	return configPayload, nil
-end
-
-function QuackService.parseCommaSeparatedList(str: string): { string }
-	local result = {}
-	for segment in str:gmatch("([^,]+)") do
-		local trimmed = segment:match("^%s*(.-)%s*$")
-		if trimmed and trimmed ~= "" then table.insert(result, trimmed) end
-	end
-	return result
 end
 
 return QuackService

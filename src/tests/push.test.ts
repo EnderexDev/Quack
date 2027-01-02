@@ -1,8 +1,9 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { removeDir } from "./removeDir.js";
 
 import { PushCommand } from "../push.js";
 import type { InstanceData } from "../ipc/messages.js";
@@ -39,8 +40,14 @@ const push = new PushCommand({}) as unknown as {
   ipc: { close(): void };
 };
 
+// Every scratch folder goes with the file, whatever a test left
+const made: string[] = [];
+after(() => Promise.all(made.map((dir) => removeDir(dir))));
+
 function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "quack-push-test-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-push-test-"));
+  made.push(dir);
+  return dir;
 }
 
 /** `UI.client.luau` + `UI/Foo.luau` on disk, returns the temp root. */
@@ -318,4 +325,16 @@ test("rojo push leaves project-owned directories to the project build", async ()
   );
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("PushCommand.run closes its IPC server on early error returns", async () => {
+  const prevPort = config.port;
+  config.port = 0;
+  try {
+    const cmd = new PushCommand({ source: path.join(os.tmpdir(), "quack-does-not-exist-xyz"), destination: "ReplicatedStorage" });
+    assert.equal(await cmd.run(), false, "a push that sent nothing says so, for the CLI's exit code");
+    assert.equal((cmd as any).ipc.wss.address(), null, "IPC WebSocketServer must be closed on early return");
+  } finally {
+    config.port = prevPort;
+  }
 });

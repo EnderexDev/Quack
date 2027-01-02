@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { getUserConfigPath } from "../config.js";
 
 /**
  * What the app reads from a game's folder: the daemon log, the merge log and the conflict
@@ -200,12 +200,7 @@ export function readMerges(folder: string, now = new Date()): MergeSummary {
 export function syncDirOf(folder: string): string {
   let syncDir = "./sync";
   try {
-    const root = process.platform === "win32"
-      ? (process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"))
-      : process.platform === "darwin"
-        ? path.join(os.homedir(), "Library", "Application Support")
-        : (process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), ".config"));
-    const config = JSON.parse(fs.readFileSync(path.join(root, "quack", "config.json"), "utf8"));
+    const config = JSON.parse(fs.readFileSync(getUserConfigPath(), "utf8"));
     if (typeof config?.syncDir === "string" && config.syncDir.trim()) syncDir = config.syncDir;
   } catch {
     // default
@@ -311,7 +306,7 @@ export function resolveConflict(folder: string, id: string, action: "useDisk" | 
     }
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     // Atomic, with the daemon's own temp name (fs/fileWriter.ts) so its watcher skips it;
-    // not imported from there because that module loads the daemon's config
+    // not imported from there because that one writes in place when the rename is refused
     const temp = path.join(path.dirname(filePath), `.${path.basename(filePath)}.quack-tmp-${randomBytes(6).toString("hex")}`);
     try {
       fs.writeFileSync(temp, saved, { encoding: "utf8", flag: "wx" });

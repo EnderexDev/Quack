@@ -1,8 +1,23 @@
 # Third-party notices for Quack Test
 
+## Quack's engine
+
+`quack-engine` runs Luau with the official Luau VM (https://github.com/luau-lang/luau, MIT License,
+Copyright (c) 2019-2026 Roblox Corporation, Copyright (c) 1994-2019 Lua.org, PUC-Rio), through mlua
+(https://github.com/mlua-rs/mlua, MIT), with the Roblox file formats and class database of rbx-dom
+(https://github.com/rojo-rbx/rbx-dom, MIT) and Lune's libraries (below). Its instances are Lune's
+`lune-roblox` 0.4.1, changed: those files are in `engine/crates/quack-roblox` of Quack's repository
+(https://github.com/EnderexDev/Quack), under the Mozilla Public License 2.0, with what changed in
+`CHANGES.md` there.
+
+## luau-lsp
+
+`quack types` runs luau-lsp (https://github.com/JohnnyMorganz/luau-lsp, MIT License, Copyright (c)
+2022 JohnnyMorganz), shipped unmodified with its Roblox type definitions (version 1.71.0).
+
 ## Lune
 
-Quack Test runs Luau with Lune (https://github.com/lune-org/lune), shipped unmodified as
+Quack Test can also run Luau with Lune (https://github.com/lune-org/lune), shipped unmodified as
 `lune.exe` (version 0.11.1). Lune is licensed under the Mozilla Public License 2.0
 (https://www.mozilla.org/en-US/MPL/2.0/). Its source code is available at
 https://github.com/lune-org/lune/tree/v0.11.1.

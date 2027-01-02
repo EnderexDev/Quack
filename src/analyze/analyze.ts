@@ -4,6 +4,7 @@ import type { Binding, Block, Chunk, Expr, FunctionExpr, Stat } from "./luau/ast
 import { LuauSyntaxError } from "./luau/lexer.js";
 import { TESTEZ_GLOBALS } from "./luau/globals.js";
 import { lintChunk, type LintFinding } from "./luau/lint.js";
+import { warningsOf } from "./luau/warnings.js";
 import { parseLuau } from "./luau/parser.js";
 import { resolveScopes, valueOf, type Decl, type NameExpr, type Scopes } from "./luau/scope.js";
 import { classMembers, ROBLOX_MEMBERS } from "./robloxMembers.js";
@@ -70,6 +71,8 @@ export type ParseCache = Map<string, { stamp: string; parsed: ScriptFile }>;
 export interface AnalyzeReport {
   root: string;
   findings: Finding[];
+  /** The linter's warnings (luau/warnings.ts): code that runs, never a reason to fail */
+  warnings: Finding[];
   stats: {
     scripts: number;
     tree: "sourcemap" | "sync folder";
@@ -195,7 +198,12 @@ interface Pass {
   index: number;
   arg: NameExpr;
   lazy: boolean;
+  /** A call that runs a function (`pcall(f, x)`, `task.spawn(f, x)`) with this argument as its first: that function, and the name the call starts with (`pcall`, `task`), a global only when no local by that name exists */
+  runs?: { fn: Expr; via: NameExpr };
 }
+
+/** Calls that run a function: where it is, and where its first argument is (`xpcall(f, handler, a)`) */
+const RUNNERS: Record<string, [fn: number, first: number]> = { pcall: [0, 1], xpcall: [0, 2], "task.spawn": [0, 1], "task.defer": [0, 1], "task.delay": [1, 2] };
 
 interface Facts {
   chains: Chain[];
@@ -208,10 +216,15 @@ interface Facts {
   protects: boolean;
   /** Bare names tested in a condition (`if bridge then`, `not x`, `x and`) */
   tested: Set<NameExpr>;
+  /** Bare names used where the value goes nowhere: the one thing a generic for iterates (`for k, v in M`), a side of `==` / `~=` */
+  inert: Set<NameExpr>;
+  /** A bare name used as a key looked up or removed (`T[x]`, `T[x] = nil`), with the table it indexes: nowhere kept, unless T has a metamethod */
+  keyedOn: Map<NameExpr, Expr>;
 }
 
 interface ScriptDerived {
   lint?: LintFinding[];
+  warnings?: LintFinding[];
   fieldEntries?: Array<[string, string | null]>;
   declaredNames?: string[];
   declByValue?: Map<Expr, Decl>;
@@ -859,6 +872,7 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
       return { open: false, keys: own };
     };
     const findings: Finding[] = [];
+    const warnings: Finding[] = [];
     let memberUses = 0;
     let instancePaths = 0;
     let loaderCalls = 0;
@@ -893,13 +907,19 @@ export function loadProject(root: string, options: AnalyzeOptions = {}): Project
       const lintFindings = s._derived?.lint ?? lintChunk(s.chunk!, { globals: TEST_FILE.test(s.file) ? TESTEZ_GLOBALS : undefined, scopes: s.scopes });
       if (s._derived && !s._derived.lint) s._derived.lint = lintFindings;
       for (const f of lintFindings) add(f.at, f.rule, f.message);
+      const found = s._derived?.warnings ?? warningsOf(s.chunk!, s.scopes!, TEST_FILE.test(s.file) ? TESTEZ_GLOBALS : undefined);
+      if (s._derived && !s._derived.warnings) s._derived.warnings = found;
+      for (const f of found) if (!silenced(s, f.at, f.rule)) warnings.push({ file: s.file, ...lineCol(s.lineStarts, f.at), rule: f.rule, message: f.message });
     }
 
-    findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column);
+    const byPlace = (a: Finding, b: Finding) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column;
+    findings.sort(byPlace);
+    warnings.sort(byPlace);
     const opaque = [...moduleKeys].filter(([n, k]) => k.open && k.why !== "no file" && !liveRead.has(n)).map(([n, k]) => ({ file: n.file!, why: k.why! }));
     return {
       root,
       findings,
+      warnings,
       stats: {
         scripts: scripts.length,
         tree: tree.complete ? "sourcemap" : "sync folder",
@@ -1248,7 +1268,7 @@ function dotted(e: Expr, method?: Binding): string | null {
  * tested before use, the writes to a table's keys, the names passed to calls, the strings.
  */
 function collectFacts(chunk: Chunk): Facts {
-  const facts: Facts = { chains: [], guards: [], writes: [], passes: [], strings: [], protects: false, tested: new Set() };
+  const facts: Facts = { chains: [], guards: [], writes: [], passes: [], strings: [], protects: false, tested: new Set(), inert: new Set(), keyedOn: new Map() };
   const scopes: Range[] = [{ start: chunk.start, end: chunk.end }];
   const here = () => scopes[scopes.length - 1];
 
@@ -1345,6 +1365,10 @@ function collectFacts(chunk: Chunk): Facts {
         block(s.body);
         return;
       case "GenericFor":
+        if (s.exprs.length === 1) {
+          const u = unwrap(s.exprs[0]);
+          if (u.kind === "Name") facts.inert.add(u);
+        }
         s.exprs.forEach(expr);
         block(s.body);
         return;
@@ -1365,8 +1389,11 @@ function collectFacts(chunk: Chunk): Facts {
     if (base.kind === "Name") facts.chains.push({ base, ops, role, scope: here(), value, init, expr: e, field });
     else expr(base);
     let callee: Expr = base;
-    for (const op of ops) {
+    for (const [i, op] of ops.entries()) {
       if (op.kind === "index") {
+        // a key looked up, or removed, is kept nowhere; `T[x] = v` keeps x as a key
+        const key = unwrap(op.key);
+        if (key.kind === "Name" && (role === "read" || i < ops.length - 1 || (value && unwrap(value).kind === "Nil"))) facts.keyedOn.set(key, callee);
         // `folder["X"]` looks a child up; it does not name one made at run time
         if (op.key.kind !== "String") expr(op.key);
         callee = { kind: "Index", object: callee, key: op.key, start: callee.start, end: op.key.end };
@@ -1381,7 +1408,10 @@ function collectFacts(chunk: Chunk): Facts {
       op.args.forEach((a, i) => {
         const u = unwrap(a);
         if (i === 0 && u.kind === "String" && LOOKUPS.has(name)) return;
-        if (u.kind === "Name") facts.passes.push({ callee: path, index: i, arg: u, lazy: scopes.length > 1 });
+        if (u.kind === "Name") {
+          const runner = !op.method && path ? RUNNERS[path] : undefined;
+          facts.passes.push({ callee: path, index: i, arg: u, lazy: scopes.length > 1, runs: runner && i === runner[1] && base.kind === "Name" ? { fn: op.args[runner[0]], via: base } : undefined });
+        }
         if (!op.method && (path === "type" || path === "typeof")) guard(a);
         expr(a);
       });
@@ -1414,6 +1444,9 @@ function collectFacts(chunk: Chunk): Facts {
           guard(e.left);
           guard(e.right);
         } else if ((e.op === "==" || e.op === "~=") && (e.left.kind === "Nil" || e.right.kind === "Nil")) guard(e.left.kind === "Nil" ? e.right : e.left);
+        if (e.op === "==" || e.op === "~=") {
+          for (const side of [unwrap(e.left), unwrap(e.right)]) if (side.kind === "Name") facts.inert.add(side);
+        }
         expr(e.left);
         expr(e.right);
         return;
@@ -1448,12 +1481,19 @@ function collectFacts(chunk: Chunk): Facts {
 // ---------------------------------------------------------------------------------------------
 // Declarations: which module or instance each one names
 
+/** The table `table.freeze(x)` freezes, through any number of them: x (the global `table` only) */
+function thawed(s: ScriptFile, e: Expr): Expr {
+  e = unwrap(e);
+  while (e.kind === "Call" && !e.method && e.args.length >= 1 && e.callee.kind === "Member" && e.callee.name.name === "freeze" && isGlobal(s, e.callee.object, "table")) e = unwrap(e.args[0]);
+  return e;
+}
+
 /** The local a module returns: `return M`, `return setmetatable(M, mt)`, `return table.freeze(M)` */
 function returnedDecl(s: ScriptFile): Decl | undefined {
   const last = s.chunk?.body.at(-1);
   if (last?.kind !== "Return" || last.values.length !== 1) return undefined;
-  let v = unwrap(last.values[0]);
-  if (v.kind === "Call" && !v.method && v.args.length >= 1 && ["setmetatable", "table.freeze"].includes(dotted(v.callee) ?? "")) v = unwrap(v.args[0]);
+  let v = thawed(s, last.values[0]);
+  if (v.kind === "Call" && !v.method && v.args.length >= 1 && dotted(v.callee) === "setmetatable") v = thawed(s, v.args[0]);
   return v.kind === "Name" ? s.scopes!.of(v) : undefined;
 }
 
@@ -2164,31 +2204,35 @@ function loopedTable(s: ScriptFile, d: Decl): string | null {
 
 /** The literal start and end of a name built at run time (`prefix .. "Action"`, `` `{x}Result` ``): "" when not literal */
 function literalEnds(e: Expr): { prefix: string; suffix: string } {
-  const parts: Expr[] = [];
+  // Each piece's text, or null for one only the run knows
+  const parts: (string | null)[] = [];
   const walk = (x: Expr) => {
     x = unwrap(x);
     if (x.kind === "Binary" && x.op === "..") {
       walk(x.left);
       walk(x.right);
-    } else if (x.kind === "Interp") x.parts.forEach(walk);
-    else parts.push(x);
+    } else if (x.kind === "Interp") {
+      parts.push(x.texts[0]);
+      x.parts.forEach((part, i) => {
+        walk(part);
+        parts.push((x as Extract<Expr, { kind: "Interp" }>).texts[i + 1]);
+      });
+    } else parts.push(x.kind === "String" ? x.value : x.kind === "Number" ? x.raw : null);
   };
   walk(e);
-  const text = (x: Expr | undefined) => (x?.kind === "String" ? x.value : x?.kind === "Number" ? x.raw : null);
   let prefix = "";
-  for (const p of parts) {
-    const t = text(p);
+  for (const t of parts) {
     if (t === null) break;
     prefix += t;
   }
   let suffix = "";
   for (let i = parts.length - 1; i >= 0; i--) {
-    const t = text(parts[i]);
+    const t = parts[i];
     if (t === null) break;
     suffix = t + suffix;
   }
   // all literal: the whole name is known, but it came by an unusual way; keep it as a pattern of itself
-  return prefix.length === 0 && suffix.length === 0 ? { prefix: "", suffix: "" } : { prefix, suffix: prefix === suffix && parts.every((p) => text(p) !== null) ? "" : suffix };
+  return prefix.length === 0 && suffix.length === 0 ? { prefix: "", suffix: "" } : { prefix, suffix: prefix === suffix && parts.every((t) => t !== null) ? "" : suffix };
 }
 
 /**
@@ -2246,7 +2290,7 @@ export function declaredNames(s: ScriptFile): string[] {
         if ((beforeCh === "(" || beforeCh === ",") && (afterCh === ")" || afterCh === ",")) return true;
         if (beforeCh === "[" && afterCh === "]") {
           const after = src.slice(a, a + 24);
-          return /^\]\s*=[^=]/.test(after) || /^\]\s*(then|and|or|do|==|~=)(?!w)/.test(after);
+          return /^\]\s*=[^=]/.test(after) || /^\]\s*(then|and|or|do|==|~=)(?!\w)/.test(after);
         }
         return false;
       });
@@ -2491,27 +2535,58 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
   const scopes = s.scopes!;
   const last = s.chunk.body.at(-1);
   if (last?.kind !== "Return") return open("no return at the top level");
-  const value = last.values.length === 1 ? unwrap(last.values[0]) : undefined;
+  const value = last.values.length === 1 ? thawed(s, last.values[0]) : undefined;
+  const typeKeys = (keys: Set<string>) => {
+    for (const st of s.chunk!.body) if (st.kind === "TypeAlias" && st.exported) keys.add(st.name.name);
+  };
+  // the constructor's keys, or the reason it cannot tell them all
+  const fieldKeys = (t: Extract<Expr, { kind: "Table" }>, name: string, keys: Set<string>): string | undefined => {
+    for (const f of t.fields) {
+      if (f.kind === "Named") keys.add(f.name.name);
+      else if (f.kind === "Keyed") {
+        const k = unwrap(f.key);
+        if (k.kind !== "String") return `${name} has a computed key in its constructor`;
+        keys.add(k.value);
+      }
+    }
+    return undefined;
+  };
+  // `return table.freeze({ ... })`: a frozen constructor holds its keys for good. A bare
+  // `return { ... }` stays open: a caller may still fill it
+  if (value?.kind === "Table" && value !== unwrap(last.values[0])) {
+    const keys = new Set<string>();
+    const why = fieldKeys(value, "the returned table", keys);
+    if (why) return open(why);
+    typeKeys(keys);
+    return { open: false, keys };
+  }
   if (value?.kind !== "Name") return open(`returns ${s.src.slice(last.start + 7, last.end).replace(/\s+/g, " ").trim().slice(0, 40)}`);
   const name = value.name;
   const M = scopes.of(value);
-  const init = M?.init && unwrap(M.init);
+  const init = M?.init && thawed(s, M.init);
   if (!M || M.kind !== "local" || !M.top || init?.kind !== "Table") return open(`${name} is not a table built here`);
   if (M.assigned.length) return open(`${name} is assigned again`);
   const keys = new Set<string>();
-  for (const f of init.fields) {
-    if (f.kind === "Named") keys.add(f.name.name);
-    else if (f.kind === "Keyed") {
-      const k = unwrap(f.key);
-      if (k.kind !== "String") return open(`${name} has a computed key in its constructor`);
-      keys.add(k.value);
-    }
-  }
+  const computed = fieldKeys(init, name, keys);
+  if (computed) return open(computed);
   // the first reason it cannot be read; lazy when any fill runs from inside a function
   let why: string | undefined;
   let lazy = false;
+  // `function M:m()`: run as `pcall(M.m, M)` or `task.spawn(self.m, self)`, it gets M as its own
+  // `self`, whose writes are read below. Not when m is also written another way (`M.m = Extend`)
+  const methods = new Set<string>();
+  for (const st of s.chunk.body) {
+    if (st.kind === "Function" && st.func.self && st.target.kind === "Member" && st.target.object.kind === "Name" && scopes.of(st.target.object) === M) methods.add(st.target.name.name);
+  }
+  for (const m of methods) {
+    if (keys.has(m) || s.facts!.writes.filter((w) => w.key === m && writer(s, w.object) === M).length !== 1) methods.delete(m);
+  }
+  const runsOwnMethod = (p: Pass) => {
+    const f = p.runs && !scopes.of(p.runs.via) ? unwrap(p.runs.fn) : undefined;
+    return f?.kind === "Member" && f.object.kind === "Name" && writer(s, f.object) === M && methods.has(f.name.name);
+  };
   for (const p of s.facts!.passes) {
-    if (scopes.of(p.arg) !== M) continue;
+    if (writer(s, p.arg) !== M || runsOwnMethod(p)) continue;
     const reason = p.callee === "setmetatable" && p.index === 0 ? `a metatable on ${name}` : !p.callee || !NOT_A_FILL.has(p.callee) ? `${name} is passed to ${p.callee ?? "a function"}` : undefined;
     if (!reason) continue;
     why ??= reason;
@@ -2525,8 +2600,59 @@ function keysOfModule(s: ScriptFile): ModuleKeys {
       if (w.lazy) lazy = true;
     }
   }
+  // M (or `self` in a method of M) used as a plain value: another name for the table, or a cast
+  // (`local Public = M`, `(M :: any).k =`), may write keys no write above saw. Only the start of a
+  // chain, an argument (judged above), the return, `M.__index = M` (when nothing else reaches
+  // M.__index), a generic for over M, a comparison and a key looked up or removed
+  // (`Registry[self] = nil`) keep its keys readable. Where such a use runs is not tracked: it
+  // counts as lazy
+  if (!why) {
+    const bases = new Set<NameExpr>();
+    const ownFieldValues = new Set<Expr>();
+    let indexUses = 0;
+    for (const c of s.facts!.chains) {
+      bases.add(c.base);
+      const op = c.ops[0];
+      const key = op?.kind === "member" ? op.name.name : op?.kind === "index" && op.key.kind === "String" ? op.key.value : undefined;
+      if (key !== "__index" || writer(s, c.base) !== M) continue;
+      indexUses++;
+      if (c.value && c.ops.length === 1 && c.role === "target") ownFieldValues.add(unwrap(c.value));
+    }
+    // `M.__index` reached anywhere else (`M.__index.k = v`) is M under another name
+    if (indexUses > 1) ownFieldValues.clear();
+    const passed = new Set<NameExpr>(s.facts!.passes.map((p) => p.arg));
+    const names = scopes.decls.filter((d) => d === M || (d.kind === "self" && d.methodOf && scopes.of(d.methodOf) === M));
+    // a key of a plain table built here (`local Registry = {}`) that never leaves this file's sight:
+    // every use of it starts a chain that is not a method call on it (`R:m()` hands R over as
+    // self), is iterated or compared, or goes to a call that cannot give it a metatable. No
+    // __index or __newindex can then receive M
+    const passKinds = new Map<NameExpr, string | null>(s.facts!.passes.map((p) => [p.arg, p.callee]));
+    const selfCalls = new Set<NameExpr>(s.facts!.chains.filter((c) => c.ops[0]?.kind === "call" && c.ops[0].method).map((c) => c.base));
+    const plainMemo = new Map<Decl, boolean>();
+    const plainTable = (e: Expr | undefined) => {
+      const d = e?.kind === "Name" ? scopes.of(e) : undefined;
+      if (!d || d.kind !== "local" || d.assigned.length || !d.init || thawed(s, d.init).kind !== "Table") return false;
+      let plain = plainMemo.get(d);
+      if (plain === undefined) {
+        plain = scopes.uses(d).every((n) => {
+          if (selfCalls.has(n)) return false;
+          if (bases.has(n) || s.facts!.inert.has(n)) return true;
+          // `assert(R)` and `setmetatable(R, mt)` give R back, or a metatable to it
+          const callee = passKinds.get(n);
+          return !!callee && callee !== "setmetatable" && callee !== "assert" && NOT_A_FILL.has(callee);
+        });
+        plainMemo.set(d, plain);
+      }
+      return plain;
+    };
+    const loose = names.flatMap((d) => scopes.uses(d)).find((n) => n !== value && !bases.has(n) && !passed.has(n) && !ownFieldValues.has(n) && !s.facts!.inert.has(n) && !plainTable(s.facts!.keyedOn.get(n)));
+    if (loose) {
+      why = `${name} is used as a value at line ${lineCol(s.lineStarts, loose.start).line}`;
+      lazy = true;
+    }
+  }
   if (why) return { open: true, why, keys: new Set(), lazy };
-  for (const st of s.chunk.body) if (st.kind === "TypeAlias" && st.exported) keys.add(st.name.name);
+  typeKeys(keys);
   return { open: false, keys };
 }
 
@@ -2596,7 +2722,10 @@ const SELENE_NAMES: Record<string, string> = {
   constant_table_comparison: "constant-table-compare", duplicate_keys: "duplicate-key", ifs_same_cond: "ifs-same-cond",
   incorrect_standard_library_use: "std-arg-count", mismatched_arg_count: "mismatched-arg-count", suspicious_reverse_loop: "reverse-loop",
   type_check_inside_call: "type-check-inside-call", roblox_incorrect_color3_new_bounds: "color3-bounds",
+  shadowing: "shadowing", unbalanced_assignments: "unbalanced-assignments", unscoped_variables: "unscoped-variables", deprecated: "deprecated",
 };
+/** Quack's rules that have a selene one behind them (`--linter selene` puts selene's in their place) */
+export const SELENE_RULES: ReadonlySet<string> = new Set(Object.values(SELENE_NAMES));
 
 /** `-- quack: allow(rule, ...)` or `-- selene: allow(rule, ...)` on the finding's line or the line above */
 function silenced(s: ScriptFile, at: number, rule: string): boolean {

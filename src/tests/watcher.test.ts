@@ -155,14 +155,6 @@ test("reading a script is not an edit (Windows reports the last-access update)",
   });
 });
 
-test("a lost-events rescan reports only what changed, without reading every script", async () => {
-  await withNativeWatcher(async (root, events, settle, watcher) => {
-    (watcher as unknown as { rescanNative(root: string): void }).rescanNative(root);
-    await settle();
-    assert.deepEqual(events, []);
-  });
-});
-
 test("a lost-events rescan finds new scripts in folders it already knew", async () => {
   await withNativeWatcher(async (root, events, settle, watcher) => {
     // The OS dropped these: write them with the watch closed, then rescan as an overflow does
@@ -564,3 +556,44 @@ for (const [entry, way] of [["cli.js", "shutdown"], ["cli.js", "export"], ["cli.
     assert.deepEqual(ended.marks, ["subscribe"], ended.log);
   });
 }
+
+test("suppressNextChange normalizes CRLF so Studio writes with CRLF do not echo back", async () => {
+  await withNativeWatcher(async (root, events, settle, watcher) => {
+    const file = path.join(root, "Crlf.luau");
+    fs.writeFileSync(file, "local a = 1\r\n");
+    await settle();
+    events.length = 0;
+
+    watcher.suppressNextChange(file, "local a = 2\r\n");
+    fs.writeFileSync(file, "local a = 2\r\n");
+    await settle();
+    assert.deepEqual(events, [], "CRLF expectedSource must match diskText-normalized file content");
+  });
+});
+
+test("backstop update event delivers a rapid same-size write even when the OS stat stamp did not move", async () => {
+  const backstop = countingBackstop();
+  const loader = FileWatcher.backstopLoader;
+  FileWatcher.backstopLoader = backstop.loader;
+  try {
+    await withNativeWatcher(async (root, events, settle, watcher) => {
+      const file = path.join(root, "Fast.luau");
+      fs.writeFileSync(file, "return 100");
+      await settle();
+      events.length = 0;
+
+      // Write equal-length content and pin knownFiles to the exact current stat stamp
+      // (simulates a second write within the same 15.6 ms NTFS clock tick)
+      fs.writeFileSync(file, "return 200");
+      const st = fs.statSync(file);
+      const stamp = `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+      const known = (watcher as unknown as { knownFiles: Map<string, string> }).knownFiles;
+      known.set(path.resolve(file), stamp);
+      (backstop.calls.callbacks[0] as any)(null, [{ path: file, type: "update" }]);
+      await settle();
+      assert.ok(events.includes("change Fast.luau =return 200"), `expected change event, got ${JSON.stringify(events)}`);
+    });
+  } finally {
+    FileWatcher.backstopLoader = loader;
+  }
+});

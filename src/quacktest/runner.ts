@@ -4,10 +4,10 @@ import type { Engine } from "./lune.js";
 import type { PresentScript, SpecFile, TreeSource } from "./project.js";
 
 /**
- * One Lune process of the runtime (runtime/main.luau): it loads the tree, says it is ready, runs
+ * One process of the runtime (runtime/main.luau), on Quack's engine or Lune (lune.ts): it loads the tree, says it is ready, runs
  * the one request it is sent and exits. Started ahead of time it is a standby (the hub's pool),
  * so a run does not wait for the tree; started and fed at once it is a plain run (the CLI with no
- * hub). Its stdin is a pipe: when this process goes, the pipe closes and Lune exits on its own.
+ * hub). Its stdin is a pipe: when this process goes, the pipe closes and it exits on its own.
  */
 export interface Ready {
   ms: number;
@@ -66,7 +66,7 @@ const MAX_LINE = 64 * 1024 * 1024;
 /** Lune writes an empty table as {}: a list either way */
 export const list = <T>(value: T[] | Record<string, never> | undefined): T[] => (Array.isArray(value) ? value : []);
 
-export class LuneProcess {
+export class EngineProcess {
   readonly ready: Promise<Ready>;
   private readonly child: ChildProcess;
   /** The pieces of the line not finished yet, and their length; every finished line is read once and dropped */
@@ -90,13 +90,19 @@ export class LuneProcess {
 
   constructor(engine: Engine, tree: TreeSource, options: { waitTimeout?: number } = {}) {
     // tmp: this process's own name for the tree it may build, never another's
-    const boot = JSON.stringify({ tree: { source: tree.source, cache: tree.cache }, waitTimeout: options.waitTimeout ?? 2, tmp: `${process.pid}-${++started}-${Math.random().toString(36).slice(2, 8)}` });
-    this.child = spawn(engine.lune, ["run", engine.main, boot], {
-      cwd: engine.dir,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      env: process.env,
-    });
+    const boot = JSON.stringify({ engine: engine.kind, tree: { source: tree.source, cache: tree.cache }, waitTimeout: options.waitTimeout ?? 2, tmp: `${process.pid}-${++started}-${Math.random().toString(36).slice(2, 8)}` });
+    const name = engine.kind === "quack" ? "Quack's engine" : "Lune";
+    try {
+      this.child = spawn(engine.exe, ["run", engine.main, boot], {
+        cwd: engine.dir,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        env: process.env,
+      });
+    } catch (error) {
+      // Windows refuses a damaged exe here, before there is a process
+      throw new Error(`${name} could not start (${(error as Error).message})`);
+    }
     this.child.stdin!.on("error", () => {});
     let readyResolve!: (r: Ready) => void;
     let readyReject!: (e: Error) => void;
@@ -169,9 +175,9 @@ export class LuneProcess {
       if (!isReady) readyReject(error);
       this.onExit?.(error);
     };
-    this.child.on("error", (error) => gone(`Lune could not start (${error.message})`));
+    this.child.on("error", (error) => gone(`${name} could not start (${error.message})`));
     // close, not exit: it comes once stdout is read to its end, so the answer is never lost
-    this.child.on("close", (code) => gone(`Lune exited (code ${code})`));
+    this.child.on("close", (code) => gone(`${name} exited (code ${code})`));
   }
 
   get alive(): boolean {
@@ -234,7 +240,9 @@ export class LuneProcess {
         () => {
           if (!this.exited) this.child.stdin!.write(`${JSON.stringify(request)}\n`);
         },
-        () => {},
+        (error) => {
+          if (this.onExit) this.onExit(error instanceof Error ? error : new Error(String(error)));
+        },
       );
     });
   }

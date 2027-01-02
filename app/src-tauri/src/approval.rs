@@ -115,16 +115,6 @@ mod dpapi {
     }
 }
 
-#[cfg(not(windows))]
-mod dpapi {
-    pub fn protect(_: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
-        Err("DPAPI is Windows only".into())
-    }
-    pub fn unprotect(_: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
-        Err("DPAPI is Windows only".into())
-    }
-}
-
 /**
  * Plays the chime from memory, without waiting. From Rust, not the webview: the window is
  * usually hidden when a write starts waiting.
@@ -140,11 +130,6 @@ pub fn play_chime() -> bool {
     const SND_MEMORY: u32 = 0x0004;
     // SAFETY: CHIME is static, so it outlives the asynchronous play
     unsafe { PlaySoundW(CHIME.as_ptr() as *const u16, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != 0 }
-}
-
-#[cfg(not(windows))]
-pub fn play_chime() -> bool {
-    false
 }
 
 /** The toast's text: "Quack is waiting for your answer", and the write's title under it */
@@ -202,11 +187,6 @@ pub fn show_toast(app_id: &str, head: String, body: String, keep_for: std::time:
         .recv_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| e.to_string())??;
     Ok(hold)
-}
-
-#[cfg(not(windows))]
-pub fn show_toast(_: &str, _: String, _: String, _: std::time::Duration, _: impl Fn() + Send + 'static) -> Result<ToastHold, String> {
-    Err("toasts are Windows only".into())
 }
 
 #[cfg(test)]

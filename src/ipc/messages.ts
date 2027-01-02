@@ -364,15 +364,3 @@ export interface ToolResultMessage {
   result?: unknown;
   error?: string;
 }
-
-/**
- * The first message of a play peer's /studio-output socket (plugins from 08/11/26 on): which
- * peer it is and whether its output goes to the daemon log too. A socket that never sends it
- * is an older plugin, which answers no tool.
- */
-export interface PeerHelloMessage {
-  type: "peerHello";
-  source: "server" | "client";
-  /** The user turned on "stream solo output": the daemon log shows the play's output */
-  log: boolean;
-}

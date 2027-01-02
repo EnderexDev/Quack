@@ -1,0 +1,44 @@
+# Quack's own Luau engine: the process Quack Test runs specs in. It is built on the official Luau
+# VM (through mlua), rbx-dom, and Lune's libraries; the instances are Lune's, changed for Quack in
+# crates/quack-roblox. NOTICE.md has the licenses.
+[workspace]
+members = ["crates/quack-roblox"]
+
+[package]
+name = "quack-engine"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/EnderexDev/quack"
+description = "Quack's Luau engine: runs a Roblox game's specs outside Studio"
+publish = false
+
+[[bin]]
+name = "quack-engine"
+path = "src/main.rs"
+
+[dependencies]
+quack-roblox = { path = "crates/quack-roblox" }
+
+mlua = { version = "=0.12.2", features = ["luau"] }
+mlua-luau-scheduler = "=0.3.0"
+lune-utils = "=0.4.0"
+lune-std-datetime = "=0.4.0"
+lune-std-fs = "=0.4.0"
+lune-std-luau = "=0.4.0"
+lune-std-process = "=0.4.0"
+lune-std-serde = "=0.4.0"
+lune-std-stdio = "=0.4.0"
+lune-std-task = "=0.4.0"
+
+async-io = "2.4"
+rbx_dom_weak = "4.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["unbounded_depth"] }
+
+# Speed over size: the specs' time is Luau's own, and luau0-src takes this level for its C++
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 8
+strip = true

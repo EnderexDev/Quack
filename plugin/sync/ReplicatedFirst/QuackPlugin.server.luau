@@ -17,14 +17,7 @@ const Enums = require("@self/Enums")
 const SettingsStore = require("@self/SettingsStore")
 
 -- State Management
--- Own settings keys: a plugin installed next to Quack could have saved others (seen 19/10/26
--- in place PA, with AUTO_CONNECT false and WS_URL on another port).
-local settingsStore = SettingsStore.new(plugin, Config, Enums.scope, {
-	defaultScope = Enums.scope.GLOBAL,
-	settingsKey = "QUACK_SETTINGS",
-	settingsScopeKey = "QUACK_SETTINGS_SCOPE_BY_PLACE",
-	legacyFlatSettings = false,
-})
+local settingsStore = SettingsStore.new(plugin, Config, Enums.scope)
 
 -- Playtest DataModels only relay output; syncing stays in the edit DataModel.
 -- Quack: told apart by IsEdit, not IsRunning: a Run-mode server of a big place loads its
@@ -71,16 +64,9 @@ const uiCallbacks: quackApp.CallbackFunctions = {
 		if Config.AUTO_CONNECT then session:startAutoConnect() end
 	end,
 
-	onStopSync = function() session:stopSync() end,
-
-	onAutoConnectChanged = function(newValue: boolean)
-		Config.AUTO_CONNECT = newValue
-		session:debugPrint(`Auto Connect changed: {newValue}`)
-		if newValue then
-			session:startAutoConnect()
-		else
-			session:stopAutoConnect()
-		end
+	onStopSync = function()
+		session:stopAutoConnect()
+		session:stopSync()
 	end,
 
 	onConfigChanged = function(key, value)
@@ -119,7 +105,6 @@ const uiCallbacks: quackApp.CallbackFunctions = {
 }
 
 local uiHelpers: quackApp.HelperFunctions = {
-	rebuildServiceSet = function() session:rebuildServiceSet() end,
 	isPlaceIgnored = function() return settingsStore:isPlaceIgnored() end,
 
 	openPlaceConfig = function()

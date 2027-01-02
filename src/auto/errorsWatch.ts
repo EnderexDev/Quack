@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { productionErrorAt } from "../analyze/probe.js";
 import { loadTree, type GameTree } from "../analyze/tree.js";
+import { writeAtomic } from "../util/files.js";
 import { errorCounts, errorDetails, type ProductionError } from "../cloud/analytics.js";
 import { OBSERVABILITY_OPS, searchSessionLogs, searchTextOf, SESSION_SAMPLE_MAX, windowStartHours, type ObservabilityCall, type PlaySession } from "../cloud/observability.js";
 import type { CloudContext } from "../cloud/ops.js";
@@ -209,10 +210,7 @@ export class ErrorsWatch {
 
   private save(): void {
     try {
-      fs.mkdirSync(path.dirname(this.options.file), { recursive: true });
-      const temp = `${this.options.file}.${process.pid}.tmp`;
-      fs.writeFileSync(temp, `${JSON.stringify(this.data, null, 2)}\n`);
-      fs.renameSync(temp, this.options.file);
+      writeAtomic(this.options.file, `${JSON.stringify(this.data, null, 2)}\n`);
     } catch (error) {
       this.options.log(`Production errors: could not save ${this.options.file} (${(error as Error).message})`);
     }
@@ -580,20 +578,10 @@ export class ErrorsWatch {
   }
 
   /** The file and line an error points at, in the place's folder */
-  private fileOf(folder: string, e: ProductionError, getTree?: () => GameTree | undefined): string | undefined {
+  private fileOf(folder: string, e: ProductionError, getTree: () => GameTree | undefined): string | undefined {
     const error = { message: e.message, stacktrace: e.stacktrace };
     // no path in the message or the stack: no tree to load
     if (!productionErrorAt(undefined, undefined, error)) return undefined;
-    let tree: GameTree | undefined;
-    if (getTree) {
-      tree = getTree();
-    } else {
-      try {
-        tree = loadTree(folder, path.join(folder, "sync"), path.join(folder, "sourcemap.json"));
-      } catch {
-        // the instance path is all there is
-      }
-    }
-    return productionErrorAt(tree, folder, error);
+    return productionErrorAt(getTree(), folder, error);
   }
 }

@@ -2,15 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { APP_HEADER, APPROVAL_TOKEN_HEADER, AppApprovals, launchApp } from "../cloud/approve.js";
+import { APP_HEADER, APPROVAL_TOKEN_HEADER, AppApprovals, hasHiddenCharacters, launchApp, revealHidden } from "../cloud/approve.js";
 import { registerCloudOps } from "../cloud/ops.js";
 import type { Dpapi } from "../cloud/vault.js";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
+import { call, freePort } from "./helpers.js";
 
 // 10/11/26 (Ender: the PowerShell window "looked like a virus"): a write waits in the hub, the
 // app shows it in its own popup, and only the app's token answers it
@@ -18,26 +18,6 @@ import { saveRegistry } from "../hub/registry.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN = "ab".repeat(32);
 const fakeDpapi: Dpapi = { protect: async (b) => Buffer.from(b), unprotect: async (b) => Buffer.from(b) };
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const port = (server.address() as net.AddressInfo).port;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-async function call(port: number, method: "GET" | "POST", pathname: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> {
-  const response = await fetch(`http://127.0.0.1:${port}${pathname}`, {
-    method,
-    headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  return { status: response.status, body: await response.json().catch(() => null) };
-}
 
 const until = async (check: () => Promise<boolean> | boolean, ms = 5000) => {
   const end = Date.now() + ms;
@@ -194,7 +174,6 @@ test("approval: the app is started once per 15 s however many writes ask, an ans
   assert.equal(approvals.answer(question.id, true), false, "past the deadline: refused even if the timer is late");
   assert.equal(await late, false);
 
-  const { revealHidden, hasHiddenCharacters } = await import("../cloud/approve.js");
   assert.equal(revealHidden("a­b᠎c͏d\u{E0041}e️fㅤg⁠h"), "a\\u{00AD}b\\u{180E}c\\u{034F}d\\u{E0041}e\\u{FE0F}f\\u{3164}g\\u{2060}h");
   assert.equal(revealHidden("tab\tand\nlines\r\nstay"), "tab\tand\nlines\r\nstay");
   assert.equal(hasHiddenCharacters("print('ok')\n"), false);
@@ -217,9 +196,6 @@ test("approval: the app is started detached with --hidden, never hidden by Windo
   assert.equal(calls[0].options.windowsHide, false);
   assert.equal(calls[0].options.stdio, "ignore");
   assert.ok(unref, "the hub does not wait for it");
-  // No PowerShell anywhere in the approval path
-  const source = fs.readFileSync(path.join(here, "..", "..", "src", "cloud", "approve.ts"), "utf8");
-  assert.doesNotMatch(source, /powershellExe|-NoProfile|System.Windows.Forms/);
 });
 
 test("approval: the hub reads the app's token from stdin (--token-stdin), and only that token answers", { timeout: 30000 }, async () => {

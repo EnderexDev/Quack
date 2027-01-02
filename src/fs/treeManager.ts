@@ -16,6 +16,23 @@ export interface TreeNode {
   source?: string;
   children: Map<string, TreeNode>;
   parent?: TreeNode;
+  /** This subtree's text in the sourcemap (sourcemap/generator.ts), until something in it changes */
+  mapText?: MapText;
+}
+
+/** A subtree's sourcemap text, in pieces: a piece nothing changed is written again as it is */
+export interface MapText {
+  parts: (Buffer | MapText)[];
+}
+
+/**
+ * The sourcemap text of this node is out of date, and so is that of everything it is inside of.
+ * Bounded: a loop in the tree (refused by TreeManager, but walked by nothing unbounded) ends it.
+ */
+export function forgetMapText(node: TreeNode | undefined): void {
+  for (let current = node, steps = 0; current && steps < 10_000; current = current.parent, steps++) {
+    current.mapText = undefined;
+  }
 }
 
 /**
@@ -176,6 +193,9 @@ export class TreeManager {
         instance.source !== undefined ? instance.source : existing.source;
 
       const structural = pathChanged || nameChanged || parentChanged;
+      // The sourcemap holds names, classes and the hierarchy: the old parents' text and the new
+      const mapped = structural || existing.className !== instance.className;
+      if (mapped) forgetMapText(existing);
       if (structural) {
         this.unregisterSubtree(existing);
       }
@@ -190,7 +210,8 @@ export class TreeManager {
         if (reparented) {
           existing.name = instance.name;
           existing.path = instance.path;
-          existing.parentGuid = nextParentGuid;
+          // reparentNode already aligned parentGuid when it resolved a parent; only set when detached
+          if (!existing.parent) existing.parentGuid = nextParentGuid;
           this.recalculateChildPaths(existing);
         }
         this.registerSubtree(existing);
@@ -199,6 +220,7 @@ export class TreeManager {
         existing.path = instance.path;
         existing.parentGuid = nextParentGuid;
       }
+      if (mapped) forgetMapText(existing);
 
       // Quack: a script gets its line from the file writer, with the path on disk
       if (!isScriptClassName(instance.className)) {
@@ -228,6 +250,7 @@ export class TreeManager {
     this.nodes.set(instance.guid, node);
     this.reparentNode(node, instance.path, incomingParentGuid);
     this.adoptOrphans(node);
+    forgetMapText(node);
     this.recalculateChildPaths(node);
     this.registerSubtree(node);
 
@@ -256,9 +279,12 @@ export class TreeManager {
     this.pathIndex.clear();
     this.orphansByParentGuid.clear();
     this.root = null;
+    this.inconsistency = null;
 
     // First pass: create all nodes
     for (const instance of instances) {
+      const prev = this.nodes.get(instance.guid);
+      if (prev) this.removeFromPathIndex(prev);
       const node: TreeNode = {
         guid: instance.guid,
         className: instance.className,
@@ -400,6 +426,7 @@ export class TreeManager {
 
     // Detach from parent first so no one references this subtree
     if (node.parent) {
+      forgetMapText(node.parent);
       node.parent.children.delete(guid);
     }
 
@@ -599,6 +626,8 @@ export class TreeManager {
         this.refuseCycle(child, parent, child.path);
         continue;
       }
+      // Orphans were indexed under their initial paths before recalculateChildPaths moves them
+      this.unregisterSubtree(child);
       parent.children.set(child.guid, child);
       child.parent = parent;
       child.parentGuid = parent.guid;

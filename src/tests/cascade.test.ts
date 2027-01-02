@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { SyncDaemon } from "../index.js";
 import { config } from "../config.js";
+import { withDaemon } from "./daemonFixture.js";
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -182,16 +181,8 @@ class FakeStudio {
   }
 }
 
-async function withStudio(seed: (studio: FakeStudio) => void, body: (studio: FakeStudio, daemon: any) => Promise<void>): Promise<void> {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-test-"));
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port, live: config.liveFsSync };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prev.live, enabled: true };
-    daemon = new SyncDaemon();
+const withStudio = (seed: (studio: FakeStudio) => void, body: (studio: FakeStudio, daemon: any) => Promise<void>): Promise<void> =>
+  withDaemon({ syncDir: "sync", liveFsSync: true }, async ({ daemon }) => {
     const studio = new FakeStudio(daemon);
     (daemon as any).ipc.send = (message: any) => studio.receive(message);
     seed(studio);
@@ -199,18 +190,7 @@ async function withStudio(seed: (studio: FakeStudio) => void, body: (studio: Fak
     await wait(400);
     studio.received.length = 0;
     await body(studio, daemon);
-  } finally {
-    try {
-      await daemon?.stop();
-    } finally {
-      config.syncDir = prev.syncDir;
-      config.sourcemapPath = prev.sourcemapPath;
-      config.port = prev.port;
-      config.liveFsSync = prev.live;
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  }
-}
+  });
 
 /** Anime Astral, 28/11/26: World 29 as it was, a Folder of Models and Parts with no script */
 function world29(studio: FakeStudio): void {

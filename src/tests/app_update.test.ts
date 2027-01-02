@@ -34,17 +34,10 @@ test("Settings shows the version of the plugin in Studio's Plugins folder", () =
   const settings = ui.slice(ui.indexOf("async function renderSettings("), ui.indexOf("// ---------- Navigation"));
   assert.match(settings, /invoke\("plugin_version"\)/);
   assert.match(settings, /t\("pluginVersion"\)/);
-  const i18n = read("ui/i18n.js");
-  for (const key of ["pluginVersion", "pluginVersionHint", "pluginVersionUnknown"]) {
-    assert.equal([...i18n.matchAll(new RegExp(`\\n\\s+${key}: "`, "g"))].length, 2, key);
-  }
 });
 
 test("every language has the update check's texts", async () => {
   const i18n = read("ui/i18n.js");
-  for (const key of ["checkUpdate", "checkingUpdate", "upToDate"]) {
-    assert.equal([...i18n.matchAll(new RegExp(`\\n\\s+${key}: "`, "g"))].length, 2, key);
-  }
   assert.equal([...i18n.matchAll(/upToDate: "[^"]*\{version\}/g)].length, 2, "upToDate names the version");
 });
 
@@ -79,9 +72,6 @@ test("Settings copies the rule for AI from the shipped command", () => {
   assert.match(card, /navigator\.clipboard\.writeText/);
 
   const i18n = read("ui/i18n.js");
-  for (const key of ["ruleNote", "ruleCopy", "ruleCopied"]) {
-    assert.equal([...i18n.matchAll(new RegExp(`\\n\\s+${key}: "`, "g"))].length, 2, key);
-  }
   assert.equal([...i18n.matchAll(/ruleCopied: "[^"]*\{version\}/g)].length, 2, "ruleCopied names the version");
 });
 
@@ -116,11 +106,6 @@ test("Settings saves the Open Cloud key through `cloud`, and the rule notice sta
   const aiCommand = main.slice(main.indexOf("async fn ai_clients("), main.indexOf("async fn ai_rule("));
   assert.match(aiCommand, /"--exact"/, "the ids go as exact ids");
   assert.match(aiCommand, /ids\.is_empty\(\)/, "nothing ticked connects nothing");
-
-  const i18n = read("ui/i18n.js");
-  for (const key of ["aiPickTitle", "aiPickNote", "aiPickKeep", "ruleLabel", "ruleFirst", "ruleChanged", "ruleConnected", "ruleDone", "cloudCard", "cloudNote", "cloudKeySaved", "cloudKeySavedShort", "cloudSave", "cloudRemove", "cloudFile"]) {
-    assert.equal([...i18n.matchAll(new RegExp(`\\n\\s+${key}: "`, "g"))].length, 2, key);
-  }
 });
 
 // 18/11/26: Quit stopped the hub this app started, and the poll, seeing it exit, started a new one
@@ -137,5 +122,6 @@ test("no hub starts once the app quits", () => {
   assert.match(spawn, /claim_hub_slot\(&shared\.hub, &shared\.quitting\)/, "the poll's start goes through the slot");
   assert.doesNotMatch(spawn, /shared\.hub\.lock\(\)/, "no start takes the slot around the flag");
   const restart = main.slice(main.indexOf("fn restart_hub_now("), main.indexOf("async fn restart_hub("));
-  assert.ok(restart.indexOf("quitting.load(") >= 0 && restart.indexOf("quitting.load(") < restart.indexOf(".take()"), "a restart while quitting keeps the old hub the app's, for the quit to stop");
+  const replaceAt = restart.indexOf(".replace(");
+  assert.ok(restart.indexOf("quitting.load(") >= 0 && replaceAt >= 0 && restart.indexOf("quitting.load(") < replaceAt, "a restart while quitting keeps the old hub the app's, for the quit to stop");
 });

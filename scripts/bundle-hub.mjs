@@ -53,12 +53,18 @@ export async function bundleHub(outDir = path.join(root, "app", "src-tauri", "re
   if (shipsWatcher && !watcherFile) throw new Error("the backstop watcher's binary is missing (vendor/parcel-watcher/win32-x64/watcher.node)");
   const watcherBinary = watcherFile ? fs.readFileSync(watcherFile) : null;
   if (watcherBinary) fs.writeFileSync(path.join(outDir, "watcher.node"), watcherBinary);
-  // Quack Test's engine: the pinned Lune (downloaded and checked once per checkout) and the
-  // runtime's Luau files, flat (quacktest-main.luau...) next to the hub, which copies them to its
+  // Quack Test's engine, built from engine/; the pinned Lune (downloaded and checked once per
+  // checkout), the way back; and the runtime's Luau files, flat (quacktest-main.luau...) next to the hub, which copies them to its
   // cache before running them (src/quacktest/lune.ts)
   const { ensureLune } = await import(pathToFileURL(path.join(root, "scripts", "fetch-lune.mjs")).href);
   const lune = await ensureLune();
   fs.copyFileSync(lune.file, path.join(outDir, path.basename(lune.file)));
+  const { ensureEngine } = await import(pathToFileURL(path.join(root, "scripts", "build-engine.mjs")).href);
+  const engine = ensureEngine();
+  fs.copyFileSync(engine, path.join(outDir, path.basename(engine)));
+  // The type checker and its Roblox definitions (src/types/luauLsp.ts)
+  const { ensureLuauLsp } = await import(pathToFileURL(path.join(root, "scripts", "fetch-luau-lsp.mjs")).href);
+  for (const file of Object.values(await ensureLuauLsp())) fs.copyFileSync(file, path.join(outDir, path.basename(file)));
   for (const name of fs.readdirSync(outDir)) if (name.startsWith("quacktest-")) fs.rmSync(path.join(outDir, name));
   const runtime = path.join(root, "src", "quacktest", "runtime");
   for (const name of fs.readdirSync(runtime)) fs.copyFileSync(path.join(runtime, name), path.join(outDir, `quacktest-${name}`));

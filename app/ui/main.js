@@ -1,7 +1,6 @@
-// The main window: games on the left, the chosen game's output, playtest, merges and folder
-// on the right, plus the conflict view and settings.
+// The main window: the games, the chosen game's screens, the conflict view and settings.
 import { api, h, invoke, listen, nameOf, popIn, shortPath, start, toast } from "./common.js";
-import { relabelWindowControls, windowControls, windowLayer } from "./windowcontrols.js";
+import { relabelWindowControls, s, windowControls, windowLayer } from "./windowcontrols.js";
 import { applyStatic, duration, getLanguage, t, tn } from "./i18n.js";
 import { every } from "./idle.js";
 import { connectOutcome, modelChoice, modelLabel, modelPill } from "./aiview.js";
@@ -350,7 +349,7 @@ function popMenu(anchor, key, title, items) {
       anchor.focus();
     }
   };
-  const menu = h("div", { class: "menu chunk", role: "menu", dataset: { key } },
+  const menu = h("div", { class: "menu", role: "menu", dataset: { key } },
     h("span", { class: "label" }, title),
     items.map((item) => h("button", { role: "menuitem", class: item.on ? "on" : "", onclick: () => { close(); item.pick(); } }, item.label)));
   document.body.append(menu);
@@ -402,16 +401,7 @@ function header(place) {
 }
 
 /** The arrow of a card's corner button (↗), in the rail icons' stroke */
-function CORNER_ICON() {
-  const SVG = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 12 12");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute("d", "M3.5 8.5l5-5M4.5 3.5h4v4");
-  svg.append(path);
-  return svg;
-}
+const CORNER_ICON = () => s("svg", { viewBox: "0 0 12 12", "aria-hidden": "true" }, s("path", { d: "M3.5 8.5l5-5M4.5 3.5h4v4" }));
 
 function stats(place) {
   const session = sessionOf(place.placeId);
@@ -441,7 +431,6 @@ function stopContent() {
   generation++;
 }
 
-/** Header and numbers redraw on every state tick; the content below only when it changes */
 /**
  * A hub left running by an older install keeps its old code until it restarts. Restarting is a
  * click with a confirmation: every Studio drops for a few seconds and reconnects on its own.
@@ -467,7 +456,7 @@ function renderUpdate() {
   updateKey = key;
   bar.classList.toggle("hidden", !outdated && !noToken);
   if (!outdated && !noToken) return;
-  const restart = h("button", { class: "btn yellow chunk-bright press" }, restartArmed ? t("restartConfirm") : t("restartHub"));
+  const restart = h("button", { class: "btn yellow press" }, restartArmed ? t("restartConfirm") : t("restartHub"));
   // Every redraw while a restart runs keeps the button off: a second one would race the first
   restart.disabled = restarting;
   restart.addEventListener("click", async () => {
@@ -525,8 +514,10 @@ function renderAppUpdate() {
   if (key === appUpdateKey) return;
   appUpdateKey = key;
   bar.classList.toggle("hidden", !version);
+  // Keep #hubUpdate and [data-restart] lines in sync as soon as an app update arrives
+  renderUpdate();
   if (!version) return;
-  const install = h("button", { class: "btn yellow chunk-bright press" }, installArmed ? t("installConfirm") : t("installUpdate"));
+  const install = h("button", { class: "btn yellow press" }, installArmed ? t("installConfirm") : t("installUpdate"));
   install.disabled = installing;
   install.addEventListener("click", async () => {
     if (installing) return;
@@ -559,16 +550,7 @@ function renderAppUpdate() {
 // ---------- First run: the connect checklist and the reopen notice ----------
 
 /** The check of a step done, in the rail icons' stroke */
-function CHECK_ICON() {
-  const SVG = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", "0 0 12 12");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG, "path");
-  path.setAttribute("d", "M2.75 6.25l2.25 2.25 4.25-4.75");
-  svg.append(path);
-  return svg;
-}
+const CHECK_ICON = () => s("svg", { viewBox: "0 0 12 12", "aria-hidden": "true" }, s("path", { d: "M2.75 6.25l2.25 2.25 4.25-4.75" }));
 
 /**
  * The empty screen (no game open): the steps from a fresh install to a synced game, each ticking
@@ -583,7 +565,7 @@ function connectPanel(checklist) {
       h("div", { class: "ck-title" }, t(step.title), step.done ? h("span", { class: "pill ck-pill" }, t("ckDone")) : null),
       step.done ? null : h("div", { class: "ck-how" }, t(step.hot ? step.hotHow : step.how)))));
   const asking = checklist.unregistered;
-  const add = h("button", { class: "btn yellow chunk-bright press", onclick: () => openRegister(asking) },
+  const add = h("button", { class: "btn yellow press", onclick: () => openRegister(asking) },
     asking ? t("ckAddThis", { name: asking.placeName ?? asking.placeId }) : t("addFolder"));
   return h("div", { class: "connect" },
     h("h2", { class: "display" }, t("ckTitle")),
@@ -711,13 +693,13 @@ function renderMain() {
   if (key === topKey && top.childElementCount) return renderContent();
   topKey = key;
   const banner = state().paused
-    ? h("div", { class: "card chunk row kit-panel" }, h("span", { class: "pill" }, t("paused")), h("span", { class: "grow" }, t("pausedText")),
-      h("button", { class: "btn yellow chunk-bright press", onclick: () => api.post("/api/pause", { paused: false }).catch(fail) }, t("resume")))
+    ? h("div", { class: "card row kit-panel" }, h("span", { class: "pill" }, t("paused")), h("span", { class: "grow" }, t("pausedText")),
+      h("button", { class: "btn yellow press", onclick: () => api.post("/api/pause", { paused: false }).catch(fail) }, t("resume")))
     : null;
   // Both AIs and no choice: every merge that needs the AI keeps Studio's version until a pick
   const aiBanner = state().ai?.state === "choose"
-    ? h("div", { class: "card chunk row kit-panel" }, h("span", { class: "pill brand" }, t("aiLabel")), h("span", { class: "grow" }, t("aiBanner")),
-      h("button", { class: "btn yellow chunk-bright press", onclick: () => show("settings") }, t("aiBannerAction")))
+    ? h("div", { class: "card row kit-panel" }, h("span", { class: "pill brand" }, t("aiLabel")), h("span", { class: "grow" }, t("aiBanner")),
+      h("button", { class: "btn yellow press", onclick: () => show("settings") }, t("aiBannerAction")))
     : null;
   top.replaceChildren(...[banner, aiBanner, header(place), ui.view !== "conflict" ? stats(place) : null].filter(Boolean));
   titleNotices();
@@ -743,7 +725,7 @@ function renderContent() {
   const games = ui.view === "settings" ? JSON.stringify(state()?.places.map((p) => [p.placeId, p.folder])) : "";
   // A hub left running by an older install lacks APIs the screens hide (oldhub.js): its restart
   // brings them, and the screen redraws with them
-  const lacks = [GAME_INFO, LINKED_ERRORS].filter((c) => hubLacks(state(), c)).join();
+  const lacks = [GAME_INFO, LINKED_ERRORS, CLOUD_POLICY].filter((c) => hubLacks(state(), c)).join();
   const key = `${ui.view}|${ui.placeId}|${ui.conflictId}|${getLanguage()}|${games}|${lacks}`;
   if (key === contentKey) return;
   contentKey = key;
@@ -811,15 +793,7 @@ function renderLog(target) {
     h("div", { class: "panel-top" }, h("span", { class: "label" }, playtest ? t("playtest") : t("daemon")), h("span", { class: "grow" }), h("span", { class: "pill live", id: "logLive" }, t("live"))),
     box));
   liveSign();
-  const lines = (logs.get(ui.placeId)?.lines ?? []).filter((l) => l.play === playtest);
-  if (lines.length) {
-    const frag = document.createDocumentFragment();
-    for (const line of lines) frag.append(lineNode(line));
-    box.append(frag);
-  } else {
-    box.append(h("div", { class: "empty" }, t(playtest ? "noPlaytest" : "noLog")));
-  }
-  box.scrollTop = box.scrollHeight;
+  appendLog(logs.get(ui.placeId)?.lines ?? [], true);
   readLog(ui.placeId);
 }
 
@@ -912,7 +886,7 @@ async function renderMerges(target, conflictHeader = null) {
           : h("button", { class: "pill warn", onclick: () => show("conflict", entry.agentVersion) }, entry.conflictingHunks ? tn("hunks", entry.conflictingHunks) : t("open"), h("span", { class: "chev" }, "›"))
         : h("span", { class: "result mono" }, mergeMs(entry.ms));
       const [dir, name] = splitPath(entry.file);
-      return h("div", { class: `mrow${waiting ? " waiting" : ""}${entry.method === "error" ? " failed" : ""}` },
+      return h("div", { class: `mrow${waiting ? " waiting" : ""}` },
         h("span", { class: "time mono" }, entry.t ? hhmm(entry.t) : ""),
         h("span", { class: "file", title: entry.error ? `${entry.file}: ${entry.error}` : entry.file }, h("b", {}, name), h("span", { class: entry.error ? "dir why" : "dir mono" }, entry.error || dir)),
         method, action);
@@ -953,7 +927,7 @@ function autoRows(view, placeId) {
 }
 
 function automationCard(view) {
-  const card = h("div", { class: "card chunk" }, h("span", { class: "label" }, t("autoCard")));
+  const card = h("div", { class: "card" }, h("span", { class: "label" }, t("autoCard")));
   if (!view) return card.append(h("p", { class: "note bad" }, t("error", { e: "the hub has no automation" }))), card;
   card.append(...autoRows(view, null), h("p", { class: "note" }, t("autoNote")));
   return card;
@@ -1364,8 +1338,13 @@ async function renderQueue(target) {
         clearTimeout(armedTimer);
         armedTimer = setTimeout(() => {
           armed = false;
-          release.textContent = t("queueRelease");
-          release.classList.remove("armed");
+          if (release.isConnected) {
+            release.textContent = t("queueRelease");
+            release.classList.remove("armed");
+          } else {
+            lastQueueKey = "";
+            fill(true);
+          }
         }, 3000);
         return;
       }
@@ -1395,8 +1374,13 @@ async function renderQueue(target) {
           clearTimeout(unstickTimer);
           unstickTimer = setTimeout(() => {
             unstickArmed = false;
-            unstick.textContent = t("queueUnstick");
-            unstick.classList.remove("armed");
+            if (unstick.isConnected) {
+              unstick.textContent = t("queueUnstick");
+              unstick.classList.remove("armed");
+            } else {
+              lastQueueKey = "";
+              fill(true);
+            }
           }, 3000);
           return;
         }
@@ -1562,11 +1546,6 @@ async function renderQueue(target) {
  */
 function renderFolder(target) {
   const place = placeOf(ui.placeId);
-  // The registry never keeps a place without a folder; a game removed meanwhile lands here
-  if (!place?.folder) {
-    target.replaceChildren(h("div", { class: "view folder" }, h("div", { class: "empty kit-card" }, qslot("lg", "folder"), h("strong", {}, t("folder")), t("noFolder"))));
-    return;
-  }
   let armed = false;
   const sure = h("p", { class: "note bad hidden" }, t("removeConfirm", { name: nameOf(place) }));
   const remove = h("button", { class: "btn danger press", "aria-label": `${t("removeGame")}: ${nameOf(place)}` }, t("removeGame"));
@@ -1720,17 +1699,13 @@ function diffPanes(current, saved) {
   const a = current.split("\n");
   const b = saved.split("\n");
   const ops = diffLines(a, b);
-  if (!ops) {
-    a.forEach((line, i) => left.append(codeLine(i + 1, line)));
-    b.forEach((line, i) => right.append(codeLine(i + 1, line)));
-    return [left, right, t("tooBig")];
-  }
-  const changed = ops.map((op) => op[0] !== "=");
+  const changed = ops?.map((op) => op[0] !== "=");
   // Nothing differs any more: both whole, so the choice is still made over the text it keeps
-  if (!changed.some(Boolean)) {
+  const whole = !ops ? t("tooBig") : changed.some(Boolean) ? null : t("sameText");
+  if (whole) {
     a.forEach((line, i) => left.append(codeLine(i + 1, line)));
     b.forEach((line, i) => right.append(codeLine(i + 1, line)));
-    return [left, right, t("sameText")];
+    return [left, right, whole];
   }
   const near = ops.map((_, k) => {
     for (let d = -CONTEXT_LINES; d <= CONTEXT_LINES; d++) if (changed[k + d]) return true;
@@ -1788,7 +1763,7 @@ async function renderConflict(target) {
     }
   };
   // A conflict older than the merge history has no entry: no time and no method to show
-  const method = entry ? (entry.method === "ai" ? t("methodAi") : t("methodText")) : "";
+  const method = entry ? t(entry.method === "ai" ? "methodAi" : entry.method === "error" ? "methodError" : "methodText") : "";
   const [dir] = splitPath(view.file);
   /** One side, a kit card: its name and how many lines only it has, its code, and the button that makes it win */
   const side = (label, pane, only, cls, choice) => h("div", { class: "cf-side kit-card" },
@@ -1906,13 +1881,14 @@ function aiConnectDialog() {
   return new Promise((resolve) => {
     document.getElementById("aiConnect")?.remove();
     const list = h("div", { class: "setup-options" }, h("p", { class: "note" }, t("mcpFinding")));
-    const go = h("button", { class: "btn yellow chunk-bright press", disabled: true }, t("mcpConnect"));
+    const go = h("button", { class: "btn yellow press", disabled: true }, t("mcpConnect"));
     const cancel = h("button", { class: "btn ghost press" }, t("cancel"));
     const picked = new Set();
     let clients = [];
     let busy = false;
     let dialog;
     const close = (result) => {
+      document.removeEventListener("keydown", onKey);
       dialog.remove();
       resolve(result);
     };
@@ -1960,9 +1936,14 @@ function aiConnectDialog() {
         show(clients);
       }
     });
+    const onKey = (event) => {
+      if (event.key !== "Escape" || busy || document.getElementById("approval") || document.getElementById("movePlace")) return;
+      event.preventDefault();
+      close(null);
+    };
     cancel.addEventListener("click", () => close(null));
     dialog = h("div", { id: "aiConnect", class: "overlay" },
-      h("div", { class: "card chunk dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "aiConnectTitle" },
+      h("div", { class: "card dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "aiConnectTitle" },
         h("div", { class: "dlg-head" },
           h("div", { class: "grow" },
             h("span", { class: "label" }, t("mcpCard")),
@@ -1970,15 +1951,10 @@ function aiConnectDialog() {
         h("p", {}, t("aiPickNote")),
         list,
         h("div", { class: "dlg-foot" }, h("p", { class: "dlg-hint" }, t("aiPickKeep")), cancel, go)));
-    dialog.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !busy) {
-        event.preventDefault();
-        close(null);
-      }
-    });
+    document.addEventListener("keydown", onKey);
     document.body.append(dialog);
     popIn(dialog.firstChild);
-    cancel.focus();
+    if (!document.getElementById("approval")) cancel.focus();
     invoke("ai_clients", { connect: false })
       .then((result) => {
         if (result?.error && !Array.isArray(result.clients)) throw new Error(result.error);
@@ -1987,7 +1963,7 @@ function aiConnectDialog() {
           if (c.installed && (saved ? saved.has(c.id) : !c.id.includes(":"))) picked.add(c.id);
         }
         show(result.clients);
-        go.focus();
+        if (dialog.isConnected && !document.getElementById("approval")) go.focus();
       })
       .catch((error) => {
         list.replaceChildren(h("p", { class: "note bad" }, String(error?.message ?? error)));
@@ -2144,6 +2120,9 @@ function cloudCard(mine) {
  * this app (cloud_policy_save adds the approval token). Below, the writes the policy let through.
  */
 const CLOUD_MODES = ["allow", "ask", "deny"];
+/** The Cloud writes choices changed and not saved yet: a redraw of Settings keeps them, leaving Settings drops them */
+let policyDraft = null;
+
 function cloudPolicyCard(mine) {
   const card = h("div", { class: "card set-group" }, setHead(t("cpCard")), setNote(t("cpNoteShort"), t("cpNote")));
   if (hubLacks(state(), CLOUD_POLICY)) {
@@ -2167,13 +2146,17 @@ function cloudPolicyCard(mine) {
     return el;
   };
   const kindLabel = (kind) => h("span", { class: "grow", title: kind.ops.join(", ") }, t(`cpKind_${kind.id}`), kind.permanent ? h("span", { class: "muted" }, ` ${t("cpPermanent")}`) : "");
+  const changed = () => {
+    policyDraft = draft;
+    paint();
+  };
   const paint = () => {
     if (mine !== generation) return;
     // The default: one choice per kind, for every game with nothing of its own
     const defaults = h("div", { class: "cp-rules cp-defaults" });
     for (const kind of view.kinds) {
       defaults.append(h("div", { class: "field cp-row" }, kindLabel(kind),
-        modeSelect(kind, draft.defaults[kind.id] ?? "ask", `${t(`cpKind_${kind.id}`)}: ${t("cpDefaults")}`, (m) => { draft.defaults[kind.id] = m ?? "ask"; paint(); })));
+        modeSelect(kind, draft.defaults[kind.id] ?? "ask", `${t(`cpKind_${kind.id}`)}: ${t("cpDefaults")}`, (m) => { draft.defaults[kind.id] = m ?? "ask"; changed(); })));
     }
     // The games with their own choices
     const games = h("div", { class: "cp-games" });
@@ -2185,7 +2168,7 @@ function cloudPolicyCard(mine) {
           modeSelect(kind, game.rules[kind.id], `${t(`cpKind_${kind.id}`)}: ${game.name ?? game.placeId ?? game.universeId}`, (m) => {
             if (m) game.rules[kind.id] = m;
             else delete game.rules[kind.id];
-            paint();
+            changed();
           }, draft.defaults[kind.id] ?? "ask")));
       }
       const block = h("details", { class: "cp-game" },
@@ -2195,7 +2178,7 @@ function cloudPolicyCard(mine) {
           h("span", { class: "pill cp-count" }, own ? t("cpOwnCount", { n: own }) : t("cpAllDefault"))),
         rows,
         h("div", { class: "field" }, h("span", { class: "grow" }),
-          h("button", { class: "btn ghost sm press", onclick: () => { draft.games = draft.games.filter((g) => g !== game); paint(); } }, t("cpRemoveGame"))));
+          h("button", { class: "btn ghost sm press", onclick: () => { draft.games = draft.games.filter((g) => g !== game); changed(); } }, t("cpRemoveGame"))));
       block.open = open.has(gameKey(game));
       block.addEventListener("toggle", () => (block.open ? open.add(gameKey(game)) : open.delete(gameKey(game))));
       games.append(block);
@@ -2207,7 +2190,7 @@ function cloudPolicyCard(mine) {
       const game = { placeId, ...(name ? { name } : {}), rules: {} };
       draft.games.push(game);
       open.add(gameKey(game));
-      paint();
+      changed();
     };
     const placeInput = h("input", { class: "field-input mono set-id", placeholder: t("cpPlacePlaceholder"), "aria-label": t("cpAddGame") });
     const add = h("button", { class: "btn press" }, t("cpAddGame"));
@@ -2225,6 +2208,7 @@ function cloudPolicyCard(mine) {
       save.disabled = true;
       try {
         const answer = await invoke("cloud_policy_save", { policy: draft });
+        policyDraft = null;
         if (mine !== generation) return;
         load(answer);
         toast(t("cpSaved"));
@@ -2255,7 +2239,7 @@ function cloudPolicyCard(mine) {
   };
   const load = (answer) => {
     view = answer;
-    draft = JSON.parse(JSON.stringify(answer.policy));
+    draft = policyDraft ?? JSON.parse(JSON.stringify(answer.policy));
     for (const g of draft.games) g.rules ??= {};
     paint();
   };
@@ -2281,7 +2265,7 @@ function renderRuleNotice() {
   if (!visible) return;
   // The same dialog as Settings' Connect to AI: the user ticks which AI folders get the rule,
   // with its tools and guard
-  const connect = h("button", { class: "btn yellow chunk-bright press" }, t("mcpFind"));
+  const connect = h("button", { class: "btn yellow press" }, t("mcpFind"));
   connect.addEventListener("click", async () => {
     connect.disabled = true;
     try {
@@ -2497,6 +2481,7 @@ async function renderSettings(target) {
   const aiRefresh = ui.aiRefresh;
   ui.aiRefresh = false;
   const adding = ui.registerOpen === true;
+  if (!target.querySelector(".set-list")) policyDraft = null;
   ui.registerOpen = false;
   const [autostart, daemon, ai, queueSettings, pluginVersion, automation] = await Promise.all([
     invoke("get_autostart").catch(() => false),
@@ -2545,19 +2530,29 @@ async function renderSettings(target) {
 
   const placeInput = h("input", { class: "field-input mono", placeholder: t("placeIdOrLink"), value: ui.register?.placeId ?? "", "aria-label": t("placeIdOrLink") });
   const nameInput = h("input", { class: "field-input", placeholder: t("name"), value: ui.register?.placeName ?? "", "aria-label": t("name") });
-  let folder = null;
-  const folderLabel = h("span", { class: "mono muted grow set-folder" }, t("noFolder"));
+  let folder = ui.register?.folder ?? null;
+  const folderLabel = h("span", { class: "mono muted grow set-folder", title: folder ?? "" }, folder ?? t("noFolder"));
+  // A redraw (a switch, the language) builds the form again: what was typed and picked waits in
+  // ui.register. A name the game card filled in is not kept: the card fills it again
+  const keep = (field) => { ui.register = { ...ui.register, ...field }; };
+  placeInput.addEventListener("input", () => keep({ placeId: placeInput.value }));
+  nameInput.addEventListener("input", () => keep({ placeName: nameInput.value }));
   const choose = h("button", { class: "btn press" }, t("chooseFolder"));
   choose.addEventListener("click", async () => {
     const picked = await invoke("pick_folder");
     if (picked) {
       folder = picked;
+      keep({ folder });
       folderLabel.textContent = picked;
       folderLabel.title = picked;
     }
   });
   const save = h("button", { class: "btn light press" }, t("save"));
+  let saving = false;
   save.addEventListener("click", async () => {
+    if (saving) return;
+    saving = true;
+    save.disabled = true;
     try {
       // The id of a pasted link, read here: a hub left running by an older install takes only an
       // id. Text that is neither goes as typed, for the hub's own refusal
@@ -2573,6 +2568,9 @@ async function renderSettings(target) {
       renderContent();
     } catch (error) {
       fail(error);
+    } finally {
+      saving = false;
+      save.disabled = false;
     }
   });
 
@@ -2784,10 +2782,10 @@ async function renderSettings(target) {
       h("h1", { class: "display kit-title" }, t("settings")),
       h("label", { class: "search-field" }, h("span", { class: "ico i-search" }), search)),
     h("div", { class: "set-body" }, list)));
-  // The shell leaves a slot for the section shortcuts above Settings.
+  // The shell leaves a slot for the section shortcuts above Settings. None when the hub went
+  // offline while a control here waited for its answer: the next offline tick replaces the page
   const slot = document.getElementById("setIndexSlot");
-  if (slot) slot.replaceChildren(index);
-  else target.querySelector(".set-body").prepend(index);
+  slot?.replaceChildren(index);
   filter();
   list.scrollTop = scrolled;
   if (adding) {
@@ -2944,7 +2942,7 @@ function renderOnboarding(entrance = false) {
       h("li", {}, h("span", { class: "ob-num", "aria-hidden": "true" }, String(i + 1)), h("span", {}, t(key))))));
   }
   if (step.tabs) {
-    // The rail's own icons, so the list looks like what the reader sees on the left
+    // The rail's own icons, so the list looks like what the reader sees in the title bar
     parts.push(h("ul", { class: "ob-tabs" }, step.tabs.map((view) =>
       h("li", {},
         h("span", { class: "ob-icon", "aria-hidden": "true" }, document.querySelector(`.rail .navlink[data-view="${view}"] svg`)?.cloneNode(true)),
@@ -2971,10 +2969,10 @@ function renderOnboarding(entrance = false) {
       else if (done.length) toast(t("mcpRestart"), "info");
     } }, t("obConnectAi"))
     : null;
-  const next = h("button", { class: "btn yellow chunk-bright press", onclick: () => (last ? closeOnboarding() : go(tour.step + 1)) }, t(last ? "obDone" : "obNext"));
+  const next = h("button", { class: "btn yellow press", onclick: () => (last ? closeOnboarding() : go(tour.step + 1)) }, t(last ? "obDone" : "obNext"));
 
   const dialog = h("div", { id: "onboarding", class: "overlay" },
-    h("div", { class: "card chunk dialog onboarding", role: "dialog", "aria-modal": "true", "aria-labelledby": "obTitle" },
+    h("div", { class: "card dialog onboarding", role: "dialog", "aria-modal": "true", "aria-labelledby": "obTitle" },
       h("div", { class: "dlg-head" },
         h("div", { class: "grow" },
           h("span", { class: "label" }, t("obLabel", { n: tour.step + 1, total: ONBOARDING_STEPS.length })),
@@ -3005,6 +3003,9 @@ document.addEventListener("keydown", (event) => {
 // ---------- A connection waiting for the user's choice ----------
 
 let choiceShown = null;
+let setupGen = 0;
+let moveAsking = false;
+let cancelChoiceMove = null;
 
 /** The last two folders of a path, the part people recognise */
 const shortFolder = (folder) => String(folder).split(/[\\/]/).filter(Boolean).slice(-2).join("\\");
@@ -3015,63 +3016,75 @@ const lastFolder = (folder) => String(folder).split(/[\\/]/).filter(Boolean).pop
  * new place's. Answers what the registration adds ({} when the folder is nobody's), or null when
  * the user keeps the folder where it is.
  */
-async function askMove(placeId, name, folder) {
+async function askMove(placeId, name, folder, { fromChoice = false } = {}) {
+  if (moveAsking || document.getElementById("movePlace")) return null;
+  moveAsking = true;
   let others = [];
   try {
-    if (folder) ({ others } = await api.get(`/api/folder-place?${new URLSearchParams({ placeId, folder })}`));
-  } catch {
-    // A hub left running by an older install has no such path, and a bad id or folder gets its
-    // own refusal from the registration
-  }
-  if (!others?.length) return {};
+    try {
+      if (folder) ({ others } = await api.get(`/api/folder-place?${new URLSearchParams({ placeId, folder })}`));
+    } catch {
+      // A hub left running by an older install has no such path, and a bad id or folder gets its
+      // own refusal from the registration
+    }
+    if (fromChoice && !document.getElementById("choice")) return null;
+    if (!others?.length) return {};
 
-  const place = name || placeId;
-  const old = others.map((o) => o.name || `place ${o.placeId}`).join(", ");
-  return new Promise((resolve) => {
-    const before = document.activeElement;
-    const answer = (value) => {
-      document.removeEventListener("keydown", onKey, true);
-      dialog.remove();
-      before?.focus?.();
-      resolve(value);
-    };
-    // Esc keeps the folder, and closes only this dialog
-    const onKey = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      answer(null);
-    };
-    const option = (cls, title, effect, value) => h("button", { class: `option chunk press ${cls}`, onclick: () => answer(value) },
-      h("b", {}, title), h("span", {}, effect));
-    const keep = option("keep", t("moveKeep"), t("moveKeepEffect"), null);
-    const go = option("take", t("moveGo"), t("moveGoEffect", { old }), { move: true });
-    const party = (tag, cls, title, detail) => h("div", { class: `party ${cls}` },
-      h("span", { class: "label" }, tag), h("b", {}, title), h("span", { class: "mono muted" }, detail));
-    const dialog = h("div", { id: "movePlace", class: "overlay" },
-      h("div", { class: "card chunk dialog wide", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "moveTitle" },
-        h("div", { class: "dlg-head" },
-          h("div", { class: "grow" },
-            h("span", { class: "label" }, t("moveLabel")),
-            h("h2", { class: "display", id: "moveTitle" }, t("moveTitle")))),
-        h("div", { class: "parties" },
-          party(t("moveFrom"), "current", old, others.map((o) => `place ${o.placeId}`).join(", ")),
-          h("span", { class: "arrow" }, "→"),
-          h("div", { class: "party folder" },
-            h("span", { class: "label" }, t("folderLabel")),
-            h("b", { class: "display" }, lastFolder(folder)),
-            h("span", { class: "mono muted", title: folder }, shortFolder(folder))),
-          h("span", { class: "arrow" }, "→"),
-          party(t("moveTo"), "new", place, `place ${placeId}`)),
-        h("p", {}, t("moveText", { place, old })),
-        // The risky answer first, the main one last on the right with the focus, as in the choice
-        h("div", { class: "options" }, go, keep),
-        h("p", { class: "note center" }, t("moveNote"))));
-    document.addEventListener("keydown", onKey, true);
-    document.body.append(dialog);
-    popIn(dialog.firstChild);
-    keep.focus();
-  });
+    const place = name || placeId;
+    const old = others.map((o) => o.name || `place ${o.placeId}`).join(", ");
+    return await new Promise((resolve) => {
+      const before = document.activeElement;
+      let settled = false;
+      const answer = (value) => {
+        if (settled) return;
+        settled = true;
+        if (fromChoice) cancelChoiceMove = null;
+        document.removeEventListener("keydown", onKey, true);
+        dialog.remove();
+        if (before?.isConnected && !document.getElementById("approval")) before.focus?.();
+        resolve(value);
+      };
+      if (fromChoice) cancelChoiceMove = () => answer(null);
+      // Esc keeps the folder, and closes only this dialog — never steals Esc from #approval above it
+      const onKey = (event) => {
+        if (event.key !== "Escape" || document.getElementById("approval")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        answer(null);
+      };
+      const option = (cls, title, effect, value) => h("button", { class: `option press ${cls}`, onclick: () => answer(value) },
+        h("b", {}, title), h("span", {}, effect));
+      const keep = option("keep", t("moveKeep"), t("moveKeepEffect"), null);
+      const go = option("take", t("moveGo"), t("moveGoEffect", { old }), { move: true });
+      const party = (tag, cls, title, detail) => h("div", { class: `party ${cls}` },
+        h("span", { class: "label" }, tag), h("b", {}, title), h("span", { class: "mono muted" }, detail));
+      const dialog = h("div", { id: "movePlace", class: "overlay" },
+        h("div", { class: "card dialog wide", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "moveTitle" },
+          h("div", { class: "dlg-head" },
+            h("div", { class: "grow" },
+              h("span", { class: "label" }, t("moveLabel")),
+              h("h2", { class: "display", id: "moveTitle" }, t("moveTitle")))),
+          h("div", { class: "parties" },
+            party(t("moveFrom"), "current", old, others.map((o) => `place ${o.placeId}`).join(", ")),
+            h("span", { class: "arrow" }, "→"),
+            h("div", { class: "party folder" },
+              h("span", { class: "label" }, t("folderLabel")),
+              h("b", { class: "display" }, lastFolder(folder)),
+              h("span", { class: "mono muted", title: folder }, shortFolder(folder))),
+            h("span", { class: "arrow" }, "→"),
+            party(t("moveTo"), "new", place, `place ${placeId}`)),
+          h("p", {}, t("moveText", { place, old })),
+          // The risky answer first, the main one last on the right with the focus, as in the choice
+          h("div", { class: "options" }, go, keep),
+          h("p", { class: "note center" }, t("moveNote"))));
+      document.addEventListener("keydown", onKey, true);
+      document.body.append(dialog);
+      popIn(dialog.firstChild);
+      if (!document.getElementById("approval")) keep.focus();
+    });
+  } finally {
+    moveAsking = false;
+  }
 }
 
 /**
@@ -3079,6 +3092,7 @@ async function askMove(placeId, name, folder) {
  * Documents\Dev named after the place. Registering it is what the Studio waits for.
  */
 async function renderSetup(choice) {
+  const token = ++setupGen;
   const place = choice.placeName || choice.placeId;
   let roots = [];
   let found = { existing: [], folderName: place };
@@ -3090,7 +3104,7 @@ async function renderSetup(choice) {
   } catch (error) {
     fail(error);
   }
-  if (choiceShown !== choice.id) return;
+  if (choiceShown !== choice.id || token !== setupGen) return;
 
   const options = [
     ...found.existing.map((folder) => ({ kind: "existing", folder })),
@@ -3101,7 +3115,7 @@ async function renderSetup(choice) {
   newInput.addEventListener("input", () => (options[options.length - 1].folder = newInput.value));
 
   const optionNodes = options.map((option, index) => {
-    const node = h("button", { class: "setup-option chunk press" },
+    const node = h("button", { class: "setup-option press" },
       h("span", { class: "radio" }),
       h("span", { class: "grow" },
         h("b", {}, option.kind === "existing" ? t("setupUseExisting", { name: lastFolder(option.folder) }) : t("setupNewFolder")),
@@ -3127,19 +3141,26 @@ async function renderSetup(choice) {
   const newRow = h("div", { class: "setup-new" }, h("div", { class: "grow" }, newInput), choose);
 
   let dialog;
-  const go = h("button", { class: "btn yellow chunk-bright press" }, t("setupGo"));
+  const go = h("button", { class: "btn yellow press" }, t("setupGo"));
+  let submitting = false;
   go.addEventListener("click", async () => {
+    if (submitting) return;
+    submitting = true;
+    go.disabled = true;
     const option = options[selected];
     const folder = option.folder.trim();
     try {
-      const move = await askMove(choice.placeId, place, folder);
-      if (!move) return;
+      const move = await askMove(choice.placeId, place, folder, { fromChoice: true });
+      if (!move || !dialog.isConnected) return;
       if (option.kind === "new") await invoke("make_folder", { path: folder });
       await api.post("/api/registry", { placeId: choice.placeId, folder, name: place, ...move });
       toast(t("setupDone", { place }));
       dialog.remove();
     } catch (error) {
       fail(error);
+    } finally {
+      submitting = false;
+      go.disabled = false;
     }
   });
   const cancel = h("button", { class: "btn ghost press" }, t("cancel"));
@@ -3154,7 +3175,7 @@ async function renderSetup(choice) {
   });
 
   dialog = h("div", { id: "choice", class: "overlay" },
-    h("div", { class: "card chunk dialog", role: "dialog", "aria-modal": "true" },
+    h("div", { class: "card dialog", role: "dialog", "aria-modal": "true" },
       h("div", { class: "dlg-head" },
         h("div", { class: "grow" },
           h("span", { class: "label" }, t("setupLabel")),
@@ -3175,6 +3196,7 @@ async function renderSetup(choice) {
 function renderChoice() {
   const choice = ui.hub.online ? state()?.pending?.[0] : undefined;
   if (choice?.id === choiceShown) return;
+  cancelChoiceMove?.();
   document.getElementById("choice")?.remove();
   choiceShown = choice?.id ?? null;
   if (!choice) return;
@@ -3209,14 +3231,14 @@ function renderChoice() {
     h("div", { class: "row" }, h("span", { class: `dot ${dot}` }), h("b", {}, title)),
     h("span", { class: "mono muted" }, detail));
 
-  const option = (cls, title, effect, onclick) => h("button", { class: `option chunk press ${cls}`, onclick },
+  const option = (cls, title, effect, onclick) => h("button", { class: `option press ${cls}`, onclick },
     h("b", {}, title), h("span", {}, effect));
 
   const keep = option("keep", t("keepCurrent"), folderCase ? t("keepEffectFolder", { place }) : t("keepEffectStudio"), decide("cancel"));
   const take = option("take", t("takeOver"), folderCase ? t("takeEffectFolder", { place }) : t("takeEffectStudio"), decide("continue"));
 
   dialog = h("div", { id: "choice", class: "overlay" },
-    h("div", { class: "card chunk dialog wide", role: "alertdialog", "aria-modal": "true" },
+    h("div", { class: "card dialog wide", role: "alertdialog", "aria-modal": "true" },
       h("div", { class: "dlg-head" },
         h("div", { class: "grow" },
           h("span", { class: "label" }, t("oneConnection")),
@@ -3295,7 +3317,7 @@ function renderApproval() {
     dialog.remove();
     toast(t("approvalSent"));
   };
-  const refuse = h("button", { class: "btn yellow chunk-bright press", onclick: answer(false) }, t("approvalRefuse"));
+  const refuse = h("button", { class: "btn yellow press", onclick: answer(false) }, t("approvalRefuse"));
   const accept = h("button", { class: "btn danger press", onclick: answer(true) }, t("approvalAccept"));
   refuse.disabled = accept.disabled = !answerable;
   approvalEscape = answer(false);
@@ -3310,7 +3332,7 @@ function renderApproval() {
   approvalTimer = setInterval(tick, 1000);
 
   dialog = h("div", { id: "approval", class: "overlay" },
-    h("div", { class: "card chunk dialog approval", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "approvalTitle" },
+    h("div", { class: "card dialog approval", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "approvalTitle" },
       h("div", { class: "dlg-head" },
         h("span", { class: "slot lg warn", "aria-hidden": "true" }, h("span", { class: "ico i-alert" })),
         h("div", { class: "grow" },
@@ -3346,23 +3368,28 @@ await listen("navigate", (event) => {
   const { placeId, view, id } = event.payload;
   if (view === "register") return openRegister(state()?.refused.find((r) => r.placeId === id) ?? null);
   if (placeId) ui.placeId = placeId;
-  show(view ?? (ui.view === "settings" ? "output" : ui.view));
+  const nextView = view ?? (ui.view === "settings" ? "output" : ui.view);
+  show(nextView, view == null && nextView === "conflict" ? ui.conflictId : null);
 });
 await start({
   onSettings: (settings) => {
+    const langChanged = ui.settings.language !== settings.language;
     ui.settings = settings;
     contentKey = "";
     renderMain();
     // The editor picked changes which one opens first
     loadEditors();
-    // An open dialog is redrawn in the new language
-    choiceShown = null;
-    renderChoice();
-    approvalShown = null;
-    renderApproval();
+    // Redraw open dialogs only when the language actually changed, never on background saves
+    if (langChanged) {
+      choiceShown = null;
+      renderChoice();
+      approvalShown = null;
+      renderApproval();
+    }
     // The tour redrawn in the new language, on the same step; or due now that settings are known
-    if (tour.open) renderOnboarding();
-    else maybeOnboard();
+    if (tour.open) {
+      if (langChanged) renderOnboarding();
+    } else maybeOnboard();
   },
   onState: (payload) => {
     const wasOnline = ui.hub.online;

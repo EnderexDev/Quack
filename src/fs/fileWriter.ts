@@ -7,13 +7,17 @@ import { config } from "../config.js";
 import { diskText } from "../util/scriptFile.js";
 import { log } from "../util/log.js";
 
+/** Case-insensitive resolved path key on Windows NTFS, exact resolved path elsewhere */
+const pathKey = (filePath: string): string =>
+  process.platform === "win32" ? path.resolve(filePath).toLowerCase() : path.resolve(filePath);
+
 /**
  * Quack: write through a temp file and a rename, so a reader (an agent, an editor, the
  * watcher) sees the old text or the new one, never the empty file writeFileSync leaves
  * between its truncate and its write (caught by an outside reader on 19/10/26).
  * Falls back to a direct write if the rename is refused (a file held open on Windows).
  */
-export function writeFileAtomic(filePath: string, text: string): void {
+export function writeFileAtomic(filePath: string, text: string | Buffer): void {
   // Unpredictable name, created exclusively ("wx" fails on an existing path, a planted
   // symlink included, instead of following it)
   const temp = path.join(
@@ -139,18 +143,18 @@ export class FileWriter {
     if (this.removed.size > 10_000) {
       for (const [p, at] of this.removed) if (now - at > FileWriter.REMOVED_MEMORY_MS) this.removed.delete(p);
     }
-    this.removed.set(path.resolve(filePath), now);
+    this.removed.set(pathKey(filePath), now);
   }
 
   /** This writer removed the path itself, lately: its unlink is an echo, never a user's delete */
   public removedByDaemon(filePath: string): boolean {
-    const at = this.removed.get(path.resolve(filePath));
+    const at = this.removed.get(pathKey(filePath));
     return at !== undefined && Date.now() - at <= FileWriter.REMOVED_MEMORY_MS;
   }
 
   /** The path exists again (created on disk): a later removal of it is someone's */
   public forgetRemoved(filePath: string): void {
-    this.removed.delete(path.resolve(filePath));
+    this.removed.delete(pathKey(filePath));
   }
 
   /**
@@ -191,9 +195,10 @@ export class FileWriter {
       for (const node of nodes) {
         if (!this.isScriptNode(node) || node.source === undefined) continue;
         const filePath = this.getFilePathWithCollisionMap(node, batchPathToGuid);
-        batchPathToGuid.set(path.resolve(filePath), node.guid);
+        const key = pathKey(filePath);
+        batchPathToGuid.set(key, node.guid);
         this.fileMappings.set(node.guid, { guid: node.guid, filePath, className: node.className });
-        this.pathToGuid.set(path.resolve(filePath), node.guid);
+        this.pathToGuid.set(key, node.guid);
       }
       return diskNewer;
     }
@@ -208,7 +213,7 @@ export class FileWriter {
       const dirPath = path.dirname(filePath);
       writes.push({ node, filePath, dirPath });
       dirsToCreate.add(dirPath);
-      batchPathToGuid.set(path.resolve(filePath), node.guid);
+      batchPathToGuid.set(pathKey(filePath), node.guid);
     }
 
     // Batch create all directories first (sorted by depth to ensure parents exist)
@@ -234,7 +239,7 @@ export class FileWriter {
           if (options.preferDisk && (error as NodeJS.ErrnoException).code !== "ENOENT") {
             log.warn(`Left ${this.getRelativePath(filePath)} alone: could not read it (${(error as NodeJS.ErrnoException).code})`);
             this.fileMappings.set(node.guid, { guid: node.guid, filePath, className: node.className });
-            this.pathToGuid.set(path.resolve(filePath), node.guid);
+            this.pathToGuid.set(pathKey(filePath), node.guid);
             continue;
           }
         }
@@ -256,7 +261,7 @@ export class FileWriter {
           filePath: filePath,
           className: node.className,
         });
-        this.pathToGuid.set(path.resolve(filePath), node.guid);
+        this.pathToGuid.set(pathKey(filePath), node.guid);
       } catch (error) {
         log.error(`Failed to write script ${filePath}:`, error);
       }
@@ -281,7 +286,10 @@ export class FileWriter {
     const filePath = this.getFilePath(node);
     const dirPath = path.dirname(filePath);
     const previousPath = existingMapping?.filePath;
-    const pathChanged = previousPath && previousPath !== filePath;
+    const pathChanged = Boolean(previousPath && previousPath !== filePath);
+    // On Windows NTFS, a case-only rename points to the exact same underlying file: unlinking
+    // previousPath after writing filePath would delete the script just written
+    const sameFileOnDisk = Boolean(pathChanged && previousPath && pathKey(previousPath) === pathKey(filePath));
 
     // Ensure directory exists
     this.ensureDirectory(dirPath);
@@ -289,6 +297,15 @@ export class FileWriter {
     // Write file, skipping identical content so editors and luau-lsp aren't
     // triggered to re-check a file that didn't change
     try {
+      if (sameFileOnDisk && previousPath && pathKey(path.dirname(previousPath)) === pathKey(dirPath) && fs.existsSync(previousPath)) {
+        try {
+          this.suppressEvent(previousPath, "unlink");
+          this.suppressEvent(filePath, "add");
+          fs.renameSync(previousPath, filePath);
+        } catch {
+          // locked: leave existing casing on disk, content check below still runs
+        }
+      }
       // Quack: the same text with CRLF (git wrote it) counts as unchanged; rewriting it as LF
       // left git showing the file modified with no content change, which blocked the next merge
       let before: string | undefined;
@@ -300,7 +317,7 @@ export class FileWriter {
         before = undefined;
       }
       const unchanged =
-        !pathChanged &&
+        (!pathChanged || sameFileOnDisk) &&
         before !== undefined &&
         diskText(before) === diskText(node.source ?? "");
       if (!unchanged) {
@@ -309,8 +326,8 @@ export class FileWriter {
         this.noteWrite(filePath, node.source, before);
       }
 
-      // If the target path changed for this guid, remove the old file to avoid stale copies
-      if (pathChanged && previousPath && fs.existsSync(previousPath)) {
+      // If the target path changed to a different file on disk, remove the old copy
+      if (pathChanged && !sameFileOnDisk && previousPath && fs.existsSync(previousPath)) {
         // Suppress the watcher echo for our own delete so it isn't mistaken
         // for a user-initiated removal (which would delete the instance in Studio).
         this.suppressEvent(previousPath, "unlink");
@@ -318,8 +335,10 @@ export class FileWriter {
         const oldText = this.textBeforeRemoval(previousPath);
         fs.unlinkSync(previousPath);
         this.noteWrite(previousPath, null, oldText);
-        this.pathToGuid.delete(path.resolve(previousPath));
+        this.pathToGuid.delete(pathKey(previousPath));
         this.cleanupParentsIfEmpty(path.dirname(previousPath));
+      } else if (pathChanged && !sameFileOnDisk && previousPath) {
+        this.pathToGuid.delete(pathKey(previousPath));
       }
 
       // Update mapping and reverse index
@@ -328,7 +347,7 @@ export class FileWriter {
         filePath: filePath,
         className: node.className,
       });
-      this.pathToGuid.set(path.resolve(filePath), node.guid);
+      this.pathToGuid.set(pathKey(filePath), node.guid);
 
       return filePath;
     } catch (error) {
@@ -349,7 +368,7 @@ export class FileWriter {
     try {
       const deleted = this.deleteFilePathInternal(mapping.filePath);
       this.fileMappings.delete(guid);
-      this.pathToGuid.delete(path.resolve(mapping.filePath));
+      this.pathToGuid.delete(pathKey(mapping.filePath));
       return deleted;
     } catch (error) {
       log.error(`Failed to delete script ${mapping.filePath}:`, error);
@@ -403,16 +422,38 @@ export class FileWriter {
     }
 
     const desiredPath = path.join(this.baseDir, ...parts);
-    const normalizedDesiredPath = path.resolve(desiredPath);
+    const desiredKey = pathKey(desiredPath);
 
     // Check for collisions in both the persistent mappings and the batch collision map
-    const existingGuid = this.pathToGuid.get(normalizedDesiredPath);
-    const batchGuid = batchCollisionMap?.get(normalizedDesiredPath);
+    const existingGuid = this.pathToGuid.get(desiredKey);
+    const batchGuid = batchCollisionMap?.get(desiredKey);
     const collision = existingGuid || batchGuid;
 
     // If another GUID already owns this path, disambiguate with a suffix that holds across sessions
     if (collision && collision !== node.guid) {
       const dir = path.dirname(desiredPath);
+      // Keep an existing disambiguated mapping for this guid in the same directory/class/name
+      // so concurrent disk/Studio edits find the right file instead of recomputing by content
+      if (!batchCollisionMap) {
+        const mapped = this.fileMappings.get(node.guid);
+        if (mapped && mapped.className === node.className && pathKey(path.dirname(mapped.filePath)) === pathKey(dir) && !this.ownedByOther(mapped.filePath, node.guid)) {
+          const baseFileName = this.getScriptFileName(node);
+          const ext = config.scriptExtension;
+          let rawName = baseFileName;
+          let tail = "";
+          if (baseFileName.endsWith(ext)) {
+            const stem = baseFileName.slice(0, -ext.length);
+            const classSuffix = stem.match(/(\.(?:server|client|module))$/)?.[1] ?? "";
+            rawName = stem.slice(0, stem.length - classSuffix.length);
+            tail = `${classSuffix}${ext}`;
+          }
+          const base = path.basename(mapped.filePath);
+          const prefix = `${rawName}__`;
+          if (base.startsWith(prefix) && base.endsWith(tail) && base.length > prefix.length + tail.length) {
+            return mapped.filePath;
+          }
+        }
+      }
       const uniqueName = this.getDisambiguatedScriptFileName(node, dir, batchCollisionMap);
       return path.join(dir, uniqueName);
     }
@@ -422,8 +463,8 @@ export class FileWriter {
 
   /** Whether a path is mapped to another instance, in this batch or from before */
   private ownedByOther(filePath: string, guid: string, batchCollisionMap?: Map<string, string>): boolean {
-    const resolved = path.resolve(filePath);
-    const owner = batchCollisionMap?.get(resolved) ?? this.pathToGuid.get(resolved);
+    const key = pathKey(filePath);
+    const owner = batchCollisionMap?.get(key) ?? this.pathToGuid.get(key);
     return owner !== undefined && owner !== guid;
   }
 
@@ -519,8 +560,11 @@ export class FileWriter {
    * Sanitize a name for use in filesystem
    */
   private sanitizeName(name: string): string {
-    // Replace invalid filesystem characters
-    return name.replace(/[<>:"|?*]/g, "_");
+    // Replace invalid filesystem characters and path separators; never allow traversal segments
+    const cleaned = name.replace(/[<>:"/\\|?*]/g, "_");
+    if (cleaned === ".") return "_";
+    if (cleaned === "..") return "__";
+    return cleaned;
   }
 
   /**
@@ -597,10 +641,11 @@ export class FileWriter {
       }
     }
 
-    const guid = this.pathToGuid.get(normalized);
+    const key = pathKey(normalized);
+    const guid = this.pathToGuid.get(key);
     if (guid) {
       this.fileMappings.delete(guid);
-      this.pathToGuid.delete(normalized);
+      this.pathToGuid.delete(key);
     }
 
     return deleted;
@@ -624,7 +669,7 @@ export class FileWriter {
    * Get GUID by file path
    */
   public getGuidByPath(filePath: string): string | undefined {
-    return this.pathToGuid.get(path.resolve(filePath));
+    return this.pathToGuid.get(pathKey(filePath));
   }
 
   /**
@@ -640,10 +685,10 @@ export class FileWriter {
   ): void {
     const existing = this.fileMappings.get(guid);
     if (existing) {
-      this.pathToGuid.delete(path.resolve(existing.filePath));
+      this.pathToGuid.delete(pathKey(existing.filePath));
     }
     this.fileMappings.set(guid, { guid, filePath: newFilePath, className });
-    this.pathToGuid.set(path.resolve(newFilePath), guid);
+    this.pathToGuid.set(pathKey(newFilePath), guid);
   }
 
   /**
@@ -726,9 +771,10 @@ export class FileWriter {
   private cleanupParentsIfEmpty(startDir: string): void {
     let current = path.resolve(startDir);
     const root = this.baseDir;
+    const rootPrefix = pathKey(root.endsWith(path.sep) ? root : root + path.sep);
 
-    while (current.startsWith(root)) {
-      if (current === root) {
+    while (pathKey(current).startsWith(rootPrefix)) {
+      if (pathKey(current) === pathKey(root)) {
         break;
       }
 

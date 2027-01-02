@@ -39,11 +39,6 @@ export class AnalysisService {
 
   constructor(private readonly options: AnalysisServiceOptions = {}) {}
 
-  /** Whether the worker is running (holding parses) */
-  get loaded(): boolean {
-    return !!this.worker;
-  }
-
   run(request: ResidentRequest, timeoutMs = 60_000): Promise<ResidentAnswer> {
     return this.send({ request }, timeoutMs);
   }
@@ -107,6 +102,7 @@ export class AnalysisService {
       this.pump();
     });
     worker.on("error", (error) => {
+      if (this.worker !== worker) return;
       this.options.log?.(`Analysis thread failed: ${error.message}`);
       this.terminate(error.message);
     });

@@ -3,10 +3,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { log } from "../util/log.js";
 import { config } from "../config.js";
-import { diskText } from "../util/scriptFile.js";
+import { diskText, isScriptFileName } from "../util/scriptFile.js";
 import { loadBackstop, type BackstopSubscription } from "./backstopWatcher.js";
-
-export type FileChangeHandler = (filePath: string, source: string) => void;
 
 export type FileEventType =
   | "change"
@@ -26,7 +24,6 @@ export type FileEventHandler = (
  */
 export class FileWatcher {
   private watcher: chokidar.FSWatcher | null = null;
-  private changeHandler: FileChangeHandler | null = null;
   private eventHandler: FileEventHandler | null = null;
   private debounceTimers: Map<string, NodeJS.Timeout | NodeJS.Immediate> =
     new Map();
@@ -59,8 +56,7 @@ export class FileWatcher {
   private exiting = false;
   // What Studio is believed to hold per script: the last content sent or written from Studio
   private lastKnownSource: Map<string, string> = new Map();
-  private emptyRecheck: Set<string> = new Set();
-  private emptyRecheckTimers: Set<NodeJS.Timeout> = new Set();
+  private emptyRecheckTimers: Map<string, NodeJS.Timeout> = new Map();
   private static readonly EMPTY_RECHECK_MS = 30;
   private watchedRoot = "";
 
@@ -198,7 +194,7 @@ export class FileWatcher {
     if (!backstop) return;
     const loadMs = performance.now() - started;
     const generation = ++this.backstopGeneration;
-    const callback = (error: Error | null, events: { path: string }[]) => {
+    const callback = (error: Error | null, events: { path: string; type?: string }[]) => {
       if (generation !== this.backstopGeneration) return;
       if (error) {
         // An overflow of its 1 MB buffer: parcel drops the watch after reporting it
@@ -208,7 +204,9 @@ export class FileWatcher {
         this.requestRescan(root);
         return;
       }
-      for (const event of events) this.classifyNative(event.path);
+      // @parcel/watcher only fires "update" on real writes (not atime reads), so force a content
+      // check even when two rapid equal-size writes land inside one Windows clock tick
+      for (const event of events) this.classifyNative(event.path, event.type === "update");
     };
     this.backstopPending = backstop
       .subscribe(root, callback, [])
@@ -253,7 +251,7 @@ export class FileWatcher {
     await subscription?.unsubscribe().catch(() => {});
   }
 
-  private classifyNative(fullPath: string): void {
+  private classifyNative(fullPath: string, forceChangeCheck = false): void {
     // Ignore Quack's atomic write temp files before hitting statSync or polluting knownFiles
     if (path.basename(fullPath).includes(".quack-tmp-")) return;
     let stat: fs.Stats | null = null;
@@ -261,6 +259,19 @@ export class FileWatcher {
       stat = fs.statSync(fullPath);
     } catch {
       stat = null;
+    }
+
+    // On case-insensitive Windows NTFS, a case-only rename (foo.luau -> Foo.luau) still stats
+    // under the old name. Compare with the real basename on disk (skipping symlinks) so the old casing unlinks cleanly
+    if (stat && process.platform === "win32" && (this.knownFiles.has(fullPath) || this.knownDirs.has(fullPath))) {
+      try {
+        if (!fs.lstatSync(fullPath).isSymbolicLink()) {
+          const real = fs.realpathSync.native(fullPath);
+          if (path.basename(real) !== path.basename(fullPath)) stat = null;
+        }
+      } catch {
+        // leave stat as is
+      }
     }
 
     if (!stat) {
@@ -290,7 +301,7 @@ export class FileWatcher {
     this.knownFiles.set(fullPath, stamp);
     if (knownStamp === undefined) {
       this.handleFileEvent("add", fullPath);
-    } else if (knownStamp !== stamp) {
+    } else if (knownStamp !== stamp || forceChangeCheck) {
       this.handleFileEvent("change", fullPath);
     }
   }
@@ -302,9 +313,12 @@ export class FileWatcher {
 
   /** A folder created inside a folder nobody announced yet (mkdir -p, a moved tree) */
   private ensureParentsKnown(fullPath: string): void {
+    const key = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+    const rootKey = key(this.nativeRoot);
+    const rootPrefix = rootKey.endsWith(path.sep) ? rootKey : rootKey + path.sep;
     const missing: string[] = [];
     let dir = path.dirname(fullPath);
-    while (dir !== this.nativeRoot && !this.knownDirs.has(dir)) {
+    while (key(dir) !== rootKey && key(dir).startsWith(rootPrefix) && !this.knownDirs.has(dir)) {
       missing.push(dir);
       const parent = path.dirname(dir);
       if (parent === dir) break;
@@ -448,30 +462,50 @@ export class FileWatcher {
     filePath: string,
     normalizedPath: string,
     source: string,
+    isRecheck = false,
   ): boolean {
-    if (source !== "" || this.emptyRecheck.has(normalizedPath)) {
-      this.emptyRecheck.delete(normalizedPath);
+    if (source !== "") {
+      const pending = this.emptyRecheckTimers.get(normalizedPath);
+      if (pending) {
+        clearTimeout(pending);
+        this.emptyRecheckTimers.delete(normalizedPath);
+      }
       return false;
     }
 
-    this.emptyRecheck.add(normalizedPath);
+    if (isRecheck) {
+      return false;
+    }
+
+    // Already waiting on the scheduled recheck: let that timer decide instead of
+    // treating a duplicate OS or backstop event during the window as a second read.
+    if (this.emptyRecheckTimers.has(normalizedPath)) {
+      return true;
+    }
+
     const timer = setTimeout(() => {
-      this.emptyRecheckTimers.delete(timer);
-      this.processFileEvent(event, filePath);
+      if (this.emptyRecheckTimers.get(normalizedPath) === timer) {
+        this.emptyRecheckTimers.delete(normalizedPath);
+      }
+      this.processFileEvent(event, filePath, true);
     }, FileWatcher.EMPTY_RECHECK_MS);
-    this.emptyRecheckTimers.add(timer);
+    this.emptyRecheckTimers.set(normalizedPath, timer);
     return true;
   }
 
   /**
    * Process a file event after debouncing
    */
-  private processFileEvent(event: FileEventType, filePath: string): void {
+  private processFileEvent(
+    event: FileEventType,
+    filePath: string,
+    isRecheck = false,
+  ): void {
     const normalizedPath = path.resolve(filePath);
 
     // For file events, only process script files
     if (event === "change" || event === "add" || event === "unlink") {
-      if (!this.isScriptFile(filePath)) {
+      if (!isScriptFileName(filePath)) {
         return;
       }
     }
@@ -505,6 +539,11 @@ export class FileWatcher {
 
     // For unlink and unlinkDir, file no longer exists — skip content-based checks
     if (event === "unlink" || event === "unlinkDir") {
+      const pending = this.emptyRecheckTimers.get(normalizedPath);
+      if (pending) {
+        clearTimeout(pending);
+        this.emptyRecheckTimers.delete(normalizedPath);
+      }
       this.lastKnownSource.delete(normalizedPath);
       log.debug(`File event: ${event} ${normalizedPath}`);
       this.dispatchEvent(event, normalizedPath);
@@ -522,7 +561,7 @@ export class FileWatcher {
     try {
       const source = diskText(fs.readFileSync(filePath, "utf-8"));
 
-      if (this.isTornEmptyRead(event, filePath, normalizedPath, source)) {
+      if (this.isTornEmptyRead(event, filePath, normalizedPath, source, isRecheck)) {
         return;
       }
 
@@ -596,28 +635,7 @@ export class FileWatcher {
   ): void {
     if (this.eventHandler) {
       this.eventHandler(event, normalizedPath, source);
-    } else if (
-      this.changeHandler &&
-      event === "change" &&
-      source !== undefined
-    ) {
-      // Legacy fallback for existing onChange handler
-      this.changeHandler(normalizedPath, source);
     }
-  }
-
-  /**
-   * Check if a file is a script file
-   */
-  private isScriptFile(filePath: string): boolean {
-    return filePath.endsWith(".lua") || filePath.endsWith(".luau");
-  }
-
-  /**
-   * Register a handler for file changes (legacy, content-change only)
-   */
-  public onChange(handler: FileChangeHandler): void {
-    this.changeHandler = handler;
   }
 
   /**
@@ -646,8 +664,9 @@ export class FileWatcher {
     this.suppressedUntil.set(normalizedPath, until);
 
     if (expectedSource !== undefined) {
-      this.expectedContents.set(normalizedPath, expectedSource);
-      this.lastKnownSource.set(normalizedPath, expectedSource);
+      const normalized = diskText(expectedSource);
+      this.expectedContents.set(normalizedPath, normalized);
+      this.lastKnownSource.set(normalizedPath, normalized);
     } else {
       this.expectedContents.delete(normalizedPath);
       this.lastKnownSource.delete(normalizedPath);
@@ -706,9 +725,11 @@ export class FileWatcher {
       log.info("File watcher stopped");
     }
 
+    let closingChokidar: Promise<void> | null = null;
     if (this.watcher) {
-      await this.watcher.close();
+      const oldWatcher = this.watcher;
       this.watcher = null;
+      closingChokidar = oldWatcher.close();
       log.info("File watcher stopped");
     }
 
@@ -717,9 +738,8 @@ export class FileWatcher {
       clearTimeout(timer as NodeJS.Timeout);
       clearImmediate(timer as NodeJS.Immediate);
     }
-    for (const timer of this.emptyRecheckTimers) clearTimeout(timer);
+    for (const timer of this.emptyRecheckTimers.values()) clearTimeout(timer);
     this.emptyRecheckTimers.clear();
-    this.emptyRecheck.clear();
     this.debounceTimers.clear();
     this.suppressedUntil.clear();
     this.expectedContents.clear();
@@ -729,5 +749,6 @@ export class FileWatcher {
     this.knownDirs.clear();
     this.watchedRoot = "";
     await closing;
+    await closingChokidar;
   }
 }

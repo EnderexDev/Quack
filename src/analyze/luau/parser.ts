@@ -471,21 +471,24 @@ class Parser {
   private interp(): Expr {
     const start = this.tok.start;
     const parts: Expr[] = [];
-    if (this.tok.kind === "interp") {
-      this.take();
-      return { kind: "Interp", parts, start, end: this.prevEnd };
-    }
-    this.take(); // interpBegin
+    const first = this.tok;
+    this.take();
+    // With no {} it is a string like any other
+    if (first.kind === "interp") return { kind: "String", raw: first.value, ...stringOf(first.value), start, end: first.end };
+    // Each piece's token is its text with one mark at each end (`text{, }text{, }text`)
+    const texts = [stringOf(first.value).value];
     for (;;) {
       if (this.tok.kind === "interpEnd" || this.tok.kind === "interpMid") throw new LuauSyntaxError("Malformed interpolated string: expected an expression inside '{}'", this.tok.start);
       parts.push(this.expr());
       const t = this.tok;
       if (t.kind === "interpEnd") {
         this.take();
-        return { kind: "Interp", parts, start, end: this.prevEnd };
+        texts.push(stringOf(t.value).value);
+        return { kind: "Interp", parts, texts, start, end: this.prevEnd };
       }
       if (t.kind === "interpMid") {
         this.take();
+        texts.push(stringOf(t.value).value);
         continue;
       }
       throw new LuauSyntaxError(`Malformed interpolated string: expected '}' after the expression, got ${describe(t)}`, t.start, start);
@@ -741,8 +744,7 @@ class Parser {
     while (!this.is("}")) {
       if ((this.isName("read") || this.isName("write")) && (this.is("[", 1) || (this.peek(1).kind === "name" && this.is(":", 2)))) this.take();
       if (this.accept("[")) {
-        if (this.tok.kind === "string") this.take();
-        else this.type();
+        this.type();
         this.expect("]");
         this.expect(":");
         this.type();

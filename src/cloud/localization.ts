@@ -59,11 +59,11 @@ async function patchEntries(env: RobloxEnv, universeId: string, tableId: string,
   return failures;
 }
 
-/** What a file a write was approved on held when the dialog read it: the write sends that */
-const approved = new WeakMap<Record<string, any>, unknown>();
+/** What a file a write was approved on held when the dialog read it: carried in question.with so { ...args, ...question.with } preserves it */
+const APPROVED = Symbol("loc.approved");
 
 function stringsFile(args: Record<string, any>): string[] {
-  const data = approved.get(args) ?? readJsonFile(args.file, "file");
+  const data = (args as Record<PropertyKey, unknown>)[APPROVED] ?? readJsonFile(args.file, "file");
   if (!Array.isArray(data) || data.some((s) => typeof s !== "string")) throw new RobloxError(`${args.file} must hold a JSON array of strings`);
   return [...new Set(data as string[])];
 }
@@ -271,8 +271,8 @@ export const LOCALIZATION_OPS: Record<string, CloudOp> = {
     describe: async (args, ctx) => {
       const universeId = idArg(args.universeId, "the universe id");
       const expected = expectedArg(args);
-      approved.set(args, readJsonFile(args.file, "file"));
-      const { wanted } = pushWanted(args);
+      const snapshot = readJsonFile(args.file, "file");
+      const { wanted } = pushWanted({ ...args, [APPROVED]: snapshot });
       const quota = quotaText(await translationQuota(ctx.env, universeId));
       return {
         title: "Quack: add strings to a localization table",
@@ -282,6 +282,7 @@ export const LOCALIZATION_OPS: Record<string, CloudOp> = {
           `Its ${quota}.`,
           "Entries can be deleted later, but a deleted string cannot be added back as it was.",
         ].join("\n"),
+        with: { [APPROVED]: snapshot } as Record<string, unknown>,
       };
     },
     run: async (ctx, args) => {
@@ -304,14 +305,15 @@ export const LOCALIZATION_OPS: Record<string, CloudOp> = {
     describe: (args) => {
       idArg(args.universeId, "the universe id");
       const expected = expectedArg(args);
-      approved.set(args, readJsonFile(args.file, "file"));
-      const wanted = stringsFile(args);
+      const snapshot = readJsonFile(args.file, "file");
+      const wanted = stringsFile({ ...args, [APPROVED]: snapshot });
       return {
         title: "Quack: delete localization entries",
         text: [
           `Delete ${expected} entries (the ${wanted.length} sources in ${args.file} that the table has), and every translation they hold, from the localization table of ${universeLabel(args)}.`,
           "There is no undo (loc dump keeps a copy), and a deleted string cannot be added back with an empty context.",
         ].join("\n"),
+        with: { [APPROVED]: snapshot } as Record<string, unknown>,
       };
     },
     run: async (ctx, args) => {
@@ -332,7 +334,6 @@ export const LOCALIZATION_OPS: Record<string, CloudOp> = {
     describe: (args) => {
       idArg(args.universeId, "the universe id");
       const { data, lint } = translationsFile(args);
-      approved.set(args, data);
       return {
         title: "Quack: write translations",
         text: [
@@ -340,12 +341,13 @@ export const LOCALIZATION_OPS: Record<string, CloudOp> = {
           "They replace the translation each of those strings has in those languages. Roblox's automatic translation never overwrites them, and they spend no quota.",
           ...(lint.problems.length ? [`The file has ${lint.problems.length} problems the check found (sent anyway, as asked).`] : []),
         ].join("\n"),
+        with: { [APPROVED]: data } as Record<string, unknown>,
       };
     },
     run: async (ctx, args) => {
       const universeId = idArg(args.universeId, "the universe id");
       await checkUniverseName(ctx.env, args);
-      const data = (approved.get(args) ?? translationsFile(args).data) as Translations;
+      const data = ((args as Record<PropertyKey, unknown>)[APPROVED] ?? translationsFile(args).data) as Translations;
       const entries = Object.entries(data).map(([source, t]) => ({
         identifier: { key: "", context: "", source },
         translations: Object.entries(t).map(([locale, translationText]) => ({ locale, translationText })),

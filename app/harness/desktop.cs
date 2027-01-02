@@ -2,7 +2,7 @@
 // one per run). It answers one JSON line per request on stdin. What it does, and nothing more:
 //
 //   - takes the harness's lock, one run at a time for this Windows user in any session (a named mutex: runs take turns; Windows frees it
-//     if this process dies), released by `unlock` or by its exit
+//     if this process dies), released by its exit
 //   - makes a Windows desktop of its own (CreateDesktop) and starts the app ON IT, suspended, in a
 //     job object that ends every process of the run when this process ends (KILL_ON_JOB_CLOSE),
 //     with its output in a log file and no other handle inherited
@@ -175,7 +175,6 @@ namespace QuackDesk
             return sb.ToString();
         }
 
-        static object Arg(Dictionary<string, object> r, string key) { return r.ContainsKey(key) ? r[key] : null; }
         static long Num(Dictionary<string, object> r, string key) { return Convert.ToInt64(r[key]); }
 
         static object Dispatch(string cmd, Dictionary<string, object> r)
@@ -183,7 +182,6 @@ namespace QuackDesk
             switch (cmd)
             {
                 case "lock": return Lock((string)r["name"], Num(r, "waitMs"));
-                case "unlock": Unlock(); return true;
                 case "desktop": return OpenDesk((string)r["name"]);
                 case "desktops": return Desktops();
                 case "launch": return Launch((string)r["exe"], (string)r["cwd"], (string)r["log"], (Dictionary<string, object>)r["env"]);

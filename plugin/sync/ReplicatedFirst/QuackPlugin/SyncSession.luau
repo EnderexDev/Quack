@@ -52,7 +52,6 @@ export type SyncSession = {
 	pendingDeletes: { [string]: boolean },
 	batchingEnabled: boolean,
 	batchFlushToken: number,
-	batchAccumulator: number,
 	serviceSet: { [string]: boolean },
 	listenerAttachedInstances: { [Instance]: boolean },
 	handshakeComplete: boolean,
@@ -108,6 +107,8 @@ export type SyncSession = {
 	_offlineSince: number?,
 	-- Scripts sent lately, with the text agreed before: resent after a resume
 	_recentScriptSends: { [string]: { at: number, base: string? } },
+	-- Target text of a patch currently being written to Studio (prevents yielding writes from echoing old text)
+	_patchingTo: { [string]: string },
 	-- Scripts a `quackdev play` swapped lately, by guid: the branch's and the place's text, and
 	-- when that swap ended (a play started right after keeps the earlier play's scripts covered)
 	_playSwap: { [string]: { { branch: string, place: string, at: number } } },
@@ -265,6 +266,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 	StudioTools.setGuidResolver(function(guid: string): Instance? return self.guidMap[guid] end)
 	self.lastSyncedSource = {}
 	self._recentScriptSends = {}
+	self._patchingTo = {}
 	self._playSwap = {}
 	self.lastInstanceUpdate = {}
 	self.connections = {}
@@ -279,7 +281,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 	self.batchingEnabled = false
 	self.batchFlushToken = 0
-	self.batchAccumulator = 0
 	self.serviceSet = {}
 	self.listenerAttachedInstances = {}
 	self.handshakeComplete = false
@@ -614,7 +615,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 	local outboundSupressDepth = 0
 	--- Function to set the outbound suppression state. This is used to prevent sending outbound messages during certain operations.
 	local function setOutboundSuppressed(suppressed: boolean)
-		self.suppressOutbound = suppressed
 		if suppressed then
 			outboundSupressDepth += 1
 		else
@@ -659,11 +659,11 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		self.trackedScripts[guid] = changedScript
 		local source = ScriptEditorService:GetEditorSource(changedScript)
 
-		-- Quack: text equal to what Studio and the daemon last agreed on is an echo (a patch landing)
-		-- or no change at all. Anything else is a real Studio edit and goes to disk, even right after
-		-- a patch (it used to drop every Studio change for 0.2 s after any patch, and the patched
-		-- script's for 1 s).
-		if self.lastSyncedSource[guid] == source then
+		-- Quack: text equal to what Studio and the daemon last agreed on (or the target of a patch
+		-- currently being written) is an echo or no change at all. Anything else is a real Studio
+		-- edit and goes to disk. Keeping lastSyncedSource on the old text while UpdateSourceAsync
+		-- yields ensures a delayed signal from the prior patch never echoes old text over the disk.
+		if self.lastSyncedSource[guid] == source or self._patchingTo[guid] == source then
 			self:debugPrint("Ignoring change (already synced):", `{changedScript.Parent}.{changedScript.Name}`)
 			return
 		end
@@ -801,6 +801,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		self.lastInstanceUpdate[guid] = nil
 		self.lastSyncedSource[guid] = nil
 		self._recentScriptSends[guid] = nil
+		self._patchingTo[guid] = nil
 		self._playSwap[guid] = nil
 		self.pendingInstanceUpdates[guid] = nil
 		self.pendingScriptChanges[guid] = nil
@@ -821,8 +822,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		end
 
 		local guid = self.trackedInstances[instance]
-		if not guid then guid = instance:GetDebugId(16) end
-		if not guid then return end
 
 		self.trackedInstances[instance] = nil
 		detachListeners(instance)
@@ -1273,7 +1272,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 
 			self.batchingEnabled = true
 			self.batchFlushToken += 1
-			self.batchAccumulator = 0
 		end
 	end
 
@@ -1282,9 +1280,18 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		This is to handle the case where the daemon might send a message before it receives our handshakeStudio message, 
 		which would indicate that the daemon is alive and has received our handshake attempt.
 		]=]
-	local function implicitHandshake()
+	local function announceConnected()
+		self:infoPrint("Connected to Quack")
+		self:notify(`Synced with Quack ({self.config.WS_URL})`)
+	end
+
+	--- `live`: the message starts a live sync (a build or a push says its own outcome)
+	local function implicitHandshake(live: boolean?)
 		if not self.handshakeComplete then
 			self.handshakeComplete = true
+			-- The daemon asks for the snapshot before it sends its ack, which then finds the
+			-- handshake done: a new connection is said here
+			if live and self._offline ~= true then announceConnected() end
 			-- Back from a drop on a daemon without this session's tree: the snapshot covers it all
 			self._offline = false
 			self._offlineSince = nil
@@ -1391,10 +1398,14 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 				return
 			end
 
-			-- Set before applying: .Source fires the change signal synchronously
-			self.lastSyncedSource[message.guid] = message.source
-			local _, changedUnderneath =
+			-- Keep lastSyncedSource at `synced` until the write completes: UpdateSourceAsync and
+			-- EditTextAsync yield, and moving lastSyncedSource ahead of them caused deferred signals
+			-- from a prior patch to read the old text against the new base and overwrite disk with
+			-- no conflict (05/12/26). `_patchingTo` suppresses the synchronous/new-text echo meanwhile.
+			self._patchingTo[message.guid] = message.source
+			local ok, changedUnderneath =
 				QuackService.setScriptSource(instance :: Script, message.source, { expected = current })
+			self._patchingTo[message.guid] = nil
 			if changedUnderneath then
 				-- Typed into while the write yielded (UpdateSourceAsync, ~258 ms in Team Create):
 				-- nothing was written, and that text goes for a merge against the old agreed one
@@ -1403,7 +1414,16 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 				queueStudioText(message.guid, instance, ScriptEditorService:GetEditorSource(instance))
 				return
 			end
+			if not ok then
+				self.lastSyncedSource[message.guid] = synced
+				warn(`[Quack]: Patch did not land on {instance.Parent}.{instance.Name}; keeping previous agreed text`)
+				return
+			end
 
+			self.lastSyncedSource[message.guid] = message.source
+			-- A disk patch landed after any earlier Studio send: drop that send so a resume within
+			-- RESEND_WINDOW does not rewind lastSyncedSource and overwrite newer disk edits
+			self._recentScriptSends[message.guid] = nil
 			self:infoPrint("Updated script:", `{instance.Parent}.{instance.Name}`)
 		else
 			warn("[Quack]: Cannot apply patch - instance not found for GUID:", message.guid)
@@ -1702,7 +1722,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 				end
 			end)
 		elseif message.type == "requestSnapshot" then
-			implicitHandshake()
+			implicitHandshake(true)
 			self:infoPrint("Snapshot requested by daemon")
 			sendFullSnapshot(message.options)
 		elseif message.type == "buildSnapshot" then
@@ -1846,11 +1866,9 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 					self:debugPrint("Reconnected; the daemon asks for a snapshot")
 				else
 					self:debugPrint("Handshake acknowledged by daemon")
-					self:infoPrint("Connected to Quack")
-					self:notify(`Synced with Quack ({self.config.WS_URL})`)
+					announceConnected()
 				end
 				self._offlineSince = nil
-				sendDaemonConfig()
 				self.settingsStore:markPlaceSynced()
 				if self.ui then self.ui:UpdateHandshakeState(true) end
 				if self._handshakeBindable then pcall(function() self._handshakeBindable:Fire() end) end
@@ -1867,9 +1885,10 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 				else `The Daemon at {self.config.WS_URL} is already syncing another Studio session. Disconnect it first or use a different port.`
 			warn("[Quack]:", text)
 			self:notify(text, 15)
-			-- Retrying would just be rejected again
+			-- Retrying would just be rejected again. Silent stop so "Disconnected from Quack" does
+			-- not overwrite the refusal reason shown in the panel or pop a second toast.
 			self:stopAutoConnect()
-			self:stopSync(true)
+			self:stopSync(true, true)
 		elseif message.type == "error" then
 			-- Auto-connect retries every few seconds and the hub refuses each time with the same
 			-- text: warned once a minute, like the pop-up (spammed the Output, 21/10/26)
@@ -1996,7 +2015,10 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			end)
 			if not ok then
 				warn("[Quack]: Error during listener setup:", err)
-				self:stopSync()
+				self:notify(`Could not watch this place ({err}). Click Connect to try again.`, 15)
+				-- Stop auto-connect so a persistent listener setup error does not spin in fast retries
+				self:stopAutoConnect()
+				self:stopSync(false, true)
 			end
 		end)
 
@@ -2051,10 +2073,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 			debugMode = self.config.DEBUG_MODE,
 			silentMode = self.config.SILENT_MODE,
 		})
-		if not client then
-			warn("[Quack]: Failed to create WebSocket client")
-			return false
-		end
 		self.wsClient = client
 
 		client:on("connect", function()
@@ -2185,7 +2203,10 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		self._suppressAutoConnectLogs = suppress
 		-- Auto-connect passes suppressInfo; a start without it is the user's click
 		self._connectExplicit = not suppress
-		if not suppress then self:infoPrint("Starting sync...") end
+		if not suppress then
+			self._lastNotice = nil
+			self:infoPrint("Starting sync...")
+		end
 		self.syncEnabled = true
 		self.batchingEnabled = false
 		self.batchFlushToken += 1
@@ -2264,6 +2285,7 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		end
 		self._offlineThread = nil
 		table.clear(self._recentScriptSends)
+		table.clear(self._patchingTo)
 		table.clear(self._playSwap)
 		table.clear(self.lastSyncedSource)
 		table.clear(self.lastInstanceUpdate)
@@ -2277,7 +2299,6 @@ function SyncSession.new(plugin: Plugin, settingsStore: SettingsStore.SettingsSt
 		self.trackedInstances = {}
 		self.guidMap = {}
 		self.trackedScripts = {}
-		self.batchAccumulator = 0
 		table.clear(self.listenerAttachedInstances)
 		for _, conns in pairs(self.instanceConnections) do
 			for _, conn in ipairs(conns) do

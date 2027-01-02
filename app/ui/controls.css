@@ -7,7 +7,7 @@
   A sample of every control: app/harness/controls.html (harness shots "controls", "controls-1920").
 
   Buttons (pills, 2.25rem tall, never stretched: put them in .actions or a .row, not a grid cell)
-    .btn              neutral (the default)          .btn.dark   the same neutral, older name
+    .btn              neutral (the default)
     .btn.yellow       the screen's one main action    .btn.light  a strong neutral (a notice's action)
     .btn.ghost        quiet: no fill until hover      .btn.danger destroys or removes something
     .btn.sm           1.875rem tall                   .btn.icon   square, for one glyph or .ico (.btn.more: the same)
@@ -29,11 +29,10 @@
     .slot(.lg)(.live/.warn/.bad/.sky)              a square sign: an .ico or a short number, in a state's colour
     .label            small caps heading            .note(.bad)   a muted line under a control
   Blocks
-    .title > h1.display (+ .grow, a .pill or .actions beside it)      a view's title
     .view             a view's scrolling column     .scroll       any scrolling area with a gutter
-    .cards > .card    two columns of cards          .card > .label  a card's heading
+    .card             a loose block                 .card > .label  a card's heading
     .card > .field    a row of a card: text (.grow, .hint under it) and its control at the end
-    .list > .lrow     a list's row: hover lit, hairline between rows (.lrow.sel: picked)
+    .list             a list that scrolls in its .panel
     .place            a game: name in b, id or folder in .mono
     .panel > .panel-top + content       a darker well (a log, a list of findings)
     .actions          a row of buttons that wraps   .ico          a square mask icon in currentColor
@@ -43,8 +42,7 @@
     .brand > .mark + .word              the logo lockup
 */
 
-/* .chunk and .chunk-bright were the portfolio's thick outline and hard shadow; the views still
-   carry them and they draw nothing now. .press is the click feedback: a small squeeze */
+/* .press is the click feedback: a small squeeze */
 .press { cursor: pointer; transition: transform var(--t-fast) var(--ease), background-color var(--t-fast), color var(--t-fast), filter var(--t-fast); }
 .press:active { transform: scale(0.97); }
 
@@ -60,8 +58,6 @@ button:disabled { cursor: default; }
 .btn.yellow { background: linear-gradient(180deg, var(--brand-400), var(--brand-500)); color: var(--brand-ink); }
 .btn.yellow:hover { background: linear-gradient(180deg, var(--brand-hover), var(--brand-400)); }
 .btn.yellow:active { background: var(--brand-press); }
-.btn.dark { background: var(--surface-2); color: var(--text); }
-.btn.dark:hover { background: var(--surface-3); }
 /* Quackify's primary: white on the dark, for an action that matters but is not the screen's main one */
 .btn.light { background: var(--text); color: #111114; }
 .btn.light:hover { background: var(--text); filter: brightness(0.92); }
@@ -163,10 +159,7 @@ select.field-input option { background: #16161c; }
 
 /* ---------- The logo and icons ---------- */
 /* The name as the logo's lockup: the mark (logo.svg, written by app/scripts/icons.mjs) and the word
-   in Fredoka with the gold gradient and its drop shadow. Figma's white top light on the letters has
-   no CSS form on clipped text, so it is left out */
-.word { font-family: var(--logo); font-weight: 700; line-height: 1; background: linear-gradient(var(--word-1), var(--word-2) 45%, var(--word-3));
-  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; filter: drop-shadow(0 0.125rem 0.1875rem rgba(0, 0, 0, .7)); }
+   (its face is in fita.css) */
 .brand { display: inline-flex; align-items: center; gap: 0.625rem; flex: none; }
 .brand .mark { width: 2rem; height: 2rem; flex: none; background: url(logo.svg) center / contain no-repeat; }
 html.dev .brand .mark { background-image: url(logo-dev.svg); }
@@ -196,26 +189,13 @@ html.dev .brand:has(> .mark)::after { content: "Dev"; display: inline-grid; plac
 .panel-top { display: flex; align-items: center; gap: 0.625rem; padding: 0.75rem 0.875rem 0.5rem 1rem; }
 .empty { padding: 1.75rem 1rem; color: var(--muted); text-align: center; line-height: 1.6; }
 .empty strong { display: block; margin-bottom: 0.25rem; font-family: var(--display); font-size: 1rem; font-weight: 700; color: var(--text); }
-.title { display: flex; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap; }
-.title h1 { margin: 0; font-size: 1.625rem; line-height: 1.15; overflow-wrap: anywhere; }
-/* The portfolio's underline under a title: gone from the look, still in some views' markup */
-.bar { display: none; }
 
 .list { flex: 1; overflow: auto; padding: 0 0.75rem 0.625rem; }
-.lrow { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; padding: 0.5rem 0.625rem; border-top: 1px solid var(--line); border-radius: var(--r-sm);
-  color: var(--text-soft); transition: background-color var(--t-fast); }
-.lrow:first-child { border-top-color: transparent; }
-/* The row's text gives way with an ellipsis; its pills, times and buttons keep their size */
-.lrow > .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lrow > :not(.grow) { flex: none; }
-.lrow:hover { background: var(--surface-1); }
-.lrow.sel { background: var(--surface-2); color: var(--text); }
 .view { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 1rem; padding-right: 0.25rem; }
 /* Room between the content and the scrollbar, kept when the bar is not there */
 .scroll { overflow: auto; scrollbar-gutter: stable; padding-right: 0.25rem; }
 .actions { display: flex; gap: 0.625rem; flex-wrap: wrap; align-items: center; }
 
-.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.875rem; align-items: start; }
 .card { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 1rem 1.125rem; }
 .card > .label { display: block; margin-bottom: 0.5rem; }
 .field { display: flex; align-items: center; gap: 0.75rem; padding: 0.6875rem 0; border-top: 1px solid var(--line); color: var(--text); font-weight: 600; font-size: 0.8125rem; }

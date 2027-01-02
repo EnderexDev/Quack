@@ -12,13 +12,11 @@ import type { InstanceData } from "./ipc/messages.js";
 export interface SnapshotOptions {
   sourceDir: string;
   destPrefix?: string[];
-  skipSymlinks?: boolean;
 }
 
 export class SnapshotBuilder {
   private sourceDir: string;
   private destPrefix: string[];
-  private skipSymlinks: boolean;
 
   private folderMap = new Map<string, InstanceData>();
   private results: InstanceData[] = [];
@@ -27,7 +25,6 @@ export class SnapshotBuilder {
   constructor(options: SnapshotOptions) {
     this.sourceDir = path.resolve(options.sourceDir);
     this.destPrefix = options.destPrefix ?? [];
-    this.skipSymlinks = options.skipSymlinks !== false; // default: skip links
   }
 
   public async build(): Promise<InstanceData[]> {
@@ -44,18 +41,21 @@ export class SnapshotBuilder {
   private async walk(dir: string): Promise<void> {
     const entries = await fs.readdir(dir, { withFileTypes: true });
 
-    const files = entries.filter((entry) => entry.isFile());
-    const directories = entries.filter((entry) => entry.isDirectory());
+    const files: { name: string; fullPath: string }[] = [];
+    const directories: { name: string; fullPath: string }[] = [];
 
-    for (const entry of files) {
+    for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
-      if (entry.isSymbolicLink && entry.isSymbolicLink()) {
-        if (!this.skipSymlinks) {
-          continue;
-        }
-        log.debug(`Skipping symlinked file during snapshot: ${fullPath}`);
+      if (entry.isSymbolicLink()) {
+        log.debug(`Skipping symlink during snapshot: ${fullPath}`);
         continue;
       }
+      if (entry.isFile()) files.push({ name: entry.name, fullPath });
+      else if (entry.isDirectory()) directories.push({ name: entry.name, fullPath });
+    }
+
+    for (const entry of files) {
+      const { fullPath } = entry;
 
       if (isScriptFileName(entry.name)) {
         const relSegments = this.relativeSegments(fullPath);
@@ -93,14 +93,7 @@ export class SnapshotBuilder {
     }
 
     for (const entry of directories) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isSymbolicLink && entry.isSymbolicLink()) {
-        if (!this.skipSymlinks) {
-          continue;
-        }
-        log.debug(`Skipping symlinked directory during snapshot: ${fullPath}`);
-        continue;
-      }
+      const { fullPath } = entry;
 
       const relSegments = this.relativeSegments(fullPath);
       if (relSegments.length > 0) {

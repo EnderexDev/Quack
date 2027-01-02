@@ -20,6 +20,7 @@ import { ANALYTICS_KINDS, defaultAnalyticsBody } from "../cloud/analytics.js";
 import { RobloxHttpError } from "../cloud/http.js";
 import { counted, fmtCount, isRetryStatus, logClockOffMs, MEDIAN_MIN_SESSIONS, MEDIAN_SLICES, medianSlices, medianWindow, QUERY_MAX, unionSessions, rateWindows, relevantSessions, searchSessionLogs, SPAN_MAX_REQUESTS, SPAN_TOLERANCE, spanStarts, spanText, SESSION_SAMPLE_MAX, summarizeByVersion, TOTAL_CAP, versionColumn, WINDOW_DAYS_MAX, windowStart, windowStartHours, type LogLine, type PlaySession, type SpanKnown, type SpanStart, type VersionColumn, type VersionSummary } from "../cloud/observability.js";
 import { projectRoot, runAnalyze } from "../analyze/command.js";
+import { runTypes, type TypeReport } from "../types/check.js";
 import { projectFileOf, sourcemapFromProject } from "../analyze/project.js";
 import type { GameTree, SourcemapNode } from "../analyze/tree.js";
 import { buttonsCode, installCode, probeErrorLine, productionErrorAt, probeErrors, readCode, removeCode, requireCode, signature, type CollectedError } from "../analyze/probe.js";
@@ -97,6 +98,19 @@ interface Options {
   wait: boolean;
   /** restart-hub: replace the daemons too (each hands its tree to its successor) */
   daemons: boolean;
+  /** test --headless: in Studios with no window, on copies of --base, --workers at once */
+  headless: boolean;
+  /** test --engine: quack (default) or lune */
+  engine?: "quack" | "lune";
+  /** analyze --warnings and --linter */
+  warnings: boolean;
+  linter?: "quack" | "selene";
+  /** types --new */
+  onlyNew: boolean;
+  base?: string;
+  workers?: string;
+  memoryStores: boolean;
+  slotWait?: string;
   /** play: the worktrees to play (default: the folder you are in); several share one play */
   worktrees: string[];
   help: boolean;
@@ -243,6 +257,8 @@ interface Options {
   amount?: string;
   ttl?: string;
   sortKey?: string;
+  numericSortKey?: string;
+  stringSortKey?: string;
   etag?: string;
   noValues: boolean;
   incidents: boolean;
@@ -307,6 +323,15 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       yes: { type: "boolean", short: "y" },
       follow: { type: "boolean", short: "f" },
       connected: { type: "boolean" },
+      headless: { type: "boolean" },
+      engine: { type: "string" },
+      warnings: { type: "boolean" },
+      linter: { type: "string" },
+      new: { type: "boolean" },
+      base: { type: "string" },
+      workers: { type: "string" },
+      "memory-stores": { type: "boolean" },
+      "slot-wait": { type: "string" },
       fix: { type: "boolean" },
       idle: { type: "string" },
       timeout: { type: "string" },
@@ -441,6 +466,8 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       amount: { type: "string" },
       ttl: { type: "string" },
       "sort-key": { type: "string" },
+      "numeric-sort-key": { type: "string" },
+      "string-sort-key": { type: "string" },
       etag: { type: "string" },
       "no-values": { type: "boolean" },
       incidents: { type: "boolean" },
@@ -492,14 +519,25 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
     if (!Number.isFinite(value) || value < 0) throw new UsageError(`--${name} must be a number`);
     return value;
   };
+  if (values.engine !== undefined && values.engine !== "quack" && values.engine !== "lune") throw new UsageError("--engine is quack or lune");
+  if (values.linter !== undefined && values.linter !== "quack" && values.linter !== "selene") throw new UsageError("--linter is quack or selene");
   return {
     command: positionals[0],
     args: positionals.slice(1),
     options: {
+      engine: values.engine as "quack" | "lune" | undefined,
+      warnings: values.warnings === true,
+      linter: values.linter as "quack" | "selene" | undefined,
+      onlyNew: values.new === true,
       json: values.json === true,
       verbose: values.verbose === true,
       yes: values.yes === true,
       follow: values.follow === true,
+      headless: values.headless === true,
+      base: values.base,
+      workers: values.workers,
+      memoryStores: values["memory-stores"] === true,
+      slotWait: values["slot-wait"],
       connected: values.connected === true,
       fix: values.fix === true,
       idle: number("idle"),
@@ -635,6 +673,8 @@ function parse(full: string[]): { command?: string; args: string[]; options: Opt
       amount: values["amount"],
       ttl: values["ttl"],
       sortKey: values["sort-key"],
+      numericSortKey: values["numeric-sort-key"],
+      stringSortKey: values["string-sort-key"],
       etag: values["etag"],
       noValues: values["no-values"] === true,
       incidents: values.incidents === true,
@@ -700,7 +740,13 @@ See
   conflict <id> [place]     A conflict's saved disk version and the script as it is now
   choices                   Connections waiting for a choice (folder in use, second Studio, Set up)
   doctor                    Checks the hub, its build, the plugin and the registered folders
-  analyze [file...] [--path <folder>] [--json]   A static check of the synced Luau: Quack's
+  types [file...] [--new] [--path <folder>] [--json]   The type errors of the scripts named, or of
+                            the whole project, by Luau's own checker (luau-lsp, which Quack
+                            carries, with Roblox's types and the place's tree). The hub keeps it
+                            open: the first check takes seconds, the next ones milliseconds a
+                            file. --new leaves out the errors the files had at git's HEAD. Exit 1
+                            when it finds something
+  analyze [file...] [--path <folder>] [--warnings] [--linter quack|selene] [--json]   A static check of the synced Luau: Quack's
                             own parser and linter (a syntax error, an undefined variable, a
                             wrong argument count...), and what only Quack knows (the tree, which
                             module each require reaches): a module member that is not there
@@ -711,17 +757,42 @@ See
                             modules the text cannot tell. Files: only those reported (the whole
                             place is still read). Exit 1 when it finds something. In a Rojo
                             project (a project file, no sync folder) the tree comes from the
-                            project file
-  test [file...] [--path <folder>] [--filter <a,b>] [--timeout <s>] [--verbose] [--json]   Quack Test: the specs
-                            of the project's tests/ (next to sync/, never in the game) run in
-                            Lune against the place's tree, no Studio needed. A spec is a module
+                            project file. Warnings (a local that hides another, a global by a
+                            missing "local", names and values that do not match, a deprecated
+                            member) never fail it: listed for the files named, or with
+                            --warnings. --linter selene gives the installed selene's findings in
+                            place of Quack's linter's
+  test [file...] [--path <folder>] [--filter <a,b>] [--timeout <s>] [--engine quack|lune] [--verbose] [--json]   Quack Test: the specs
+                            of the project's tests/ (next to sync/, never in the game) run on
+                            Quack's engine against the place's tree, no Studio needed. A spec is a module
                             named *Spec.luau returning { ["name"] = function() ... end }, with
                             require("@quack/test").expect(x).toBe(y); tests/setup.luau runs first.
                             Files: spec files to run, or scripts (only the specs whose requires
                             reach them run). Lists what failed and what did not run outside
-                            Studio (a piece of Roblox Lune lacks, named), each with file:line;
+                            Studio (a piece of Roblox it lacks, named), each with file:line;
                             --verbose lists every test and its prints; --timeout is each test's
-                            limit (default 10 s). Exit 1 unless all passed
+                            limit (default 10 s). --engine lune runs them on Lune, the engine
+                            before Quack's own (QUACK_TEST_ENGINE=lune: always). Exit 1 unless
+                            all passed
+  test --headless [--base <file.rbxl>] [--workers <n>] [--memory-stores] [--slot-wait <s>]   The
+                            same specs in a real play, in Studios with no window (Windows, a
+                            Studio build with headless mode, signed in): real server, client,
+                            remotes and physics. Each Studio opens its own copy of --base (or of
+                            "base" in tests/headless.json) with the disk's scripts in it, HTTP
+                            and NextGenerationReplication off; the file is only read. A
+                            *Headless.luau spec runs only here, and a test in it may be
+                            { server = function(player) end, client = function(player) end }: each
+                            half on its side, with T.input.type / key / click in the client's.
+                            A spec that drives T.network runs over the real client and remotes, in
+                            a play with the game's own scripts off, as outside Studio.
+                            tests/setup.luau does not run. At most 8 Studios of small places or 3
+                            of large ones on the machine, all runs together ("size": "small" in
+                            tests/headless.json for a place between 1 and 5 MB); a run waits for
+                            a slot --slot-wait seconds (default 600). --memory-stores: DataStore,
+                            MemoryStore and Messaging in memory (a local file has none). A test
+                            past its limit is "timed out", a Studio that died "crashed", and the
+                            rest go on. Not here, use a play in Studio: several players,
+                            EditableImage, text sizes, Premium, looks, device sizes
   sourcemap [folder] [--out <file>]   A Rojo project's sourcemap.json from its project file, by
                             Quack's own reader (no rojo binary): the scripts' files, and the
                             nodes whose children the disk does not say all marked _quack.open
@@ -1137,12 +1208,21 @@ export async function runControl(argv: string[], ctx: ControlContext): Promise<n
     }
     if (error instanceof Timeout) return EXIT.timeout;
     if (error instanceof RobloxError && error.pending) return EXIT.timeout;
-    if (error instanceof UsageError) return EXIT.error;
     return EXIT.error;
   }
 }
 
 /** Official syncs the real games: a change there is the user's to make, never a script's by accident */
+function headlessOptions(options: Options): { base?: string; workers?: number; memoryStores: boolean; wait?: number } {
+  const whole = (name: string, raw: string | undefined, min: number) => {
+    if (raw === undefined) return undefined;
+    const value = Number(raw);
+    if (!raw.trim() || !Number.isInteger(value) || value < min) throw new UsageError(`--${name} must be a whole number, ${min} or more`);
+    return value;
+  };
+  return { base: options.base, workers: whole("workers", options.workers, 1), memoryStores: options.memoryStores, wait: whole("slot-wait", options.slotWait, 0) };
+}
+
 async function confirmOfficial(ctx: ControlContext, options: Options, what: string): Promise<void> {
   if (options.yes) return;
   if (!ctx.interactive) throw new UsageError(`${what} changes the Official hub (the real games): pass --yes to do it without a terminal.`);
@@ -1363,6 +1443,8 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
         root: options.path,
         files: [...args, ...(options.files ? options.files.split(",").map((f) => f.trim()).filter(Boolean) : [])],
         json: options.json,
+        warnings: options.warnings,
+        ...(options.linter ? { linter: options.linter } : {}),
         out: ctx.out,
         placeFolders: async () => ((await client.get("/api/state")).places as Place[]).map((p) => p.folder),
         // only a play already running is read: analyze never starts one
@@ -1376,16 +1458,38 @@ async function dispatch(command: string, args: string[], options: Options, ctx: 
           evalServer: (placeId, code, timeoutMs) => studio(ctx, { placeId, folder: "" }, "eval", { code, peer: "server", timeoutMs }, timeoutMs),
         },
       });
+    case "types":
+      return runTypes({
+        cwd: ctx.cwd,
+        root: options.path,
+        files: [...args, ...(options.files ? options.files.split(",").map((f) => f.trim()).filter(Boolean) : [])],
+        onlyNew: options.onlyNew,
+        json: options.json,
+        out: ctx.out,
+        // the hub keeps the checker open; no hub (or an older one): this process starts one
+        hub: async (body) => {
+          try {
+            return (await client.post("/api/types", { ...body }, 6 * 60_000)) as TypeReport;
+          } catch (error) {
+            if (error instanceof HubOffline || (error instanceof HubError && error.status === 404)) return null;
+            throw error;
+          }
+        },
+        placeFolders: async () => ((await client.get("/api/state")).places as Place[]).map((p) => p.folder),
+      });
     case "test":
+      if (!options.headless && (options.base !== undefined || options.workers !== undefined || options.memoryStores || options.slotWait !== undefined)) throw new UsageError("--base, --workers, --memory-stores and --slot-wait go with --headless");
       return runTestCommand({
         cwd: ctx.cwd,
         root: options.path,
         files: [...args, ...(options.files ? options.files.split(",").map((f) => f.trim()).filter(Boolean) : [])],
         filter: options.filter,
         testTimeout: options.timeout,
+        ...(options.engine ? { engine: options.engine } : {}),
         json: options.json,
         verbose: options.verbose,
         out: ctx.out,
+        ...(options.headless ? { headless: headlessOptions(options) } : {}),
         // the hub's process has the tree loaded already; no hub (or an older one): this process runs it
         hub: async (body) => {
           try {
@@ -1483,6 +1587,20 @@ async function aiClients(ctx: ControlContext, options: Options, connect: boolean
   return found.some((c) => c.problem) ? EXIT.error : EXIT.ok;
 }
 
+/** A command's answer: its JSON with --json, else its text */
+function printResult(ctx: ControlContext, options: Options, result: any, text: (result: any) => string): number {
+  ctx.out(options.json ? JSON.stringify(result, null, 2) : text(result));
+  return EXIT.ok;
+}
+
+/** --out: the picture an answer names copied where the user asked, and the answer names the copy */
+function copyOut(ctx: ControlContext, out: string, result: any): void {
+  const target = path.resolve(ctx.cwd, out);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.copyFileSync(result.file, target);
+  result.file = target;
+}
+
 function need(value: string | undefined, usage: string): string {
   if (!value) throw new UsageError(`usage: ${usage}`);
   return value;
@@ -1511,17 +1629,77 @@ function placeHoldingCwd(ctx: ControlContext, places: Place[]): Place | undefine
     .sort((a, b) => b.folder.length - a.folder.length)[0];
 }
 
-/** An id, a name or part of one; none: the place whose folder holds the cwd, or the only one */
+/** Whether a checkout of its own (a .git file or folder) lies between `folder` and the cwd below it */
+function nestedCheckout(folder: string, cwd: string): boolean {
+  const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const stop = norm(folder);
+  for (let dir = path.resolve(cwd); norm(dir) !== stop; ) {
+    if (fs.existsSync(path.join(dir, ".git"))) return true;
+    const up = path.dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+  return false;
+}
+
+/**
+ * What the cwd says about the place left out: the place whose folder holds it ("folder"), else the
+ * one place whose repository a git worktree in the cwd belongs to ("worktree"), or the several that
+ * share it. A worktree nested inside a synced checkout (.claude/worktrees/...) is a worktree, not
+ * that checkout's folder. `elsewhere`: the cwd is inside some git checkout (git asked, or a .git on
+ * the way up when git cannot answer) or some synced project (a sync/ folder or a project file), so
+ * the only place registered is not taken for it.
+ *
+ * One rule past the first line: when the cwd sits in a checkout whose repository could not be told
+ * (git missing, an error, the timeout, or a place's folder git could not read), no place is taken,
+ * neither the folder holding it nor the only one. In doubt, asking wins.
+ */
+async function placeOfCwd(ctx: ControlContext, places: Place[]): Promise<{ place?: Place; how?: "folder" | "worktree"; several?: Place[]; elsewhere: boolean }> {
+  const here = placeHoldingCwd(ctx, places);
+  if (here && !nestedCheckout(here.folder, ctx.cwd)) return { place: here, how: "folder", elsewhere: false };
+  const mine = await placesOfRepository(ctx.cwd, places, true);
+  // Not told: `here` set means a .git lies between its folder and the cwd, so the cwd is in a checkout
+  if (mine === undefined) return { elsewhere: here !== undefined || checkoutAbove(ctx.cwd) || projectRoot(ctx.cwd) !== null };
+  if (mine.length === 1) return { place: mine[0], how: here && mine[0] === here ? "folder" : "worktree", elsewhere: false };
+  if (mine.length > 1) return { several: mine, elsewhere: true };
+  // A repository told apart that no place syncs, inside the folder (a submodule): still the folder's
+  if (here) return { place: here, how: "folder", elsewhere: false };
+  return { elsewhere: true };
+}
+
+/** Whether the cwd or a folder above it holds a .git (a checkout), with no git needed */
+function checkoutAbove(cwd: string): boolean {
+  for (let dir = path.resolve(cwd); ; ) {
+    if (fs.existsSync(path.join(dir, ".git"))) return true;
+    const up = path.dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+}
+
+/**
+ * The place left out when the cwd named none: the only one registered, and only from a folder that
+ * belongs to nothing else (no git checkout, no other synced project)
+ */
+function placeLeftOut(ctx: ControlContext, places: Place[], pick: { several?: Place[]; elsewhere: boolean }): Place {
+  if (places.length === 0) throw new UsageError(`No place is registered with ${ctx.info.appName}.`);
+  if (pick.several) throw new UsageError(`More than one place syncs this repository; name one:\n${pick.several.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
+  if (places.length === 1 && !pick.elsewhere) return places[0];
+  throw new UsageError(`Which place? Name one, or run this inside its folder:\n${places.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
+}
+
+/**
+ * An id, a name or part of one; none: the place whose folder holds the cwd, else the one a git
+ * worktree in the cwd belongs to, else the only one registered (never from inside another repository)
+ */
 async function resolvePlace(ctx: ControlContext, query: string | undefined, state?: any): Promise<Place> {
   state ??= await ctx.client.get("/api/state");
   const places: Place[] = state.places;
   if (places.length === 0) throw new UsageError(`No place is registered with ${ctx.info.appName}.`);
   const list = () => places.map((p) => `  ${placeLabel(p)}`).join("\n");
   if (!query) {
-    const here = placeHoldingCwd(ctx, places);
-    if (here) return here;
-    if (places.length === 1) return places[0];
-    throw new UsageError(`Which place? Name one, or run this inside its folder:\n${list()}`);
+    const pick = await placeOfCwd(ctx, places);
+    return pick.place ?? placeLeftOut(ctx, places, pick);
   }
   const byId = places.find((p) => p.placeId === query);
   if (byId) return byId;
@@ -1905,21 +2083,93 @@ function table(header: string[], rows: string[][]): string {
   return [line(header), ...rows.map(line)].join("\n");
 }
 
+/** A folder's git repository (its common dir, shared by every worktree) and the root of its checkout */
+async function gitRepository(dir: string): Promise<{ common: string; top: string } | undefined> {
+  // No --path-format: a git older than 2.31 echoes it back as a line. --git-common-dir is then
+  // relative to `dir` in the main checkout (".git") and absolute in a worktree.
+  const out = await gitOut(dir, ["rev-parse", "--git-common-dir", "--show-toplevel"]);
+  const lines = out?.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (!lines || lines.length !== 2 || !lines[0] || !path.isAbsolute(lines[1])) return undefined;
+  return { common: realFolder(path.resolve(dir, lines[0])), top: realFolder(lines[1]) };
+}
+
+/**
+ * Variables that point git at a repository other than the one `-C` finds: git exports GIT_DIR and
+ * friends to its hooks and to `rebase --exec`, and a command run from one would otherwise see every
+ * folder as part of that repository
+ */
+const GIT_LOCATORS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"];
+
+/**
+ * git in `dir`: its output and exit code, or no exit code when git did not run to its end (missing,
+ * killed at the timeout); never blocks the event loop (the MCP server)
+ */
+async function gitRun(dir: string, args: string[]): Promise<{ out: string; exit?: number }> {
+  const { execFile } = await import("node:child_process");
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (GIT_LOCATORS.includes(key.toUpperCase())) delete env[key];
+  return new Promise((resolve) => {
+    execFile("git", ["-C", dir, ...args], { encoding: "utf8", windowsHide: true, timeout: 10_000, env }, (error, stdout) => {
+      if (!error) return resolve({ out: stdout, exit: 0 });
+      const code = (error as NodeJS.ErrnoException & { killed?: boolean }).code;
+      resolve({ out: stdout ?? "", exit: typeof code === "number" && !(error as { killed?: boolean }).killed ? code : undefined });
+    });
+  });
+}
+
+/** git's output in `dir`, or undefined when it fails */
+async function gitOut(dir: string, args: string[]): Promise<string | undefined> {
+  const r = await gitRun(dir, args);
+  return r.exit === 0 ? r.out : undefined;
+}
+
+/** A folder's real path (links and Windows 8.3 names undone), lowercased on Windows, for comparing */
+function realFolder(p: string): string {
+  let real = path.resolve(p);
+  try {
+    real = fs.realpathSync.native(real);
+  } catch {
+    // gone: compared as given
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
+/**
+ * The registered places whose folder belongs to the git repository holding `dir` (undefined: `dir`
+ * is in none). `trackedOnly` counts only a folder that is its checkout's root or that the checkout's
+ * HEAD tracks: a folder lying untracked inside some other repository would otherwise "belong" to it,
+ * and so would every worktree of that one. With `trackedOnly` it is also undefined when git could not
+ * answer for a place's folder that holds a checkout (git missing, an error, the timeout): that place
+ * might be of this repository, and in doubt the caller asks.
+ */
+async function placesOfRepository(dir: string, places: Place[], trackedOnly: boolean): Promise<Place[] | undefined> {
+  const mine = await gitRepository(dir);
+  if (!mine) return undefined;
+  let unsure = false;
+  const belongs = async (place: Place): Promise<boolean> => {
+    if (!fs.existsSync(place.folder)) return false;
+    const theirs = await gitRepository(place.folder);
+    if (!theirs) {
+      if (checkoutAbove(place.folder)) unsure = true;
+      return false;
+    }
+    if (theirs.common !== mine.common) return false;
+    if (!trackedOnly || theirs.top === realFolder(place.folder)) return true;
+    // exit 1: HEAD does not track the folder; anything else is no answer
+    const tracked = await gitRun(place.folder, ["rev-parse", "--verify", "-q", "HEAD:./"]);
+    if (tracked.exit !== 0 && tracked.exit !== 1) unsure = true;
+    return tracked.exit === 0;
+  };
+  const found = await Promise.all(places.map(belongs));
+  if (unsure && trackedOnly) return undefined;
+  return places.filter((_, i) => found[i]);
+}
+
 /** The place a worktree belongs to: the registered folder of the same git repository */
 async function placeOfWorktree(ctx: ControlContext, worktree: string): Promise<Place> {
-  const { execFileSync } = await import("node:child_process");
-  const common = (dir: string): string | undefined => {
-    try {
-      const out = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-      return process.platform === "win32" ? path.resolve(out).toLowerCase() : path.resolve(out);
-    } catch {
-      return undefined;
-    }
-  };
-  const mine = common(worktree);
-  if (!mine) throw new UsageError(`${worktree} is not inside a git repository. Run ${ctx.info.command} play inside a worktree, or pass -w <folder>.`);
   const state = await ctx.client.get("/api/state");
-  const matches = (state.places as Place[]).filter((p) => fs.existsSync(p.folder) && common(p.folder) === mine);
+  const matches = await placesOfRepository(worktree, state.places as Place[], false);
+  if (!matches) throw new UsageError(`${worktree} is not inside a git repository. Run ${ctx.info.command} play inside a worktree, or pass -w <folder>.`);
   if (matches.length === 1) return matches[0];
   if (matches.length === 0) throw new UsageError(`No place registered with ${ctx.info.appName} syncs a folder of this repository.`);
   throw new UsageError(`More than one place syncs this repository; name one:\n${matches.map((p) => `  ${placeLabel(p)}`).join("\n")}`);
@@ -1934,9 +2184,9 @@ async function play(ctx: ControlContext, options: Options, query: string | undef
   const several = list.length > 1;
   const place = query ? await resolvePlace(ctx, query) : await placeOfWorktree(ctx, worktree);
   // the branch's specs, with the branch's scripts, while the play swaps it in (one worktree)
-  const tests = several ? Promise.resolve("") : testsBeforePlay(ctx, place.placeId, worktree);
+  const tests = several ? { promise: Promise.resolve(""), cancel: () => {} } : testsBeforePlay(ctx, place.placeId, worktree);
   const said = async () => {
-    const warning = await afterPlay(tests);
+    const warning = await afterPlay(tests.promise, PLAY_TESTS_WAIT_MS, tests.cancel);
     if (warning) ctx.err(warning);
   };
   try {
@@ -2107,21 +2357,26 @@ async function runLuau(ctx: ControlContext, options: Options, command: string, q
  * play's own answer, "" when they all pass, the setting is off, there are no specs, or the hub
  * cannot run them. Never a reason not to play
  */
-function testsBeforePlay(ctx: ControlContext, placeId: string, folder?: string): Promise<string> {
-  return ctx.client
-    .post("/api/test", { feature: "play", placeId, ...(folder ? { folder } : {}) }, 5 * 60_000)
+function testsBeforePlay(ctx: ControlContext, placeId: string, folder?: string): { promise: Promise<string>; cancel: () => void } {
+  const controller = new AbortController();
+  const promise = ctx.client
+    .post("/api/test", { feature: "play", placeId, ...(folder ? { folder } : {}) }, 5 * 60_000, controller.signal)
     .then((answer: { disabled?: boolean; report?: TestReport }) => (answer?.report ? playText(answer.report) : ""))
     .catch(() => "");
+  return { promise, cancel: () => controller.abort() };
 }
 
 /** After the play is up, the specs get this much longer: a stuck spec never holds the play's answer */
 const PLAY_TESTS_WAIT_MS = 10_000;
 
 /** The warning, or a line saying the specs were still running once the play's answer waited enough */
-export function afterPlay(tests: Promise<string>, waitMs = PLAY_TESTS_WAIT_MS): Promise<string> {
+export function afterPlay(tests: Promise<string>, waitMs = PLAY_TESTS_WAIT_MS, onTimeout?: () => void): Promise<string> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<string>((resolve) => {
-    timer = setTimeout(() => resolve(`Quack Test was still running the specs ${Math.round(waitMs / 1000)} s after the play started: \`quack test\` runs them and waits.`), waitMs);
+    timer = setTimeout(() => {
+      onTimeout?.();
+      resolve(`Quack Test was still running the specs ${Math.round(waitMs / 1000)} s after the play started: \`quack test\` runs them and waits.`);
+    }, waitMs);
   });
   return Promise.race([tests, late]).finally(() => clearTimeout(timer));
 }
@@ -2131,9 +2386,15 @@ async function playtest(ctx: ControlContext, options: Options, action: string | 
   const place = await resolvePlace(ctx, query);
   const timeoutMs = options.timeout === undefined ? undefined : options.timeout * 1000;
   const players = action === "start" ? positiveInt(options.players, "players") : undefined;
-  const tests = action === "start" ? testsBeforePlay(ctx, place.placeId) : Promise.resolve("");
-  const result = await studio(ctx, place, "playtest", { action, ...(action === "start" ? { mode: options.run ? "run" : "play" } : {}), ...(players ? { players } : {}), ...(timeoutMs ? { timeoutMs } : {}) }, timeoutMs ?? (players ? 120_000 : 60_000));
-  const warning = await afterPlay(tests);
+  const tests = action === "start" ? testsBeforePlay(ctx, place.placeId) : { promise: Promise.resolve(""), cancel: () => {} };
+  let result: any;
+  try {
+    result = await studio(ctx, place, "playtest", { action, ...(action === "start" ? { mode: options.run ? "run" : "play" } : {}), ...(players ? { players } : {}), ...(timeoutMs ? { timeoutMs } : {}) }, timeoutMs ?? (players ? 120_000 : 60_000));
+  } catch (error) {
+    tests.cancel();
+    throw error;
+  }
+  const warning = await afterPlay(tests.promise, PLAY_TESTS_WAIT_MS, tests.cancel);
   if (options.json) {
     ctx.out(JSON.stringify(result, null, 2));
     if (warning) ctx.err(warning);
@@ -2183,12 +2444,7 @@ async function output(ctx: ControlContext, options: Options, query: string | und
 async function screenshot(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
   const place = await resolvePlace(ctx, query);
   const result = await studio(ctx, place, "screenshot", { focus: options.focus, width: positiveInt(options.width, "width") }, 40_000);
-  if (options.out) {
-    const target = path.resolve(ctx.cwd, options.out);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(result.file, target);
-    result.file = target;
-  }
+  if (options.out) copyOut(ctx, options.out, result);
   if (options.json) {
     ctx.out(JSON.stringify(result, null, 2));
     return EXIT.ok;
@@ -2246,12 +2502,7 @@ async function click(ctx: ControlContext, options: Options, args: string[]): Pro
   if (options.method !== undefined && !["auto", "input", "select"].includes(options.method)) throw new UsageError("--method must be auto, input or select");
   const place = await resolvePlace(ctx, args[1]);
   const result = await studio(ctx, place, "click", { path: target, method: options.method }, 20_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(clickSummary(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, clickSummary);
 }
 
 /**
@@ -2402,12 +2653,7 @@ async function gui(ctx: ControlContext, options: Options, args: string[]): Promi
   const target = options.path ?? positional;
   const place = await resolvePlace(ctx, positional === undefined ? args[0] : args[1]);
   const result = await studio(ctx, place, "gui", { path: target, depth: wholeOption(options.depth, "depth"), limit: positiveInt(options.limit, "limit"), hidden: options.hidden }, 20_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(guiText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, guiText);
 }
 
 function wholeOption(value: string | undefined, name: string): number | undefined {
@@ -2439,12 +2685,7 @@ async function mouse(ctx: ControlContext, options: Options, args: string[]): Pro
   if (options.space !== undefined && options.space !== "screen" && options.space !== "screenshot") throw new UsageError("--space must be screenshot or screen");
   const place = await resolvePlace(ctx, rest[0]);
   const result = await studio(ctx, place, "mouse", { x, y, path: options.path, action: options.action, button: options.button, space: options.space }, 15_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(mouseSummary(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, mouseSummary);
 }
 
 /** verify's answer: a line per script that differs, then the count */
@@ -2581,12 +2822,7 @@ async function perf(ctx: ControlContext, options: Options, query: string | undef
   if (options.peer !== undefined && options.peer !== "server" && options.peer !== "client") throw new UsageError("--peer must be server or client");
   const place = await resolvePlace(ctx, query);
   const result = await studio(ctx, place, "perf", { seconds, peer: options.peer }, seconds * 1000 + 20_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(perfText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, perfText);
 }
 
 async function logpoint(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
@@ -2637,12 +2873,7 @@ async function importRbxm(ctx: ControlContext, options: Options, args: string[])
   const paths = options.paths === undefined ? undefined : options.paths.split(",").map((p) => p.trim()).filter(Boolean);
   if (paths && !paths.length) throw new UsageError("--paths takes paths in the file, comma-separated: Workspace.MapA,StarterGui.Shop");
   const result = await studio(ctx, place, "importRbxm", { file, parent: options.parent, paths, scripts: options.scripts || undefined, list: options.list || undefined }, 130_000);
-  if (options.json) {
-    ctx.out(JSON.stringify(result, null, 2));
-    return EXIT.ok;
-  }
-  ctx.out(importText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, importText);
 }
 
 /** import's answer: what landed, what the file kept back, its scripts (or, with --list, the file read) */
@@ -2692,9 +2923,7 @@ async function inspectInstance(ctx: ControlContext, options: Options, args: stri
   const target = need(args[0], "inspect <path> [place]");
   const place = await resolvePlace(ctx, args[1]);
   const result = await studio(ctx, place, "inspect", { path: target, peer: options.peer, all: options.all, hidden: options.hidden }, 20_000);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(inspectText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, inspectText);
 }
 
 async function setProperties(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
@@ -2782,10 +3011,10 @@ async function devices(ctx: ControlContext, options: Options, query: string | un
 async function profile(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
   const action = need(args[0], "profile save|restore [name] [place] | profile list [place]");
   if (!["save", "restore", "list"].includes(action)) throw new UsageError("profile save|restore [name] [place] | profile list [place]");
-  // profile save [name] [place]: one argument is the name when no place answers to it
-  let name = action === "list" ? undefined : args[1];
-  let query = action === "list" ? args[1] : args[2];
-  if (name !== undefined && query === undefined && (await resolvePlace(ctx, name).then(() => true, () => false))) {
+  // --name=<name> leaves the positional to the place (unambiguous even when name matches a place substring)
+  let name = action === "list" ? undefined : (options.name ?? args[1]);
+  let query = action === "list" ? args[1] : (options.name !== undefined ? args[1] : args[2]);
+  if (options.name === undefined && name !== undefined && query === undefined && (await resolvePlace(ctx, name).then(() => true, () => false))) {
     query = name;
     name = undefined;
   }
@@ -2809,8 +3038,7 @@ async function findInstances(ctx: ControlContext, options: Options, query: strin
     name: options.name, className: options.class, under: options.under, ...(limit ? { limit } : {}),
     peer: options.peer, ...attribute, tag: options.tag, ...(options.exact ? { exact: true } : {}),
   }, 30_000);
-  ctx.out(options.json ? JSON.stringify(result, null, 2) : findText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, findText);
 }
 
 /** find's answer: one line an instance, then how many and where they were looked for */
@@ -2840,8 +3068,7 @@ async function move(ctx: ControlContext, options: Options, args: string[]): Prom
     ...(position ? { position } : { path: target }),
     mode: options.mode, peer: options.peer, timeoutMs, radius: numberOption(options.radius, "radius"),
   }, timeoutMs + 30_000);
-  ctx.out(options.json ? JSON.stringify(result, null, 2) : moveText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, moveText);
 }
 
 export function moveText(r: any): string {
@@ -2916,12 +3143,7 @@ async function record(ctx: ControlContext, options: Options, query: string | und
   // The frames are read after the capture: ~0.1 s each in PA, more in a big place
   const timeoutMs = span * 1000 + 180_000;
   const result = await studio(ctx, place, "record", { seconds: span, fps, ...(width ? { width } : {}), timeoutMs }, timeoutMs);
-  if (options.out) {
-    const target = path.resolve(ctx.cwd, options.out);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(result.file, target);
-    result.file = target;
-  }
+  if (options.out) copyOut(ctx, options.out, result);
   if (options.json) {
     ctx.out(JSON.stringify(result, null, 2));
     return EXIT.ok;
@@ -3315,7 +3537,8 @@ async function analyticsCommand(ctx: ControlContext, options: Options, args: str
       return EXIT.ok;
     }
     if (options.id !== undefined) {
-      const r = await cloudCall(ctx, "insights.detail", { universeId, id: options.id });
+      if (!options.id.trim()) throw new UsageError("--id must be a non-empty insight id");
+      const r = await cloudCall(ctx, "insights.detail", { universeId, id: options.id.trim() });
       print(r, () => JSON.stringify(r.insight, null, 2));
       return EXIT.ok;
     }
@@ -3525,22 +3748,30 @@ function folderPlaceStamp(from: string): { root?: string; placeId?: number; why?
 
 /**
  * The place a live-game read is about, and how it was picked: the one named (a number as is,
- * registered or not); else the registered place whose folder holds the cwd; else, for a read
- * (`stamp`), the place the cwd's synced folder is stamped with (a folder another hub syncs); else
- * the only registered place
+ * registered or not); else the registered place whose folder (or a git worktree of it) holds the cwd;
+ * else, for a read (`stamp`), the place the cwd's synced folder is stamped with (a folder another hub
+ * syncs); else the only registered place, unless the cwd is in another git repository
  */
-async function targetPlace(ctx: ControlContext, query: string | undefined, stamp: boolean): Promise<{ placeId: string; place?: Place; how: "named" | "folder" | "stamp" | "only" }> {
+async function targetPlace(ctx: ControlContext, query: string | undefined, stamp: boolean): Promise<{ placeId: string; place?: Place; how: "named" | "folder" | "worktree" | "stamp" | "only" }> {
   if (query && /^\d+$/.test(query)) return { placeId: query, place: await resolvePlace(ctx, query).catch(() => undefined), how: "named" };
   if (query) {
     const place = await resolvePlace(ctx, query);
     return { placeId: place.placeId, place, how: "named" };
   }
   const state = await ctx.client.get("/api/state");
-  const here = placeHoldingCwd(ctx, state.places ?? []);
-  if (here) return { placeId: here.placeId, place: here, how: "folder" };
-  const stamped = stamp ? folderPlaceStamp(ctx.cwd).placeId : undefined;
-  if (stamped !== undefined) return { placeId: String(stamped), how: "stamp" };
-  const only = await resolvePlace(ctx, undefined, state);
+  const places: Place[] = state.places ?? [];
+  // A registered folder holding the cwd first, then the cwd's own stamp (a folder another hub syncs,
+  // even a worktree of a repository this hub syncs too), and only then the repository. A stamp found
+  // above a checkout nested in between (.claude/worktrees/...) is the outer checkout's, not the cwd's.
+  const here = placeHoldingCwd(ctx, places);
+  if (here && !nestedCheckout(here.folder, ctx.cwd)) return { placeId: here.placeId, place: here, how: "folder" };
+  if (stamp) {
+    const stamped = folderPlaceStamp(ctx.cwd);
+    if (stamped.placeId !== undefined && !(stamped.root && nestedCheckout(stamped.root, ctx.cwd))) return { placeId: String(stamped.placeId), how: "stamp" };
+  }
+  const pick = await placeOfCwd(ctx, places);
+  if (pick.place) return { placeId: pick.place.placeId, place: pick.place, how: pick.how ?? "folder" };
+  const only = placeLeftOut(ctx, places, pick);
   return { placeId: only.placeId, place: only, how: "only" };
 }
 
@@ -3993,7 +4224,8 @@ function uptimeText(s: unknown): string {
  */
 async function crashDumpsCommand(ctx: ControlContext, options: Options, query: string | undefined): Promise<number> {
   if (options.dump !== undefined) {
-    const r = await cloudCall(ctx, "crashDumps.get", { dumpId: options.dump });
+    if (!options.dump.trim()) throw new UsageError("--dump must be a non-empty dump id");
+    const r = await cloudCall(ctx, "crashDumps.get", { dumpId: options.dump.trim() });
     if (options.out !== undefined) {
       const file = path.resolve(ctx.cwd, options.out);
       fs.writeFileSync(file, JSON.stringify(r.dump, null, 2));
@@ -4215,10 +4447,7 @@ async function asset(ctx: ControlContext, options: Options, args: string[]): Pro
       const result: Record<string, unknown> = await assetThumbnail(rbx(ctx), { id: need(args[1], "asset thumbnail <id> [--size 150x150|420x420|768x432] [--out <file.png>]"), size: options.size });
       if (options.out) {
         if (!/\.png$/i.test(options.out)) throw new UsageError("--out must be a .png file");
-        const target = path.resolve(ctx.cwd, options.out);
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.copyFileSync(String(result.file), target);
-        result.file = target;
+        copyOut(ctx, options.out, result);
       }
       print(result, () => `Thumbnail of asset ${result.assetId} (${result.size}), ${Math.round(Number(result.bytes) / 1024)} KB PNG:\n${result.file}`);
       return EXIT.ok;
@@ -4312,8 +4541,6 @@ export function previewText(r: any): string {
   if (r.sounds?.length) lines.push(`Sounds (${r.sounds.length}): ${r.sounds.slice(0, 10).map((s: any) => `${s.path} ${s.soundId}`).join(", ")}${r.sounds.length > 10 ? ", ..." : ""}`);
   lines.push("Tree:");
   for (const n of r.nodes ?? []) lines.push(`  ${"  ".repeat(n.d)}${n.n} [${n.c}]${n.more ? ` +${n.more} inside` : ""}`);
-  if (r.earlierCaptureLeftOut) lines.push("(frames of an earlier capture still in the profiler's buffer were left out)");
-  if (r.idleLeftOut) lines.push(`(${r.idleLeftOut} idle scope(s) left out: a thread waiting for work; --include-idle keeps them)`);
   if (r.truncated) lines.push(`  (stopped at ${r.nodes.length} objects)`);
   return lines.join("\n");
 }
@@ -4331,9 +4558,7 @@ async function memory(ctx: ControlContext, options: Options, query: string | und
   const place = await resolvePlace(ctx, query);
   const tags = options.tags === undefined ? undefined : options.tags.split(",").map((t) => t.trim()).filter(Boolean);
   const result = await studio(ctx, place, "memory", { peer: options.peer, ...(tags?.length ? { tags } : {}) }, 20_000);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(memoryText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, memoryText);
 }
 
 export function memoryText(result: any): string {
@@ -4362,9 +4587,7 @@ async function profiler(ctx: ControlContext, options: Options, query: string | u
     filter: options.filter, includeNative: options.native, includePlugin: options.plugin, ...(options.out ? { out: path.resolve(ctx.cwd, options.out) } : {}),
     timeoutMs: durationMs + 30_000,
   }, durationMs + 30_000);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(profilerText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, profilerText);
 }
 
 export function profilerText(r: any): string {
@@ -4587,10 +4810,21 @@ function vectorOption(value: string | undefined, name: string): number[] | undef
  * id, or a PNG that is uploaded first as a Decal (the same file is never uploaded twice).
  */
 async function generate(ctx: ControlContext, options: Options, args: string[]): Promise<number> {
-  // --text=<prompt> leaves the one positional to the place (what the MCP sends)
-  const prompt = options.text ?? args[0];
+  // --text=<prompt> (or empty --text= for image-only from MCP) leaves args[0] to the place
+  let prompt: string | undefined;
+  let query: string | undefined;
+  if (options.text !== undefined) {
+    prompt = options.text.trim() || undefined;
+    query = args[0];
+  } else if (options.image !== undefined && args.length === 1 && (await resolvePlace(ctx, args[0]).then(() => true, () => false))) {
+    prompt = undefined;
+    query = args[0];
+  } else {
+    prompt = args[0];
+    query = args[1];
+  }
   if (!prompt && !options.image) throw new UsageError(`usage: ${GENERATE_USAGE}`);
-  const place = await resolvePlace(ctx, options.text !== undefined ? args[0] : args[1]);
+  const place = await resolvePlace(ctx, query);
   let imageAssetId: string | undefined;
   if (options.image !== undefined) {
     if (/^\d+$/.test(options.image)) imageAssetId = options.image;
@@ -4625,9 +4859,7 @@ async function generate(ctx: ControlContext, options: Options, args: string[]): 
     groups: options.groups?.split(",").map((g) => g.trim()).filter(Boolean),
     timeoutMs,
   }, timeoutMs);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(generateText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, generateText);
 }
 
 export function generateText(r: any): string {
@@ -4650,9 +4882,7 @@ async function micro(ctx: ControlContext, options: Options, query: string | unde
     focus: options.mode, sort: options.sort, filter: options.filter, includeGpu: options.gpu, includeIdle: options.includeIdle, keep: options.keep,
     ...(options.out ? { out: path.resolve(ctx.cwd, options.out) } : {}), timeoutMs,
   }, timeoutMs);
-  if (options.json) ctx.out(JSON.stringify(result, null, 2));
-  else ctx.out(microText(result));
-  return EXIT.ok;
+  return printResult(ctx, options, result, microText);
 }
 
 export function microText(r: any): string {
@@ -4666,6 +4896,8 @@ export function microText(r: any): string {
   if (!r.timers?.length) lines.push("  (no scope matched)");
   if (r.groups?.length) lines.push(`Groups, self ms a frame: ${r.groups.slice(0, 10).map((g: any) => `${g.name} ${g.selfMsPerFrame} (${g.pct}%)`).join(", ")}`);
   if (r.threads?.length) lines.push(`Threads, busy ms a frame: ${r.threads.slice(0, 8).map((t: any) => `${t.name} ${t.busyMsPerFrame}`).join(", ")}`);
+  if (r.earlierCaptureLeftOut) lines.push("(frames of an earlier capture still in the profiler's buffer were left out)");
+  if (r.idleLeftOut) lines.push(`(${r.idleLeftOut} idle scope(s) left out: a thread waiting for work; --include-idle keeps them)`);
   if (r.truncated) lines.push(`(stopped after ${r.steps} log entries: fewer --frames reads all of them)`);
   if (r.note) lines.push(`(${r.note})`);
   if (r.profilerLeftOn) lines.push("(the MicroProfiler was left on)");
@@ -4697,6 +4929,7 @@ async function universeTarget(ctx: ControlContext, options: Options, query: stri
   const from = {
     named: "",
     folder: ", this folder's place",
+    worktree: ", the place this git worktree's repository syncs",
     stamp: `, this folder's place (from its sourcemap.json: not registered with ${ctx.info.appName})`,
     only: `, the only place registered with ${ctx.info.appName}`,
   }[how];
@@ -4746,7 +4979,7 @@ async function datastoreCommand(ctx: ControlContext, options: Options, args: str
     keys: ["dsKeys", { ...common, prefix: options.prefix, allScopes: options.allScopes, limit: positiveInt(options.limit, "limit"), cursor: options.cursor }],
     get: ["dsGet", { ...common, fields: options.fields, version: options.version, ...(options.out ? { out: path.resolve(ctx.cwd, options.out) } : {}) }],
     versions: ["dsVersions", { ...common, start: options.start, end: options.end, limit: positiveInt(options.limit, "limit"), oldestFirst: options.oldestFirst, cursor: options.cursor }],
-    set: ["dsSet", { ...common, value: action === "set" ? valueOption(ctx, options) : undefined }],
+    set: ["dsSet", { ...common, value: action === "set" ? valueOption(ctx, options) : undefined, parsed: true }],
     increment: ["dsIncrement", { ...common, by: options.by === undefined ? undefined : Number(options.by) }],
     delete: ["dsDelete", common],
   };
@@ -5044,10 +5277,17 @@ async function placeOfFolder(ctx: ControlContext, query: string | undefined, roo
   return inside ?? (await placeOfWorktree(ctx, root));
 }
 
-/** The publish command, as a child with the terminal: a .cmd or .bat needs cmd.exe on Windows */
-function spawnCommand(argv: string[], env: Record<string, string>): { exit: Promise<number>; kill: () => void } {
+/** One argument of a cmd.exe line: quoted when it holds a space or a character cmd reads as its own */
+const cmdQuoted = (arg: string) => (arg !== "" && !/[\s"&|<>^()%!,;=]/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`);
+
+/**
+ * The publish command, as a child with the terminal: a .cmd or .bat needs cmd.exe on Windows. The
+ * whole line goes in one more pair of quotes: cmd /s strips that pair, where without it the first
+ * and the last quote of the line went, and a path with a space broke at the space
+ */
+export function spawnCommand(argv: string[], env: Record<string, string>): { exit: Promise<number>; kill: () => void } {
   const viaCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(argv[0]);
-  const child = spawn(viaCmd ? "cmd.exe" : argv[0], viaCmd ? ["/d", "/c", ...argv] : argv.slice(1), { stdio: "inherit", env: { ...process.env, ...env } });
+  const child = spawn(viaCmd ? "cmd.exe" : argv[0], viaCmd ? ["/d", "/s", "/c", `"${argv.map(cmdQuoted).join(" ")}"`] : argv.slice(1), { stdio: "inherit", windowsVerbatimArguments: viaCmd, env: { ...process.env, ...env } });
   const exit = new Promise<number>((resolve) => {
     child.once("error", (error) => {
       process.stderr.write(`could not start ${argv[0]}: ${error.message}\n`);

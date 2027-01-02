@@ -2,34 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocket } from "ws";
+import { freePort, wait, waitFor as waitUpTo } from "./helpers.js";
 import { removeDir } from "./removeDir.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..");
 const version = JSON.parse(fs.readFileSync(path.join(repo, "package.json"), "utf8")).version;
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitFor(check: () => boolean, ms = 30000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await wait(100);
-  }
-}
+const waitFor = (check: () => boolean, ms = 30000) => waitUpTo(check, ms, 100);
 
 test("the bundled hub the app ships syncs a Studio with one daemon, away from dist/", { timeout: 120000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-bundle-"));
@@ -44,11 +27,12 @@ test("the bundled hub the app ships syncs a Studio with one daemon, away from di
   // The bundle stands alone: nothing from dist/ or node_modules next to it
   // (watcher.node, the backstop watcher, only where the app ships: Windows x64)
   const shipsWatcher = process.platform === "win32" && process.arch === "x64";
-  // and Quack Test's engine: the pinned Lune and the runtime's Luau files, flat (the app's
+  // and Quack Test's engine, the pinned Lune, the type checker with its definitions, and the runtime's Luau files, flat (the app's
   // resources glob takes only the folder's own files)
   const runtime = fs.readdirSync(path.join(repo, "src", "quacktest", "runtime")).map((n) => `quacktest-${n}`);
-  const lune = process.platform === "win32" ? "lune.exe" : "lune";
-  assert.deepEqual(fs.readdirSync(bundleDir).sort(), ["BUILD", "DAEMON_BUILD", "VERSION", "analysis-worker.mjs", "cli.mjs", "daemon.mjs", "guard.mjs", "hub.mjs", "review.mjs", lune, ...runtime, ...(shipsWatcher ? ["watcher.node"] : [])].sort());
+  const exe = (name: string) => (process.platform === "win32" ? `${name}.exe` : name);
+  const lune = exe("lune");
+  assert.deepEqual(fs.readdirSync(bundleDir).sort(), ["BUILD", "DAEMON_BUILD", "VERSION", "analysis-worker.mjs", "cli.mjs", "daemon.mjs", "guard.mjs", "hub.mjs", "review.mjs", lune, exe("quack-engine"), exe("luau-lsp"), "globalTypes.d.luau", ...runtime, ...(shipsWatcher ? ["watcher.node"] : [])].sort());
   assert.ok(fs.readFileSync(path.join(bundleDir, lune)).equals(fs.readFileSync(path.join(repo, "vendor", "lune", "0.11.1", lune))), "the checked download ships as is");
   // The app loads the watcher binary the unbundled daemon (and so every test) loads, byte for
   // byte; backstop.test.ts pins which file that is

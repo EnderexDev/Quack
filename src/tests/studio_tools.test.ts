@@ -1,4 +1,3 @@
-import test from "node:test";
 import { numbersOnly } from "../util/luauNumbers.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -14,19 +13,15 @@ import { importText } from "../control/commands.js";
 import { encodeGif, lzw } from "../util/gif.js";
 import { encodePng, halve, sheet } from "../util/png.js";
 import { readRoblox } from "../util/rbxl.js";
+import { wait, waitFor as waitUpTo } from "./helpers.js";
 import { buildRoblox, chunk as rbxChunk, samplePlace } from "./rbxlFixture.js";
+import { sideBySide } from "./sideBySide.js";
+
+const test = sideBySide("studio tools", 4);
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const version = JSON.parse(fs.readFileSync(path.join(here, "..", "..", "package.json"), "utf8")).version;
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-async function waitFor(check: () => boolean, ms = 5000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await wait(20);
-  }
-}
+const waitFor = (check: () => boolean, ms = 5000) => waitUpTo(check, ms, 20);
 
 /** A daemon's IPC server with its Studio tools, as index.ts wires them */
 async function daemon(options: { preludeDir?: string } = {}) {
@@ -83,12 +78,23 @@ async function editStudio(url: string, handler: Handler, seen?: any[]): Promise<
 }
 
 /** A play peer's /studio-output socket; `hello` false is a plugin from before the tools */
-async function playPeer(url: string, source: "server" | "client", handler: Handler, options: { hello?: boolean; log?: boolean } = {}): Promise<WebSocket> {
+async function playPeer(url: string, source: "server" | "client", handler: Handler, options: { hello?: boolean; log?: boolean; player?: string } = {}): Promise<WebSocket> {
   const ws = new WebSocket(`${url}/studio-output`);
   answer(ws, handler);
   await new Promise<void>((resolve) => ws.once("open", () => resolve()));
-  if (options.hello !== false) ws.send(JSON.stringify({ type: "peerHello", source, log: options.log === true }));
+  if (options.hello !== false) ws.send(JSON.stringify({ type: "peerHello", source, log: options.log === true, player: options.player }));
   return ws;
+}
+
+/** A play's server and client; the server's stop is EndTest: the peers go, edit mode comes back a moment later */
+async function startPeers(url: string, peers: WebSocket[], editModeBack: () => void): Promise<void> {
+  peers.push(await playPeer(url, "server", (tool) => {
+    if (tool !== "stop") return {};
+    setTimeout(() => peers.splice(0).forEach((p) => p.close()), 50);
+    setTimeout(editModeBack, 200);
+    return { stopping: true };
+  }));
+  peers.push(await playPeer(url, "client", () => ({})));
 }
 
 const output = (source: "server" | "client", message: string, messageType = "MessageOutput") =>
@@ -183,7 +189,7 @@ test("an exec that times out names the cause: an edit-mode plugin that never ans
   }
 });
 
-test("a play socket that never says hello is an older plugin, and a peer leaving fails its call at once", { timeout: 20000 }, async () => {
+test.alone("a play socket that never says hello is an older plugin, and a peer leaving fails its call at once", { timeout: 20000 }, async () => {
   const d = await daemon();
   try {
     const edit = await editStudio(d.url, () => ({}));
@@ -324,22 +330,12 @@ test("playtest start returns once the play's peers said hello; stop once they le
   try {
     let editMode = true;
     const peers: WebSocket[] = [];
-    const startPeers = async () => {
-      peers.push(await playPeer(d.url, "server", (tool) => {
-        if (tool !== "stop") return {};
-        // EndTest: the peers go, edit mode comes back a moment later
-        setTimeout(() => peers.splice(0).forEach((p) => p.close()), 50);
-        setTimeout(() => (editMode = true), 200);
-        return { stopping: true };
-      }));
-      peers.push(await playPeer(d.url, "client", () => ({})));
-    };
     const edit = await editStudio(d.url, (tool) => {
       if (tool === "playState") return { editModeActive: editMode };
       if (tool === "playStart") {
         if (!editMode) throw new Error("a play is already running: stop it first");
         editMode = false;
-        setTimeout(() => void startPeers(), 150);
+        setTimeout(() => void startPeers(d.url, peers, () => (editMode = true)), 150);
         return { mode: "play" };
       }
       throw new Error(`unexpected ${tool}`);
@@ -374,20 +370,12 @@ test("playtest status names who started the play through Quack's tools; a play s
   try {
     let editMode = true;
     const peers: WebSocket[] = [];
-    const startPeers = async () => {
-      peers.push(await playPeer(d.url, "server", (tool) => {
-        if (tool !== "stop") return {};
-        setTimeout(() => peers.splice(0).forEach((p) => p.close()), 50);
-        setTimeout(() => (editMode = true), 200);
-        return { stopping: true };
-      }));
-      peers.push(await playPeer(d.url, "client", () => ({})));
-    };
+    const comeUp = () => startPeers(d.url, peers, () => (editMode = true));
     const edit = await editStudio(d.url, (tool) => {
       if (tool === "playState") return { editModeActive: editMode };
       if (tool === "playStart") {
         editMode = false;
-        setTimeout(() => void startPeers(), 50);
+        setTimeout(() => void comeUp(), 50);
         return { mode: "play" };
       }
       throw new Error(`unexpected ${tool}`);
@@ -398,7 +386,7 @@ test("playtest status names who started the play through Quack's tools; a play s
     assert.equal(((await d.tools.call("playtest", { action: "status" })) as any).startedBy, undefined, "stopped: nobody's");
     // Studio's own Play button: the play comes up with no tool asking
     editMode = false;
-    await startPeers();
+    await comeUp();
     await waitFor(() => d.ipc.playSockets() === 2);
     const byHand: any = await d.tools.call("playtest", { action: "status" });
     assert.equal(byHand.playing, true);
@@ -407,7 +395,7 @@ test("playtest status names who started the play through Quack's tools; a play s
     // A worktree play (quack play) is the daemon's own
     d.tools.expectPlay("play");
     editMode = false;
-    await startPeers();
+    await comeUp();
     await waitFor(() => d.ipc.playSockets() === 2);
     assert.equal(((await d.tools.call("playtest", { action: "status" })) as any).startedBy, "play");
     await d.tools.call("playtest", { action: "stop" });
@@ -634,7 +622,7 @@ test("click: the play client gets the button's path and the method, refusals nam
   }
 });
 
-test("wait_for: code is retried until it turns truthy, errors count as not yet, the deadline answers the last try", { timeout: 20000 }, async () => {
+test.alone("wait_for: code is retried until it turns truthy, errors count as not yet, the deadline answers the last try", { timeout: 20000 }, async () => {
   const d = await daemon();
   try {
     const edit = await editStudio(d.url, () => ({}));
@@ -658,6 +646,13 @@ test("wait_for: code is retried until it turns truthy, errors count as not yet, 
     // An expression gets a return; the code's first line stays line 1
     assert.match(codes[0], /^local __quack_w = table\.pack\(\(function\(\) return workspace:FindFirstChild\('Boss'\)\nend\)\(\)\)/);
     assert.equal(StudioTools.truthyCode("local b = workspace.Boss\nreturn b").split("\n")[1], "return b", "code that returns is left as it is");
+    // A `return` inside a callback or a string is not the code's own: still an expression
+    for (const expression of ["table.find(t, function(x) return x end) ~= nil", 'workspace:FindFirstChild("return")', "any(list, function(v)\n\treturn v.Ready\nend) -- return when ready"]) {
+      assert.ok(StudioTools.truthyCode(expression).includes(`(function() return ${expression}\nend)`), expression);
+    }
+    for (const body of ["if x then return true end return false", "return x", "local function f() return 1 end\nreturn f() == 1"]) {
+      assert.ok(StudioTools.truthyCode(body).includes(`(function() ${body}\nend)`), body);
+    }
 
     // Never truthy: the deadline answers with the last value
     const started = Date.now();
@@ -687,7 +682,7 @@ test("wait_for: code is retried until it turns truthy, errors count as not yet, 
   }
 });
 
-test("wait_for: a pattern wakes on the output line itself, and a cursor reaches lines from before the call", { timeout: 20000 }, async () => {
+test.alone("wait_for: a pattern wakes on the output line itself, and a cursor reaches lines from before the call", { timeout: 20000 }, async () => {
   const d = await daemon();
   try {
     const edit = await editStudio(d.url, () => ({}));
@@ -1482,13 +1477,7 @@ test("multiplayer: each client says its player, a call with player goes to that 
       editSeen.push({ tool, args });
       return tool === "playStart" ? { mode: "multiplayer" } : {};
     });
-    const client = async (name: string | undefined) => {
-      const ws = new WebSocket(`${d.url}/studio-output`);
-      answer(ws, () => ({ ok: true, values: [name ?? "nameless"], output: [] }));
-      await new Promise<void>((resolve) => ws.once("open", () => resolve()));
-      ws.send(JSON.stringify({ type: "peerHello", source: "client", log: false, ...(name ? { player: name } : {}) }));
-      return ws;
-    };
+    const client = (name: string | undefined) => playPeer(d.url, "client", () => ({ ok: true, values: [name ?? "nameless"], output: [] }), { player: name });
     const starting = d.tools.call("playtest", { action: "start", players: 2 });
     await waitFor(() => editSeen.some((m) => m.tool === "playStart"));
     assert.deepEqual(editSeen.find((m) => m.tool === "playStart").args, { mode: "play", players: 2 });
@@ -1655,7 +1644,7 @@ test("devices: the simulator goes to each device, a screenshot of each, one pict
   }
 });
 
-test("profile: save runs the prelude's __quackSaveProfile and keeps its JSON, restore sends it back; without the functions it says what to add", { timeout: 20000 }, async () => {
+test.alone("profile: save runs the prelude's __quackSaveProfile and keeps its JSON, restore sends it back; without the functions it says what to add", { timeout: 20000 }, async () => {
   const preludeDir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-profile-"));
   const d = await daemon({ preludeDir });
   try {
@@ -1684,7 +1673,7 @@ test("profile: save runs the prelude's __quackSaveProfile and keeps its JSON, re
   }
 });
 
-test("profile: a restore too big for one Source goes in pieces under 200 000 characters, joined in _G and cleared after", { timeout: 30000 }, async () => {
+test.alone("profile: a restore too big for one Source goes in pieces under 200 000 characters, joined in _G and cleared after", { timeout: 30000 }, async () => {
   const preludeDir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-profile-big-"));
   const prelude = "local function __quackSaveProfile(p) return {} end\nlocal function __quackRestoreProfile(p, d) end\n";
   fs.writeFileSync(path.join(preludeDir, "server.luau"), prelude);
@@ -1999,13 +1988,7 @@ test("move in a multiplayer test: the hand-off goes to the owner's own client", 
       serverSeen.push(args);
       return { handOff: "client", owner: args.player ?? "Player2", player: args.player ?? "Player2" };
     });
-    const client = async (name: string) => {
-      const ws = new WebSocket(`${d.url}/studio-output`);
-      answer(ws, () => ({ how: "teleport", player: name, goal: [0, 0, 0], from: [0, 0, 0], at: [0, 0, 0], distanceLeft: 0, stopped: "teleported", arrived: true }));
-      await new Promise<void>((resolve) => ws.once("open", () => resolve()));
-      ws.send(JSON.stringify({ type: "peerHello", source: "client", log: false, player: name }));
-      return ws;
-    };
+    const client = (name: string) => playPeer(d.url, "client", () => ({ how: "teleport", player: name, goal: [0, 0, 0], from: [0, 0, 0], at: [0, 0, 0], distanceLeft: 0, stopped: "teleported", arrived: true }), { player: name });
     const one = await client("Player1");
     const two = await client("Player2");
     await waitFor(() => d.ipc.playPeers().players?.length === 2 && d.ipc.playPeers().server === "ready");

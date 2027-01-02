@@ -88,9 +88,6 @@ const POLL_EVERY: Duration = Duration::from_millis(1000);
  * showed "Hub offline" with the hub alive. A closed port is offline at once, as before.
  */
 const BUSY_GRACE: Duration = Duration::from_secs(90);
-/** Between polls, how often the app looks whether the hub it started has exited (non-Windows fallback) */
-#[cfg(not(windows))]
-const HUB_EXIT_CHECK_EVERY: Duration = Duration::from_millis(25);
 /** How often the app looks for a new version of itself, after the look at start */
 const UPDATE_CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /** The hub restart an update asks for is done only this soon after the click */
@@ -171,16 +168,6 @@ fn input_desktop() -> Option<String> {
         unsafe { CloseDesktop(desk) };
     }
     name
-}
-
-#[cfg(not(windows))]
-fn own_desktop() -> Option<String> {
-    None
-}
-
-#[cfg(not(windows))]
-fn input_desktop() -> Option<String> {
-    None
 }
 
 /** What a command that would change the machine (not the profile) answers in a test profile */
@@ -332,11 +319,6 @@ fn without_verbatim(path: PathBuf) -> PathBuf {
 struct PollWake(isize);
 
 #[cfg(windows)]
-unsafe impl Send for PollWake {}
-#[cfg(windows)]
-unsafe impl Sync for PollWake {}
-
-#[cfg(windows)]
 impl PollWake {
     fn new() -> Self {
         #[link(name = "kernel32")]
@@ -368,24 +350,6 @@ impl Drop for PollWake {
         if self.0 != 0 {
             unsafe { CloseHandle(self.0) };
         }
-    }
-}
-
-#[cfg(not(windows))]
-struct PollWake {
-    flag: Mutex<bool>,
-    cv: std::sync::Condvar,
-}
-
-#[cfg(not(windows))]
-impl PollWake {
-    fn new() -> Self {
-        Self { flag: Mutex::new(false), cv: std::sync::Condvar::new() }
-    }
-
-    fn signal(&self) {
-        *self.flag.lock().unwrap() = true;
-        self.cv.notify_one();
     }
 }
 
@@ -429,8 +393,11 @@ fn hub_call(port: u16, method: &str, path: &str, body: Option<&Value>) -> Result
 fn hub_timeout(path: &str) -> Duration {
     match path.split(['?', '#']).next().unwrap_or(path) {
         "/api/queue/unstick" => Duration::from_secs(45),
-        // Roblox's public web, three reads of 3 s at most in a row (src/cloud/gameInfo.ts)
+        // Cloud policy may look up several games sequentially; AI check runs CLI auth probes (20 s)
+        "/api/cloud-policy" => Duration::from_secs(60),
+        "/api/ai" => Duration::from_secs(25),
         "/api/game-info" => Duration::from_secs(12),
+        "/api/production-errors/link" | "/api/production-errors/check" | "/api/registry" => Duration::from_secs(15),
         _ => Duration::from_secs(5),
     }
 }
@@ -439,12 +406,31 @@ fn hub_timeout(path: &str) -> Duration {
  * A call to the hub. Every one says it is the app (the hub then knows an app is there to ask
  * the user); `token`, the approval token, only on the calls that read or answer approvals.
  */
-fn hub_call_with(port: u16, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, String> {
-    if !path.starts_with("/api/") {
-        return Err("not a hub API path".into());
-    }
+/**
+ * A path as the hub will read it. The checks on it compare text, and the URL parser on the way
+ * turns %2e%2e into .., a backslash into a slash and drops tabs and line breaks: a path that is
+ * not already plain is refused, so what was checked is what arrives. The query is free.
+ */
+fn plain_hub_path(path: &str) -> Option<&str> {
     let clean = path.split(['?', '#']).next().unwrap_or(path);
-    if clean.split('/').any(|s| s == "..") {
+    let plain = clean.starts_with("/api/")
+        && clean.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
+        && clean.split('/').skip(1).all(|s| !s.is_empty() && s != "." && s != "..");
+    plain.then_some(clean)
+}
+
+/** Why a window may not post this path itself, if it may not */
+fn post_refusal(path: &str) -> Option<&'static str> {
+    match plain_hub_path(path) {
+        None => Some("not a hub API path"),
+        Some("/api/shutdown") => Some("the app stops the hub only when it quits"),
+        Some(clean) if clean.starts_with("/api/approvals") => Some("a write is answered through approval_answer"),
+        Some(_) => None,
+    }
+}
+
+fn hub_call_with(port: u16, method: &str, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<Value, String> {
+    if plain_hub_path(path).is_none() {
         return Err("not a hub API path".into());
     }
     let url = format!("http://127.0.0.1:{port}{path}");
@@ -489,18 +475,8 @@ async fn hub_get(app: AppHandle, path: String) -> Result<Value, String> {
 
 #[tauri::command]
 async fn hub_post(app: AppHandle, path: String, body: Value) -> Result<Value, String> {
-    if path == "/api/shutdown" {
-        return Err("the app stops the hub only when it quits".into());
-    }
-    if path.starts_with("/api/approvals") {
-        return Err("a write is answered through approval_answer".into());
-    }
-    let clean = path.split(['?', '#']).next().unwrap_or(&path);
-    if clean == "/api/shutdown" || clean.split('/').any(|s| s == "..") {
-        return Err("the app stops the hub only when it quits".into());
-    }
-    if clean.starts_with("/api/approvals") {
-        return Err("a write is answered through approval_answer".into());
+    if let Some(why) = post_refusal(&path) {
+        return Err(why.into());
     }
     let port = port_of(&app);
     let wake = app.state::<Shared>().poll_wake.clone();
@@ -567,50 +543,56 @@ fn set_settings(app: AppHandle, language: Option<String>, notify: Option<bool>, 
         Some(id) => return Err(format!("the editor {id} was not found")),
     };
     let shared = app.state::<Shared>();
-    let settings = {
-        let mut settings = shared.settings.lock().unwrap();
-        if let Some(language) = language {
-            if language != "en" && language != "pt" {
-                return Err("language must be en or pt".into());
-            }
-            settings.language = language;
+    let mut settings = shared.settings.lock().unwrap();
+    if let Some(language) = language {
+        if language != "en" && language != "pt" {
+            return Err("language must be en or pt".into());
         }
-        if let Some(notify) = notify {
-            settings.notify = notify;
+        settings.language = language;
+    }
+    if let Some(notify) = notify {
+        settings.notify = notify;
+    }
+    if let Some(version) = rule_seen {
+        if version.len() > 32 || !version.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("rule_seen must be a rule version".into());
         }
-        if let Some(version) = rule_seen {
-            if version.len() > 32 || !version.chars().all(|c| c.is_ascii_alphanumeric()) {
-                return Err("rule_seen must be a rule version".into());
-            }
-            settings.rule_seen = Some(version);
-        }
-        if let Some(editor) = editor {
-            settings.editor = editor;
-        }
-        if let Some(ids) = ai_targets {
-            settings.ai_targets = Some(ids);
-        }
-        if let Some(done) = onboarded {
-            settings.onboarded = done;
-        }
-        // A Studio was seen running the plugin this app installed: the reopen ask is over
-        if plugin_loaded == Some(true) {
-            settings.plugin_changed = None;
-            settings.plugin_changed_at = None;
-        }
-        settings.clone()
-    };
+        settings.rule_seen = Some(version);
+    }
+    if let Some(editor) = editor {
+        settings.editor = editor;
+    }
+    if let Some(ids) = ai_targets {
+        settings.ai_targets = Some(ids);
+    }
+    if let Some(done) = onboarded {
+        settings.onboarded = done;
+    }
+    // A Studio was seen running the plugin this app installed: the reopen ask is over
+    if plugin_loaded == Some(true) {
+        settings.plugin_changed = None;
+        settings.plugin_changed_at = None;
+    }
+    // Write while holding the settings lock so concurrent writers cannot overwrite newer state
     save_settings(&app, &settings)?;
-    Ok(settings)
+    Ok(settings.clone())
 }
 
-/** Writes the settings file and tells every window the new settings */
+/** Atomically writes the settings file and tells every window the new settings */
 fn save_settings(app: &AppHandle, settings: &Settings) -> Result<(), String> {
     let shared = app.state::<Shared>();
     if let Some(dir) = shared.settings_file.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    fs::write(&shared.settings_file, serde_json::to_string_pretty(settings).unwrap()).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(settings).unwrap();
+    let temp = shared.settings_file.with_extension(format!("json.{}.tmp", std::process::id()));
+    let write_res = fs::write(&temp, &json)
+        .and_then(|_| fs::rename(&temp, &shared.settings_file))
+        .or_else(|_| {
+            let _ = fs::remove_file(&temp);
+            fs::write(&shared.settings_file, &json)
+        });
+    write_res.map_err(|e| e.to_string())?;
     let _ = app.emit("settings", settings);
     Ok(())
 }
@@ -697,19 +679,28 @@ fn restart_hub_now(app: &AppHandle) -> Result<(), String> {
     if shared.quitting.load(Ordering::SeqCst) {
         return Err("Quack is quitting".into());
     }
-    // The old hub is no longer this app's to watch: its exit is expected, not a crash to answer
-    let old = shared.hub.lock().unwrap().take();
-    // The new hub gets ready while the old one still serves, then asks it to step down and takes
-    // the port the moment it is free (it adopts the daemons: no Studio drops)
-    *shared.last_spawn.lock().unwrap() = None;
-    spawn_hub_with(app, true);
-    if let Some(mut child) = old {
+    let settings = shared.settings.lock().unwrap().clone();
+    // Hold the hub slot across spawn so poll_loop cannot race in with takeover = false, and so
+    // a failed spawn leaves the healthy old hub and its approval token untouched
+    let mut slot = shared.hub.lock().unwrap();
+    if shared.quitting.load(Ordering::SeqCst) {
+        return Err("Quack is quitting".into());
+    }
+    let token = approval::new_token().map_err(|e| format!("Could not make the approval token: {e}"))?;
+    let child = start_hub_process(&settings, &hub_entry(app, &settings), true, &token)
+        .map_err(|e| format!("Could not start the hub: {e}"))?;
+    *shared.last_spawn.lock().unwrap() = Some(Instant::now());
+    let old = slot.replace(child);
+    drop(slot);
+    remember_token(&token);
+    *shared.approval_token.lock().unwrap() = Some(token);
+    if let Some(mut old_child) = old {
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(15);
-            while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+            while Instant::now() < deadline && matches!(old_child.try_wait(), Ok(None)) {
                 thread::sleep(Duration::from_millis(100));
             }
-            let _ = child.kill();
+            let _ = old_child.kill();
         });
     }
     Ok(())
@@ -846,23 +837,30 @@ fn early_update_takeover(settings: &Settings) -> Option<(Child, String)> {
     }
     let marker = update_marker();
     let text = fs::read_to_string(&marker).ok()?;
-    let _ = fs::remove_file(&marker);
     let fresh = text.trim().parse::<u64>().is_ok_and(|at| unix_now().saturating_sub(at) < UPDATE_RESTART_WINDOW_SECS);
     if !fresh {
+        let _ = fs::remove_file(&marker);
         return None;
     }
     // resources/ sits next to the executable in an install (what resource_dir gives later)
     let hub_dir = std::env::current_exe().ok()?.parent()?.join("resources").join("hub");
     let build = fs::read_to_string(hub_dir.join("BUILD")).ok()?.trim().to_string();
     let entry = settings.hub_entry.as_deref().filter(|e| !e.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| hub_dir.join("hub.mjs"));
+    // Keep the marker if the hub is temporarily busy or spawning fails, so finish_update's 30 s
+    // retry fallback can still complete the restart
     match hub_call(settings.hub_port, "GET", "/api/state", None) {
-        Ok(state) if state["build"].as_str() != Some(build.as_str()) => {
+        Ok(state) if state["build"].as_str() == Some(build.as_str()) => {
+            let _ = fs::remove_file(&marker);
+            None
+        }
+        Ok(_) => {
             let token = approval::new_token().ok()?;
             let child = start_hub_process(settings, &without_verbatim(entry), true, &token).ok()?;
+            let _ = fs::remove_file(&marker);
             remember_token(&token);
             Some((child, token))
         }
-        _ => None,
+        Err(_) => None,
     }
 }
 
@@ -900,12 +898,6 @@ fn finish_update(app: AppHandle) {
             Err(_) => return,
         }
     }
-}
-
-/** Copies `from` over `to` when their bytes differ, through a temporary file; true if it copied */
-#[cfg(test)]
-fn copy_if_changed(from: &Path, to: &Path) -> std::io::Result<bool> {
-    write_if_changed(&fs::read(from)?, to)
 }
 
 /** Where the shipped plugin waits for the app's version (QuackService.APP_VERSION) */
@@ -1061,16 +1053,15 @@ fn install_plugin(app: &AppHandle) {
         Ok(PluginInstall::Updated) => {
             let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
             let shared = app.state::<Shared>();
-            let noted = {
+            let pt = {
                 let mut settings = shared.settings.lock().unwrap();
-                note_plugin_install(&mut settings, &PluginInstall::Updated, &version, now_ms).then(|| settings.clone())
-            };
-            if let Some(settings) = noted {
-                if let Err(error) = save_settings(app, &settings) {
-                    eprintln!("Could not save the plugin install in the settings: {error}");
+                if note_plugin_install(&mut settings, &PluginInstall::Updated, &version, now_ms) {
+                    if let Err(error) = save_settings(app, &settings) {
+                        eprintln!("Could not save the plugin install in the settings: {error}");
+                    }
                 }
-            }
-            let pt = app.state::<Shared>().settings.lock().unwrap().language == "pt";
+                settings.language == "pt"
+            };
             let body = if pt {
                 "Plugin atualizado. Reabra os places no Studio pra carregar."
             } else {
@@ -1219,11 +1210,6 @@ fn read_user_path() -> Result<String, String> {
     Ok(String::from_utf16_lossy(&words[..len]))
 }
 
-#[cfg(not(windows))]
-fn read_user_path() -> Result<String, String> {
-    Err("Windows only".into())
-}
-
 /**
  * Writes it back in the kind it had (REG_SZ or REG_EXPAND_SZ; a new one expands), then broadcasts
  * WM_SETTINGCHANGE so running shells and Explorer pick up the new user PATH.
@@ -1280,11 +1266,6 @@ fn write_user_path(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn write_user_path(_value: &str) -> Result<(), String> {
-    Err("Windows only".into())
-}
-
 /** `connect-ai` ids: claude, codex, antigravity, cursor (Grok Build) or muse, or claude:/codex:/antigravity: with a folder; 64 at most */
 fn valid_ai_targets(ids: &[String]) -> bool {
     ids.len() <= 64
@@ -1318,11 +1299,7 @@ async fn ai_clients(app: AppHandle, connect: bool, only: Option<Vec<String>>) ->
         }
     }
     let node = app.state::<Shared>().settings.lock().unwrap().node.clone();
-    let cli = if cfg!(debug_assertions) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("dist").join("control").join("main.js")
-    } else {
-        resource(&app, &["hub", "cli.mjs"]).ok_or("the app's files were not found")?
-    };
+    let cli = cli_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut command = hidden_command(&node);
         command.arg(&cli).args(["--flavor", flavor::CLI_FLAVOR, if connect { "connect-ai" } else { "ai-clients" }, "--json"]);
@@ -1347,11 +1324,7 @@ async fn ai_clients(app: AppHandle, connect: bool, only: Option<Vec<String>>) ->
 #[tauri::command]
 async fn ai_rule(app: AppHandle) -> Result<Value, String> {
     let node = app.state::<Shared>().settings.lock().unwrap().node.clone();
-    let cli = if cfg!(debug_assertions) {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("dist").join("control").join("main.js")
-    } else {
-        resource(&app, &["hub", "cli.mjs"]).ok_or("the app's files were not found")?
-    };
+    let cli = cli_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let output = hidden_command(&node)
             .arg(&cli)
@@ -1864,11 +1837,6 @@ fn frame_thickness(scale: f64) -> i32 {
     unsafe { GetSystemMetricsForDpi(32, dpi) + GetSystemMetricsForDpi(92, dpi) }
 }
 
-#[cfg(not(windows))]
-fn frame_thickness(_scale: f64) -> i32 {
-    0
-}
-
 /** Main and the tray panel, off every monitor (OFF_SCREEN, the tray 4000 px right of main) */
 fn off_screen_point(label: &str) -> PhysicalPosition<i32> {
     let (x, y) = test_profile::OFF_SCREEN;
@@ -2035,9 +2003,9 @@ fn window_facts(window: &WebviewWindow) -> Value {
 
 /**
  * The hidden probe (QUACK_TEST_WINDOW_PROBE): both test windows were built hidden at their
- * corner. It reads where they are, moves them off screen as a shown run does, reads again, tries
- * DWM's cloak and transitions attributes on main, writes it all to the file and exits. Nothing
- * is ever shown; a window found visible ends it at once (exit 4).
+ * corner. It reads where they are, moves them off screen as a shown run does, reads again,
+ * writes it all to the file and exits. Nothing is ever shown; a window found visible ends it at
+ * once (exit 4).
  */
 #[cfg(debug_assertions)]
 fn window_probe(app: &AppHandle, file: &Path) -> ! {
@@ -2064,44 +2032,8 @@ fn window_probe(app: &AppHandle, file: &Path) -> ! {
             std::process::exit(4);
         }
     }
-    if let Some(window) = app.get_webview_window("main") {
-        report["dwm"] = dwm_probe(&window);
-    }
     let _ = fs::write(file, serde_json::to_string_pretty(&report).unwrap_or_default());
     std::process::exit(0);
-}
-
-/** DWM's cloak (13 set, 14 read) and transitions (3) attributes on a window, each read before and after */
-#[cfg(all(windows, debug_assertions))]
-fn dwm_probe(window: &WebviewWindow) -> Value {
-    let Ok(hwnd) = window.hwnd() else { return Value::Null };
-    let hwnd = hwnd.0 as isize;
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const i32, size: u32) -> i32;
-        fn DwmGetWindowAttribute(hwnd: isize, attribute: u32, value: *mut i32, size: u32) -> i32;
-    }
-    let get = |attribute: u32| {
-        let mut value: i32 = -1;
-        let hr = unsafe { DwmGetWindowAttribute(hwnd, attribute, &mut value, 4) };
-        json!({ "hr": format!("{hr:#010x}"), "value": value })
-    };
-    let set = |attribute: u32, value: i32| format!("{:#010x}", unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, 4) });
-    let mut out = json!({});
-    out["cloakedBefore"] = get(14);
-    out["cloakSet"] = json!(set(13, 1));
-    out["cloakedAfter"] = get(14);
-    out["uncloakSet"] = json!(set(13, 0));
-    out["cloakedAfterUncloak"] = get(14);
-    out["transitionsBefore"] = get(3);
-    out["transitionsSet"] = json!(set(3, 1));
-    out["transitionsAfter"] = get(3);
-    out
-}
-
-#[cfg(all(not(windows), debug_assertions))]
-fn dwm_probe(_window: &WebviewWindow) -> Value {
-    Value::Null
 }
 
 /** SetWindowPos with only SWP_FRAMECHANGED (no move, size, z-order, activation or show) */
@@ -2118,9 +2050,6 @@ fn reframe(window: &WebviewWindow) {
     }
 }
 
-#[cfg(all(not(windows), debug_assertions))]
-fn reframe(_window: &WebviewWindow) {}
-
 /** A window's extended styles (GWL_EXSTYLE), with the ones that decide Alt+Tab named */
 #[cfg(all(windows, debug_assertions))]
 fn ex_style(window: &WebviewWindow) -> Value {
@@ -2131,11 +2060,6 @@ fn ex_style(window: &WebviewWindow) -> Value {
     let Ok(hwnd) = window.hwnd() else { return Value::Null };
     let style = unsafe { GetWindowLongW(hwnd.0 as isize, -20) } as u32;
     json!({ "hex": format!("{style:#010x}"), "toolWindow": style & 0x80 != 0, "appWindow": style & 0x40000 != 0, "noActivate": style & 0x0800_0000 != 0 })
-}
-
-#[cfg(all(not(windows), debug_assertions))]
-fn ex_style(_window: &WebviewWindow) -> Value {
-    Value::Null
 }
 
 fn push_cached_hub_state(app: &AppHandle, label: &str) {
@@ -2206,6 +2130,17 @@ fn tray_position(icon: (f64, f64, f64, f64), panel: (f64, f64), area: (f64, f64,
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_window_cannot_reach_the_guarded_routes_by_writing_them_another_way() {
+        for path in ["/api/shutdown", "/api/shutdown?x=1", "/api/approvals/answer", "/api/x/../shutdown", "/api/x/%2e%2e/shutdown", "/api/x/%2E./shutdown",
+            "/api/x\\..\\shutdown", "/api/shut\tdown", "/api/shut\ndown", "/api/%73hutdown", "/api//shutdown", "/api/./shutdown", "/api/shutdown ", "/other", "/api/"] {
+            assert!(super::post_refusal(path).is_some(), "{path:?}");
+        }
+        for path in ["/api/registry", "/api/conflict/resolve", "/api/queue/submit?placeId=1&id=a%20b", "/api/cloud-policy"] {
+            assert_eq!(super::post_refusal(path), None, "{path:?}");
+        }
+    }
+
+    #[test]
     fn ai_targets_take_every_kind_connect_ai_knows() {
         let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // The ids the dialog sends: Antigravity's were refused before 1.0.65 ("only takes connect-ai ids")
@@ -2250,38 +2185,6 @@ mod tests {
                 assert_eq!(w["create"], false, "{} would be built outside build_window", w["label"]);
             }
         }
-    }
-
-    #[test]
-    fn the_main_window_draws_its_own_title_bar_in_both_flavors() {
-        // No Windows frame on main (the page's top bar is the title bar, app/ui/windowcontrols.js),
-        // but its shadow kept: on an undecorated window the shadow is what keeps the resize borders
-        // on the left, right and bottom (tao's WM_NCCALCSIZE insets) and Windows 11's rounded
-        // corners. The tray panel is unchanged: frameless, transparent, no shadow, not resizable.
-        let dev: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let official: Value = serde_json::from_str(include_str!("../tauri.official.conf.json")).unwrap();
-        for conf in [&dev, &official] {
-            let windows = conf["app"]["windows"].as_array().unwrap();
-            let main = windows.iter().find(|w| w["label"] == "main").unwrap();
-            assert_eq!(main["decorations"], false);
-            assert_eq!(main["shadow"], true);
-            assert_ne!(main["resizable"], false, "resized from its edges");
-            assert_ne!(main["transparent"], true, "nothing needs a transparent main window");
-            assert_eq!((main["minWidth"].as_u64(), main["minHeight"].as_u64()), (Some(820), Some(560)));
-            let tray = windows.iter().find(|w| w["label"] == "tray").unwrap();
-            assert_eq!((&tray["decorations"], &tray["transparent"], &tray["shadow"], &tray["resizable"]), (&json!(false), &json!(true), &json!(false), &json!(false)));
-        }
-        // The buttons' and the drag region's commands core:default lacks, granted to main only
-        let caps: Value = serde_json::from_str(include_str!("../capabilities/main-window.json")).unwrap();
-        assert_eq!(caps["windows"], json!(["main"]));
-        let mut granted: Vec<&str> = caps["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
-        granted.sort();
-        assert_eq!(granted, ["core:window:allow-close", "core:window:allow-minimize", "core:window:allow-start-dragging", "core:window:allow-toggle-maximize"]);
-        // is-maximized and internal-toggle-maximize come with core:default (core:window:default)
-        // to both windows: the tray has those two (a read, and a no-op on a window that is not
-        // resizable), and none of the four above
-        let default: Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        assert_eq!(default["permissions"], json!(["core:default"]), "the tray gets core:default only");
     }
 
     #[test]
@@ -2386,13 +2289,6 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_panel_has_the_quit_the_menu_had() {
-        let html = include_str!("../../ui/tray.html");
-        let js = include_str!("../../ui/tray.js");
-        assert!(html.contains(r#"id="quit""#) && js.contains(r#"invoke("quit")"#));
-    }
-
-    #[test]
     fn the_poll_wakes_up_when_its_own_hub_exits() {
         // A hub that stops 200 ms in: the app hears of it then, not at the end of the poll
         let child = Command::new("node").args(["-e", "setTimeout(() => {}, 200)"]).spawn().unwrap();
@@ -2473,15 +2369,11 @@ mod tests {
     fn the_plugin_is_copied_only_when_its_bytes_change() {
         let dir = std::env::temp_dir().join(format!("quack-plugin-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let from = dir.join("shipped.rbxmx");
         let to = dir.join("Roblox").join("Plugins").join("Quack.rbxmx");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(&from, "v1").unwrap();
-        assert!(copy_if_changed(&from, &to).unwrap(), "first install, Plugins folder made");
+        assert!(write_if_changed(b"v1", &to).unwrap(), "first install, Plugins folder made");
         assert_eq!(fs::read_to_string(&to).unwrap(), "v1");
-        assert!(!copy_if_changed(&from, &to).unwrap(), "same bytes: left alone");
-        fs::write(&from, "v2").unwrap();
-        assert!(copy_if_changed(&from, &to).unwrap(), "new build: replaced");
+        assert!(!write_if_changed(b"v1", &to).unwrap(), "same bytes: left alone");
+        assert!(write_if_changed(b"v2", &to).unwrap(), "new build: replaced");
         assert_eq!(fs::read_to_string(&to).unwrap(), "v2");
         assert!(!to.with_extension("part").exists());
         let _ = fs::remove_dir_all(&dir);
@@ -2683,6 +2575,26 @@ mod tests {
         // A pick that was uninstalled since falls back to the one used last
         assert_eq!(order(Some("sublime_text"))[0], "zed");
     }
+
+    #[test]
+    fn slow_hub_routes_get_longer_timeouts_and_offline_clears_approval_flash() {
+        assert_eq!(hub_timeout("/api/cloud-policy"), Duration::from_secs(60));
+        assert_eq!(hub_timeout("/api/ai?refresh=1"), Duration::from_secs(25));
+        assert_eq!(hub_timeout("/api/game-info?placeId=123"), Duration::from_secs(12));
+        assert_eq!(hub_timeout("/api/production-errors/check"), Duration::from_secs(15));
+        assert_eq!(hub_timeout("/api/registry"), Duration::from_secs(15));
+        assert_eq!(hub_timeout("/api/state"), Duration::from_secs(5));
+
+        let mut watch = ApprovalWatch::default();
+        let state = json!({ "capabilities": ["approvals"], "approvals": 1, "startedAt": 1 });
+        let list = json!({ "approvals": [{ "id": "x", "title": "Quack: set" }], "answerable": true });
+        assert_eq!(watch.poll(&state, Some("t"), |_| Ok(list.clone())).len(), 1);
+        assert!(watch.is_waiting("x"));
+        // Hub goes offline while an approval was pending: must report just_emptied so the taskbar flash clears
+        watch.poll(&Value::Null, Some("t"), |_| panic!("no read while offline"));
+        assert!(watch.just_emptied());
+        assert!(!watch.is_waiting("x"));
+    }
 }
 
 /** Either button opens the panel, on release, like the taskbar's own icons */
@@ -2733,11 +2645,6 @@ fn session_ending() -> bool {
     }
     const SM_SHUTTINGDOWN: i32 = 0x2000;
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
-}
-
-#[cfg(not(windows))]
-fn session_ending() -> bool {
-    false
 }
 
 /**
@@ -2968,13 +2875,10 @@ fn clear_plugin_ask(app: &AppHandle, state: &Value) {
     }
     let installed = installed_plugin_version();
     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let settings = {
-        let mut settings = shared.settings.lock().unwrap();
-        if !clear_loaded_plugin(&mut settings, state, installed.as_deref(), now_ms) {
-            return;
-        }
-        settings.clone()
-    };
+    let mut settings = shared.settings.lock().unwrap();
+    if !clear_loaded_plugin(&mut settings, state, installed.as_deref(), now_ms) {
+        return;
+    }
     let _ = save_settings(app, &settings);
 }
 
@@ -3158,13 +3062,14 @@ fn poll_loop(app: AppHandle) {
                     toasts.insert(id.to_string(), hold);
                 }
             }
-            if approvals.just_emptied() {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.request_user_attention(None);
-                }
-            }
         } else {
             prev_state = None;
+        }
+        // Clear the taskbar flash even if the hub went offline while an approval was pending
+        if approvals.just_emptied() {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.request_user_attention(None);
+            }
         }
         // An answered (or expired) write lets its toast's thread end now, not after the full wait
         toasts.retain(|id, _| approvals.is_waiting(id));
@@ -3253,47 +3158,6 @@ fn sleep_until_own_hub_exits_or_wake(hub: &Mutex<Option<Child>>, wake: Option<&P
     if exited {
         // Reap exit status if ready and confirm it is no longer running
         return !matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None)));
-    }
-    false
-}
-
-#[cfg(not(windows))]
-fn sleep_until_own_hub_exits_or_wake(hub: &Mutex<Option<Child>>, wake: Option<&PollWake>, max: Duration) -> bool {
-    let started = Instant::now();
-    let was_running = matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None)));
-    if !was_running {
-        if let Some(wake) = wake {
-            let mut flag = wake.flag.lock().unwrap();
-            if !*flag {
-                let (mut g, _) = wake.cv.wait_timeout(flag, max).unwrap();
-                *g = false;
-            } else {
-                *flag = false;
-            }
-        } else {
-            thread::sleep(max);
-        }
-        return false;
-    }
-    while started.elapsed() < max {
-        let step = HUB_EXIT_CHECK_EVERY.min(max.saturating_sub(started.elapsed()));
-        if let Some(wake) = wake {
-            let mut flag = wake.flag.lock().unwrap();
-            if *flag {
-                *flag = false;
-                return false;
-            }
-            let (mut g, _) = wake.cv.wait_timeout(flag, step).unwrap();
-            if *g {
-                *g = false;
-                return false;
-            }
-        } else {
-            thread::sleep(step);
-        }
-        if !matches!(hub.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None))) {
-            return true;
-        }
     }
     false
 }

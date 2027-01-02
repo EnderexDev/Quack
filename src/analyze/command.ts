@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { loadProject, type AnalyzeReport, type LiveCandidate, type LiveKeys } from "./analyze.js";
+import { loadProject, SELENE_RULES, type AnalyzeReport, type LiveCandidate, type LiveKeys } from "./analyze.js";
 import { liveKeysCode, parseLiveAnswer } from "./live.js";
 import { borrowedSourcemap, gitCommonDir, projectRoot } from "./locator.js";
 import { treeFromProject } from "./project.js";
+import { seleneReport } from "./selene.js";
 import { fileKey } from "./tree.js";
 
 export { borrowedSourcemap, gitCommonDir, projectRoot } from "./locator.js";
@@ -20,6 +21,10 @@ export interface AnalyzeRequest {
   /** Report only these (absolute, or from the project folder, the sync folder or the cwd) */
   files: string[];
   json: boolean;
+  /** List a whole project's warnings too (files named always have theirs listed) */
+  warnings?: boolean;
+  /** selene: its findings in place of Quack's linter's, the way back */
+  linter?: "quack" | "selene";
   out: (line: string) => void;
   /** The registered places' folders (from the hub), to borrow a worktree's sourcemap; rejects when the hub is down */
   placeFolders?: () => Promise<string[]>;
@@ -87,9 +92,17 @@ export async function runAnalyze(req: AnalyzeRequest): Promise<number> {
   }
   const project = loadProject(root, { files, sourcemap, ...(projectTree ? { tree: projectTree } : {}) });
   const live = req.live ? await liveKeys(root, project.liveCandidates(), req.live).catch((error: Error) => ({ note: `keys not read in a play: ${error.message}` })) : undefined;
-  const report = project.report(live && "keys" in live ? live : undefined);
+  let report = project.report(live && "keys" in live ? live : undefined);
+  if (req.linter === "selene") {
+    try {
+      report = await seleneReport(report, files, SELENE_RULES);
+    } catch (error) {
+      req.out(req.json ? JSON.stringify({ error: (error as Error).message }) : (error as Error).message);
+      return 1;
+    }
+  }
   if (live && !("keys" in live)) report.stats.live = { modules: 0, note: live.note };
-  req.out(req.json ? JSON.stringify(report, null, 2) : reportText(report));
+  req.out(req.json ? JSON.stringify(report, null, 2) : reportText(report, req.warnings || files.length > 0));
   return report.findings.length ? 1 : 0;
 }
 
@@ -133,13 +146,16 @@ async function liveKeys(root: string, candidates: LiveCandidate[], play: LivePla
   return { place: place.name, keys };
 }
 
-export function reportText(r: AnalyzeReport): string {
-  const lines = r.findings.map((f) => `${path.relative(r.root, f.file).replace(/\\/g, "/")}:${f.line}:${f.column}  ${f.rule}  ${f.message}`);
+export function reportText(r: AnalyzeReport, listWarnings = false): string {
+  const line = (f: AnalyzeReport["findings"][number]) => `${path.relative(r.root, f.file).replace(/\\/g, "/")}:${f.line}:${f.column}  ${f.rule}  ${f.message}`;
+  const lines = r.findings.map(line);
+  if (listWarnings) lines.push(...r.warnings.map((f) => `${line(f)} (warning)`));
   const s = r.stats;
   const n = (x: number) => x.toLocaleString("en-US");
   lines.push(
     `${r.findings.length ? `${r.findings.length} found` : "Nothing found"} in ${n(s.scripts)} scripts, ${(s.ms / 1000).toFixed(1)} s: ${n(s.memberUses)} uses of a module's members, ${n(s.instancePaths)} instance paths (${s.tree === "sync folder" ? "paths not checked: no sourcemap, and no registered place of this repository has one" : s.sourcemap === path.join(r.root, "sourcemap.json") ? "tree from the sourcemap" : `tree from ${s.sourcemap}`}), every script parsed and linted.`,
   );
+  if (r.warnings.length) lines.push(`${r.warnings.length} warning${r.warnings.length === 1 ? "" : "s"}${listWarnings ? "" : " (--warnings lists them)"}: code that runs, often by mistake; they never fail the command.`);
   if (s.live) lines.push(`Live keys: ${s.live.note}.`);
   if (s.modulesOpaque) lines.push(`${s.modulesOpaque} of ${s.modulesRead} required modules are not checked: their keys are not all written in their text (wrapped, a metatable, filled by a loop or another module).`);
   return lines.join("\n");

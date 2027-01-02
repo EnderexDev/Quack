@@ -163,7 +163,7 @@ export function pageSizeArg(raw: unknown, fallback: number): number {
 /** A page token from a page before: Roblox's own text, kept as is */
 export function pageTokenArg(raw: unknown): string | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
-  if (typeof raw !== "string" || raw.length > 2000 || /\s/.test(raw)) throw new RobloxError("pageToken must be the nextPageToken a page gave");
+  if (typeof raw !== "string" || raw.length > 2000 || /[\s\u0000-\u001f]/.test(raw)) throw new RobloxError("pageToken must be the nextPageToken a page gave");
   return raw;
 }
 

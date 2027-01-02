@@ -22,8 +22,9 @@ test("titlebar: the main window has no frame in both flavors, and keeps its shad
     assert.equal(main.shadow, true, `${conf}: the shadow keeps the resize borders and the rounded corners`);
     assert.notEqual(main.resizable, false, conf);
     assert.notEqual(main.transparent, true, conf);
+    assert.deepEqual([main.minWidth, main.minHeight], [820, 560], conf);
     const tray = windows.find((w: { label: string }) => w.label === "tray");
-    assert.deepEqual([tray.decorations, tray.transparent, tray.shadow], [false, true, false], `${conf}: the tray panel is unchanged`);
+    assert.deepEqual([tray.decorations, tray.transparent, tray.shadow, tray.resizable], [false, true, false, false], `${conf}: the tray panel is unchanged`);
   }
 });
 
@@ -119,10 +120,9 @@ test("titlebar: every dialog has the kit's window layer over its dim, and keeps 
   const layer = read("ui", "windowcontrols.js");
   assert.ok(layer.includes("new MutationObserver(update).observe(document.body, { childList: true })"));
   assert.ok(layer.includes(`document.querySelector("body > .overlay")`));
-  // The first round's own mechanism is gone: no z-index on the buttons, no drag strip per dialog
+  // The dialogs' layer is over the buttons: no z-index on them
   const css = appCss();
   assert.doesNotMatch(css, /\.topbar \.window-controls \{[^}]*z-index/);
-  assert.doesNotMatch(css + main + layer, /overlay-drag|overlayDrag/);
   // While a dialog is open the covered buttons leave the tab order (their copies take it)
   assert.ok(layer.includes("if (own && own.inert !== open) own.inert = open;"));
   // A dialog keeps out of the bar's band: the layer's drag area covers the whole bar

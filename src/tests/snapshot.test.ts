@@ -94,3 +94,20 @@ test("@self/ requires are left untouched when rewriteSelfRequires is disabled", 
     config.rewriteSelfRequires = true;
   }
 });
+
+test("SnapshotBuilder skips symlinks",async () => {
+  const tmp = makeTempDir();
+  try {
+    const src = path.join(tmp, "src");
+    const target = path.join(tmp, "linked");
+    fs.mkdirSync(path.join(src, "ReplicatedStorage"), { recursive: true });
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, "Shared.luau"), "return 42", "utf8");
+    fs.symlinkSync(target, path.join(src, "ReplicatedStorage", "Linked"), "junction");
+
+    const skipped = await new SnapshotBuilder({ sourceDir: src }).build();
+    assert.equal(skipped.some((i) => i.name === "Shared"), false, "must skip linked dir");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

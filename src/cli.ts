@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { dirname, join, relative, resolve } from "node:path";
 import fs from "node:fs";
-import { SyncDaemon } from "./index.js"; // or refactor to export the class
+import { SyncDaemon } from "./index.js";
 import { config, getUserConfigPath, initializeConfig } from "./config.js";
 import { log } from "./util/log.js";
 import { BuildCommand } from "./build.js";
+import { insideSyncDir } from "./util/syncDir.js";
 import { PushCommand } from "./push.js";
 import { PackCommand } from "./pack.js";
 import { parseCliArgs } from "./util/cliArgs.js";
@@ -122,9 +123,8 @@ if (parsedArgs.command === "open-studio") {
 // get current running path
 const currentPath = process.cwd();
 if (
-  (currentPath.includes(`\\${config.syncDir}`) ||
-    currentPath.includes(`/${config.syncDir}`)) &&
-  !parsedArgs.noWarn
+  !parsedArgs.noWarn &&
+  insideSyncDir(currentPath, parsedArgs.syncDir ?? config.syncDir)
 ) {
   log.warn(
     `Looks like you're trying to run Quack from within a '${config.syncDir}' directory. Running Quack here will create a directory like "/${config.syncDir}/${config.syncDir}/", which may be unintended.`,
@@ -212,7 +212,7 @@ if (parsedArgs.command === "build") {
     }
   }
 
-  await new BuildCommand({
+  const done = await new BuildCommand({
     syncDir: config.syncDir,
     rojoMode: parsedArgs.rojo,
     rojoProjectFile: parsedArgs.rojoProject ?? undefined,
@@ -222,6 +222,10 @@ if (parsedArgs.command === "build") {
     destructive: interactiveDestructive,
   }).run();
 
+  if (!done) {
+    log.error("Build command failed.");
+    process.exit(1);
+  }
   log.info("Build command completed.");
   log.info("Run 'quack' to resume live sync if needed.");
   log.info("Exiting...");
@@ -322,7 +326,7 @@ if (parsedArgs.command === "push") {
     }
   }
 
-  await new PushCommand({
+  const done = await new PushCommand({
     source: interactiveSource ?? undefined,
     destination: interactiveDest ?? undefined,
     destructive: interactiveDestructive,
@@ -334,6 +338,10 @@ if (parsedArgs.command === "push") {
     sourcemapPath: interactiveSourcemapPath,
   }).run();
 
+  if (!done) {
+    log.error("Push command failed.");
+    process.exit(1);
+  }
   log.info("Push command completed.");
   log.info("Run 'quack' to resume live sync if needed.");
   process.exit(0);
@@ -352,11 +360,15 @@ if (parsedArgs.command === "pack") {
     scriptsOnly = interactive.scriptsOnly;
   }
 
-  await new PackCommand({
+  const done = await new PackCommand({
     outputPath: finalOutputPath,
     scriptsAndDescendantsOnly: scriptsOnly,
   }).run();
 
+  if (!done) {
+    log.error("Pack command failed.");
+    process.exit(1);
+  }
   log.info("Pack command completed.");
   process.exit(0);
 }

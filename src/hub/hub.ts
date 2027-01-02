@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { BUNDLED_BUILD } from "../bundled.js";
+import { READ_THREADS } from "../fs/readAhead.js";
 import { getUserConfigPath, isModelName, readMergeSettings, writeMergeSettings } from "../config.js";
 import { CLAUDE_MODELS, codexModels, detectAiCached, resolveAi, usable, type Detected, type Effective } from "../merge/ai.js";
 import { ApiError, readConflict, readLogChunk, readMerges, resolveConflict } from "./api.js";
@@ -25,6 +26,8 @@ import type { StudioPort, Timings } from "../queue/queue.js";
 import { AnalysisService } from "../auto/service.js";
 import { HubAutomation } from "../auto/hubAuto.js";
 import { HubTests } from "../quacktest/hubTests.js";
+import { projectRoot } from "../analyze/locator.js";
+import { TypeService } from "../types/check.js";
 import { AUTO_FEATURES, autoSettingsPath, flavorFile, type AutoFeature, type AutoPatch } from "../auto/settings.js";
 import { ErrorsWatch } from "../auto/errorsWatch.js";
 import { LINKED_MAX, readLinkedGames, updateLinkedGames } from "../auto/linkedGames.js";
@@ -74,7 +77,7 @@ export interface HubOptions {
   handshakeDeadlineMs?: number;
   daemonStartTimeoutMs?: number;
   /** The Studio queue's own timings and clock (tests) */
-  queue?: { timings?: Partial<Timings>; tickMs?: number; settingsFile?: string; alive?: (pid: number) => boolean };
+  queue?: { timings?: Partial<Timings>; tickMs?: number; settingsFile?: string };
   /**
    * Open Cloud. appExe: Quack's app, started with --hidden when a write waits and no app polls
    * this hub (main.ts finds it next to the bundled hub). Tests: the vault's DPAPI, the approver
@@ -307,6 +310,10 @@ const isWebOrigin = (origin: string | undefined) => !!origin && /^(https?:|null$
 const isLoopbackHost = (host: string | undefined) =>
   !!host && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
 
+/** Case-insensitive resolved path key on Windows NTFS, exact resolved path elsewhere */
+const folderKey = (folder: string) => (process.platform === "win32" ? path.resolve(folder).toLowerCase() : path.resolve(folder));
+const sameFolder = (a: string, b: string) => folderKey(a) === folderKey(b);
+
 export class QuackHub {
   private server?: http.Server;
   private wss?: WebSocketServer;
@@ -339,6 +346,8 @@ export class QuackHub {
   readonly auto: HubAutomation;
   /** Quack Test: the runs asked for, the ones after an AI's edit and before a play, and the ready processes */
   readonly tests: HubTests;
+  /** `quack types`: a luau-lsp kept open per project */
+  readonly types: TypeService;
   private autoTimer?: NodeJS.Timeout;
 
   constructor(private readonly options: HubOptions) {
@@ -359,6 +368,7 @@ export class QuackHub {
       placeOf: (root) => this.auto.placeOf(root),
       log: (line) => this.log(line),
     });
+    this.types = new TypeService({ placeFolders: async () => Object.values(this.registry().places).map((p) => p.folder) });
     this.queues = new HubQueues({
       registryFile: options.registryFile,
       places: () => this.registry().places,
@@ -367,7 +377,6 @@ export class QuackHub {
       ...(options.queue?.timings ? { timings: options.queue.timings } : {}),
       ...(options.queue?.tickMs ? { tickMs: options.queue.tickMs } : {}),
       ...(options.queue?.settingsFile ? { settingsFile: options.queue.settingsFile } : {}),
-      ...(options.queue?.alive ? { alive: options.queue.alive } : {}),
     });
     this.approvals = new AppApprovals({
       appExe: options.cloud?.appExe,
@@ -572,6 +581,7 @@ export class QuackHub {
     if (this.autoTimer) clearInterval(this.autoTimer);
     this.auto.stop();
     this.tests.stop();
+    this.types.stop();
     this.analysis.stop();
     this.errorsWatch.stop();
     // A start or replacement already under way finishes first, so its daemon is in the list below
@@ -611,9 +621,17 @@ export class QuackHub {
     // Those to replace are returned and replaced once the hub listens (replaceDaemon)
     const replacements: Replacement[] = [];
     const entries = Object.entries(this.registry().places);
+    // A legacy registry can list two places for one folder: adopt/replace each daemon once
+    const claimedDaemons = new Set<number>();
+    const claimedFolders = new Set<string>();
     await Promise.all(entries.map(async ([placeId, entry]) => {
       const lock = readHubLock(entry.folder);
       if (!lock?.token || lock.hubPort !== this.options.port) return;
+      if (lock.placeId && lock.placeId !== placeId) return;
+      const key = folderKey(entry.folder);
+      if (claimedDaemons.has(lock.daemonPid) || claimedFolders.has(key)) return;
+      claimedDaemons.add(lock.daemonPid);
+      claimedFolders.add(key);
       // The hub before this one is still exiting: its port was free, so it is on its way out.
       // (One in this same process, as in tests, has already stopped: this hub is starting.) A
       // takeover adopts while that hub still runs, and asks it to step down right after.
@@ -628,7 +646,7 @@ export class QuackHub {
       }
       const status = await daemonRequest<DaemonStatus>(lock.daemonPort, lock.token, "GET", "/status").catch(() => undefined);
       // A pid Windows gave to another process, or another folder's daemon: not this one
-      if (!status || status.pid !== lock.daemonPid || path.resolve(status.folder) !== path.resolve(entry.folder)) return;
+      if (!status || status.pid !== lock.daemonPid || !sameFolder(status.folder, entry.folder)) return;
       const name = entry.name ?? placeId;
       if (status.build !== want || lock.replace) {
         const why = status.build !== want ? `runs other code (${status.build}, this hub ships ${want})` : "was asked to restart";
@@ -661,7 +679,7 @@ export class QuackHub {
       };
       this.sessions.set(placeId, session);
       this.watchSession(session);
-      writeHubLock(entry.folder, { ...lock, hubPid: process.pid, hubPort: this.options.port });
+      writeHubLock(entry.folder, { ...lock, placeId, hubPid: process.pid, hubPort: this.options.port });
       this.log(`Adopted the daemon for ${name} (pid ${lock.daemonPid}, port ${lock.daemonPort}${status.studio.connected ? ", Studio connected" : ""})`);
     }));
 
@@ -1214,7 +1232,19 @@ export class QuackHub {
             if (!filter.every((f) => typeof f === "string")) throw new ApiError(400, "filter must be a list of texts");
             const limit = body.testTimeout;
             if (limit !== undefined && (typeof limit !== "number" || !(limit > 0 && limit <= 600))) throw new ApiError(400, "testTimeout must be seconds, 600 at most");
-            this.tests.run(body.root as string, files as string[], filter as string[], limit as number | undefined).then((report) => send(200, report), fail);
+            const engine = body.engine;
+            if (engine !== undefined && engine !== "quack" && engine !== "lune") throw new ApiError(400, "engine must be quack or lune");
+            this.tests.run(body.root as string, files as string[], filter as string[], limit as number | undefined, engine).then((report) => send(200, report), fail);
+            return;
+          }
+          if (url.pathname === "/api/types") {
+            // Luau's type errors in a project's scripts (quack types). Read-only
+            const files: unknown[] = body.files === undefined ? [] : Array.isArray(body.files) ? body.files : [null];
+            const script = (f: unknown) => typeof f === "string" && path.isAbsolute(f) && /\.luau?$/i.test(f) && fs.existsSync(f);
+            if (files.length > 200 || !files.every(script)) throw new ApiError(400, "files must be absolute paths of scripts on disk, 200 at most");
+            // a project, never any folder: the checker watches all of it
+            if (typeof body.root !== "string" || !path.isAbsolute(body.root) || projectRoot(body.root) !== path.resolve(body.root)) throw new ApiError(400, "root must be the absolute path of a project folder (one with sync/ or a project file)");
+            this.types.check({ root: body.root, files: files as string[], onlyNew: body.onlyNew === true }).then((report) => send(200, report), fail);
             return;
           }
           if (url.pathname === "/api/automation") {
@@ -1376,9 +1406,8 @@ export class QuackHub {
    * refuses every other.
    */
   private otherPlacesOf(folder: string, placeId: string): { placeId: string; name?: string }[] {
-    const key = (f: string) => (process.platform === "win32" ? path.resolve(f).toLowerCase() : path.resolve(f));
     const { places } = this.registry();
-    const ids = new Set(Object.keys(places).filter((id) => key(places[id].folder) === key(folder)));
+    const ids = new Set(Object.keys(places).filter((id) => sameFolder(places[id].folder, folder)));
     const stamp = stampedPlace(folder);
     if (stamp) ids.add(stamp);
     ids.delete(placeId);
@@ -1407,8 +1436,10 @@ export class QuackHub {
    * after it: its Studio retries on its own and must not find the old stamp.
    */
   private async moveFolder(folder: string, placeId: string, others: { placeId: string }[]): Promise<void> {
+    // Wait for any in-flight start/replacement of the old places before checking/killing their daemons
+    await Promise.allSettled(others.flatMap((o) => [this.replacing.get(o.placeId), this.starting.get(o.placeId)].filter(Boolean)));
     const { places } = this.registry();
-    const serving = new Set(others.map((o) => this.sessions.get(o.placeId)?.daemon.pid));
+    const serving = new Set([...this.sessions.values()].filter((s) => sameFolder(s.folder, folder)).map((s) => s.daemon.pid));
     const owner = await folderOwner(folder, process.pid).catch(() => undefined);
     if (owner && !serving.has(owner.pid)) {
       throw new ApiError(409, `another Quack (pid ${owner.pid}, port ${owner.port}) is syncing ${folder}: stop it there first`);
@@ -1437,7 +1468,7 @@ export class QuackHub {
     // Moved to another folder while syncing: its daemon must not keep writing the old one.
     // Its Studio, talking to that daemon directly, reconnects and lands on the new folder.
     const running = this.sessions.get(placeId);
-    if (running && path.resolve(running.folder) !== path.resolve(folder)) {
+    if (running && !sameFolder(running.folder, folder)) {
       this.sessions.delete(placeId);
       if (running.statusTimer) clearInterval(running.statusTimer);
       running.studio?.close();
@@ -1640,7 +1671,7 @@ export class QuackHub {
   private async claimFolder(ws: WebSocket, handshake: Handshake, folder: string, name: string | undefined): Promise<boolean> {
     const { placeId, explicit } = handshake;
     const running = this.sessions.get(placeId);
-    if (running && path.resolve(running.folder) === path.resolve(folder)) return true;
+    if (running && sameFolder(running.folder, folder)) return true;
     let owner: FolderOwner | undefined;
     try {
       owner = await folderOwner(folder, process.pid);
@@ -1898,7 +1929,7 @@ export class QuackHub {
   private sessionFor(placeId: string, folder: string, name?: string, seed?: string, standby = false): Promise<Session> {
     const existing = this.sessions.get(placeId);
     if (existing && existing.daemon.alive()) {
-      if (path.resolve(existing.folder) === path.resolve(folder)) {
+      if (sameFolder(existing.folder, folder)) {
         if (name) existing.name = name;
         return Promise.resolve(existing);
       }
@@ -1911,7 +1942,7 @@ export class QuackHub {
 
     const inFlight = this.starting.get(placeId);
     if (inFlight) {
-      if (path.resolve(this.startingFolder.get(placeId) ?? "") === path.resolve(folder)) return inFlight;
+      if (sameFolder(this.startingFolder.get(placeId) ?? "", folder)) return inFlight;
       // A start for the old folder is under way: let it land, then this call replaces it
       return inFlight.then(
         () => this.sessionFor(placeId, folder, name, seed, standby),
@@ -1938,7 +1969,7 @@ export class QuackHub {
     if (this.paused) throw new Error("Quack is paused");
     // Unregistered (or moved to another folder) meanwhile: no daemon for a folder it left
     const entry = this.registry().places[placeId];
-    if (!entry || path.resolve(entry.folder) !== path.resolve(folder)) throw new Error(`${folder} is no longer registered for this place`);
+    if (!entry || !sameFolder(entry.folder, folder)) throw new Error(`${folder} is no longer registered for this place`);
     const quackDir = path.join(folder, ".quack");
     fs.mkdirSync(quackDir, { recursive: true });
     const logFile = path.join(quackDir, "daemon.log");
@@ -1956,7 +1987,7 @@ export class QuackHub {
         windowsHide: true,
         detached: true,
         stdio: ["ignore", logFd, logFd],
-        env: { ...process.env, QUACK_HUB_TOKEN: token, QUACK_HUB_PID: String(process.pid), ...(seed ? { QUACK_HUB_SEED: seed } : {}), ...(standby ? { QUACK_HUB_STANDBY: "1" } : {}) },
+        env: { UV_THREADPOOL_SIZE: String(READ_THREADS), ...process.env, QUACK_HUB_TOKEN: token, QUACK_HUB_PID: String(process.pid), ...(seed ? { QUACK_HUB_SEED: seed } : {}), ...(standby ? { QUACK_HUB_STANDBY: "1" } : {}) },
       });
     } finally {
       fs.closeSync(logFd);
@@ -1996,6 +2027,7 @@ export class QuackHub {
       daemonPid: child.pid ?? 0,
       daemonPort: childPort,
       since: session.startedAt,
+      placeId,
       token,
       daemonBuild: this.options.daemonBuild ?? "dist",
     });

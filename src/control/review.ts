@@ -78,16 +78,18 @@ export interface ReviewFinding {
 }
 
 /** What the AI reads, or "" when nothing was found */
-export function reviewText(answer: { findings?: ReviewFinding[]; elsewhere?: ReviewFinding[] }): string {
+export function reviewText(answer: { findings?: ReviewFinding[]; elsewhere?: ReviewFinding[]; warnings?: ReviewFinding[] }): string {
   const own = answer.findings ?? [];
   const other = answer.elsewhere ?? [];
-  if (!own.length && !other.length) return "";
+  const warnings = answer.warnings ?? [];
+  if (!own.length && !other.length && !warnings.length) return "";
   const line = (f: ReviewFinding) => `${f.file}:${f.line}:${f.column}  ${f.rule}  ${f.message}`;
   const lines: string[] = [];
   const problems = (n: number) => `${n} problem${n === 1 ? "" : "s"}`;
   if (own.length) lines.push(`Quack's analysis found ${problems(own.length)} in the file(s) just edited:`, ...own.slice(0, MAX_LINES).map(line));
   if (other.length) lines.push(`${own.length ? "And" : "Quack's analysis found"} ${problems(other.length)} new in other files since this edit (a caller it may have broken):`, ...other.slice(0, MAX_LINES).map(line));
-  if (own.length > MAX_LINES || other.length > MAX_LINES) lines.push("(more not shown: `quack analyze` lists every one)");
+  if (warnings.length) lines.push(`${warnings.length} new warning${warnings.length === 1 ? "" : "s"} in the file(s) just edited (code that runs, often by mistake):`, ...warnings.slice(0, MAX_LINES).map(line));
+  if (Math.max(own.length, other.length, warnings.length) > MAX_LINES) lines.push("(more not shown: `quack analyze --warnings` lists every one)");
   lines.push("Fix what this edit caused. A finding left on purpose is silenced with `-- quack: allow(<rule>)` on its line or the one above.");
   return lines.join("\n");
 }

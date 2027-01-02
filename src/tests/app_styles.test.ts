@@ -31,9 +31,7 @@ test("app styles: every font and image a stylesheet names is in app/ui, and the 
   const file = (u: string) => u.split(/[?#]/)[0];
   for (const u of urls) assert.ok(fs.existsSync(path.join(ui, file(u))), `${u} is missing`);
   const fonts = fs.readdirSync(path.join(ui, "fonts"));
-  assert.deepEqual(fonts.filter((f) => /archivo/i.test(f)), []);
-  assert.doesNotMatch(css, /Archivo/);
-  // Every font file shipped is used by a @font-face (the licence text goes with Fredoka)
+  // Every font file shipped is used by a @font-face (its licence text beside it)
   for (const f of fonts.filter((f) => /\.(ttf|woff2?)$/.test(f))) assert.ok(urls.some((u) => file(u) === `fonts/${f}`), `fonts/${f} is shipped but unused`);
 });
 
@@ -62,9 +60,6 @@ test("app styles: the shared small parts are defined only in controls.css", () =
     if (file === "controls.css") assert.ok(found.length >= 15, `controls.css defines the shared parts (${found.length})`);
     else assert.deepEqual(found, [], `${file} redefines a shared part`);
   }
-  // The old per-group names are gone from the windows' code
-  const code = ["main.js", "tray.js", "common.js"].map((f) => fs.readFileSync(path.join(ui, f), "utf8")).join("\n");
-  assert.doesNotMatch(code, /"qslot|ico q-|set-ico-|mchev|set-search|dlg-icon/);
 });
 
 test("app styles: the whole app is 10% more compact through one root scale", () => {

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { writeAtomic } from "../util/files.js";
 
 /**
  * What runs on its own (his call, 12/11/26): the review after each AI edit, the findings panel,
@@ -55,7 +56,7 @@ const flags = (value: unknown): Partial<Record<AutoFeature, boolean>> => {
 
 const settingsCache = new Map<string, { stamp: string; value: AutoSettings }>();
 
-function statStamp(file: string): string {
+export function statStamp(file: string): string {
   try {
     const stat = fs.statSync(file);
     return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
@@ -94,9 +95,30 @@ export interface AutoPatch {
   place?: { placeId: string; values: Partial<Record<AutoFeature, boolean | null>> };
 }
 
+/** A file for a write of `what`: missing is empty, but an unreadable or invalid file refuses the write so sibling keys stay intact */
+export function readForWrite(file: string, what: string): Record<string, any> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`${file} could not be read (${(error as Error).message}); ${what} were not saved`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${file} is not valid JSON; ${what} were not saved, so nothing else in it is lost`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${file} is not a JSON object; ${what} were not saved`);
+  }
+  return parsed as Record<string, any>;
+}
+
 /** Writes a change; every key it does not know (a newer Quack's) stays as it was */
 export function writeAutoSettings(file: string, patch: AutoPatch): AutoSettings {
-  const raw = readRaw(file);
+  const raw = readForWrite(file, "the automation settings");
   if (patch.global) raw.global = { ...(raw.global && typeof raw.global === "object" ? raw.global : {}), ...flags(patch.global) };
   if (patch.place) {
     const { placeId, values } = patch.place;
@@ -111,10 +133,7 @@ export function writeAutoSettings(file: string, patch: AutoPatch): AutoSettings 
     else delete places[placeId];
     raw.places = places;
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(raw, null, 2)}\n`);
-  fs.renameSync(temp, file);
+  writeAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
   settingsCache.delete(file);
   return readAutoSettings(file);
 }

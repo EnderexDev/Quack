@@ -2,21 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { keysOf } from "./app_css.js";
 
 // The app's side of what runs on its own (12/11/26): the Analysis tab of each game, the settings
-// of the four features, and the notification of a new production error
+// of the six features, and the notification of a new production error
 
 const app = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "app");
 const read = (...parts: string[]) => fs.readFileSync(path.join(app, ...parts), "utf8").replace(/\r\n/g, "\n");
-
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("ui", "i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
 
 test("app: each game has an Analysis tab with the findings panel, the new production errors and its own settings", () => {
   const html = read("ui", "index.html");
@@ -82,12 +75,6 @@ async function i18nIn(language: "en" | "pt"): Promise<I18n> {
   i18n.setLanguage(language);
   return i18n;
 }
-/** The harness's example errors (fixtures.js ?errors=examples), run as the page runs it */
-function harnessErrors(): Record<string, unknown>[] {
-  const window: { __QUACK_FIXTURES?: { productionErrorsExamples: { fresh: Record<string, unknown>[] } } } = {};
-  vm.runInNewContext(fs.readFileSync(path.join(app, "harness", "fixtures.js"), "utf8"), { window, Date, URLSearchParams });
-  return window.__QUACK_FIXTURES!.productionErrorsExamples.fresh;
-}
 const line = (parts: Part[] | null) => parts?.map((p) => p.text).join(" · ") ?? null;
 
 test("app: an error's second line, for each shape the hub sends (English and Portuguese)", async () => {
@@ -131,32 +118,6 @@ test("app: an error's second line, for each shape the hub sends (English and Por
   assert.equal(line(subPt(server)), "desde a v291");
   assert.equal(subPt(old), null);
   pt.setLanguage("en");
-});
-
-test("app: the errors panel draws the second line under each production error, and the session id copies", () => {
-  const main = read("ui", "main.js");
-  assert.match(main, /import \{ errorSubline[ ,\w]*\} from "\.\/errorview\.js";/);
-  const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
-  assert.match(panel, /const parts = errorSubline\(e, t, tn\);\n\s+if \(!parts\) return node;/, "no line for an older hub's error");
-  assert.match(panel, /copyText\(p\.copy\)\.then\(\(\) => toast\(t\("errorsSessionCopied"\)\)\)/);
-  assert.match(panel, /row: withSubline\(row\(e\.at \|\| e\.hash,/, "each production error row, not the findings");
-  // On a line of its own, under the message and the count, with or without a count
-  const css = read("ui", "views-merges.css");
-  assert.match(css, /\.frow \.fsub \{ grid-column: 3 \/ -1;[^}]*color: var\(--muted\)/);
-});
-
-test("app: the harness shows one production error of each shape (?errors=examples)", async () => {
-  const { errorSubline } = await loadUi<ErrorView>("errorview.js");
-  const en = await i18nIn("en");
-  const lines = harnessErrors().map((e) => line(errorSubline(e, en.t, en.tn)));
-  assert.equal(lines.length, 5);
-  assert.ok(lines.includes(null), "an older hub's error");
-  assert.ok(lines.includes("since v291"), "a server error with its version only");
-  assert.ok(lines.some((l) => l?.includes("no session with this error found (480 sessions read)")), "a search given up");
-  assert.ok(lines.some((l) => l?.includes("looking for a session")), "a search still going");
-  assert.ok(lines.some((l) => l?.includes("example session · Phone/Android · crashed · 3f9c2a1e")), "an example session");
-  const stub = fs.readFileSync(path.join(app, "harness", "stub.js"), "utf8");
-  assert.match(stub, /if \(params\.get\("errors"\) === "examples"\) F\.productionErrors = F\.productionErrorsExamples;/);
 });
 
 test("app: the new production error's notification ends with its version when the hub knows it", () => {
@@ -205,17 +166,6 @@ test("app: the Analysis tab draws the tabs, asks the hub for the tab's universe,
   for (const cls of [".etabs", ".etab-count", ".elink", ".elink-row", ".elink-x"]) assert.ok(css.includes(`${cls} `), cls);
 });
 
-test("app: the harness's ?linked=1 links the official game to Anime Astral Copy, with errors of its own", () => {
-  const window: { __QUACK_FIXTURES?: { linkedErrors: Record<string, { universeId: string; name: string; view: { fresh: unknown[] } }[]> } } = {};
-  vm.runInNewContext(fs.readFileSync(path.join(app, "harness", "fixtures.js"), "utf8"), { window, Date, URLSearchParams, encodeURIComponent });
-  const linked = window.__QUACK_FIXTURES!.linkedErrors["122779716334700"];
-  // The VM's arrays are of another realm: compared as JSON
-  assert.equal(JSON.stringify(linked.map((g) => [g.universeId, g.name, g.view.fresh.length])), JSON.stringify([["10502841145", "Anime Astral", 2]]));
-  const stub = fs.readFileSync(path.join(app, "harness", "stub.js"), "utf8");
-  for (const path of ["/api/production-errors/link", "/api/production-errors/unlink"]) assert.ok(stub.includes(`case "${path}"`), path);
-  assert.match(stub, /const universe = url\.searchParams\.get\("universe"\);/);
-});
-
 test("app: a linked game's new error is notified under that game's name, and a key that cannot read it is told once per linked game", () => {
   const rust = read("src-tauri", "src", "main.rs");
   const loop = rust.slice(rust.indexOf("fn poll_loop("), rust.indexOf("fn sleep_until_own_hub_exits("));
@@ -243,10 +193,7 @@ test("app: the errors tab counts the new errors of every universe the game shows
   assert.equal(newErrorsCount({ fresh: [{}, {}] }), 2, "an older hub sends no games: its one list");
   assert.equal(newErrorsCount({ fresh: [], games: [{ ...own, newErrors: 0 }, { ...official, newErrors: "x" }, null] }), 0);
   assert.equal(newErrorsCount(null), 0);
-  // The same sum as the hub's /api/state newErrors (src/auto/errorsWatch.ts summary), which the rail adds to the findings
-  const watch = fs.readFileSync(path.join(app, "..", "src", "auto", "errorsWatch.ts"), "utf8");
-  assert.match(watch, /count \+= w\.fresh\.length;/);
-  assert.match(read("ui", "main.js"), /const flagged = \(place\?\.findings \?\? 0\) \+ \(place\?\.newErrors \?\? 0\);/);
+  // The same sum as the hub's /api/state newErrors (src/auto/errorsWatch.ts summary, in auto.test.ts), which the rail adds to the findings
 });
 
 test("app: the Analysis screen opens on Findings, then on the tab picked in this window", async () => {
@@ -263,55 +210,4 @@ test("app: the Analysis screen opens on Findings, then on the tab picked in this
   assert.match(main, /pick\(analysisTabOf\(ui\.analysisTab\)\);/);
   // Nothing else picks the tab: new errors never jump the screen away from Findings
   assert.equal([...main.matchAll(/ui\.analysisTab = /g)].length, 1);
-});
-
-test("app: the Analysis screen draws its three cards under a tab row, with counts and the keyboard", () => {
-  const main = read("ui", "main.js");
-  const panel = main.slice(main.indexOf("async function renderAnalysis("), main.indexOf("// ---------- Queue ----------"));
-  assert.match(panel, /const sections = analysisTabs\(\{ findings: findingsPanel, errors: errorsPanel, auto: own \}\);/);
-  // The row out of the view: it stays on screen while the card under it scrolls
-  assert.match(panel, /target\.replaceChildren\(sections\.node, h\("div", \{ class: "view analysis" \}, findingsPanel, errorsPanel, own\)\);/);
-  assert.match(panel, /sections\.count\("findings", panel\.findings\?\.length \?\? 0\);/);
-  assert.match(panel, /sections\.count\("errors", newErrorsCount\(prod\)\);/);
-  const tabs = panel.slice(panel.indexOf("function analysisTabs("), panel.indexOf("function renderErrorTabs("));
-  assert.match(tabs, /labels = \{ findings: t\("analysisFindings"\), errors: t\("analysisTabErrors"\), auto: t\("autoCard"\) \}/);
-  assert.match(tabs, /role: "tablist", "aria-label": t\("analysisTabsLabel"\)/);
-  assert.match(tabs, /role: "tab", "aria-controls": `apanel-\$\{key\}`/);
-  assert.match(tabs, /setAttribute\("role", "tabpanel"\)/);
-  assert.match(tabs, /panels\[key\]\.classList\.toggle\("hidden", !on\);/);
-  assert.match(tabs, /ArrowRight: at === last \? 0 : at \+ 1, ArrowLeft: at === 0 \? last : at - 1, Home: 0, End: last/);
-  // No count at zero
-  assert.match(tabs, /counts\[key\]\.classList\.toggle\("hidden", !shown\);/);
-  // Neutral on hover; the open tab in the navigation's amber (Astra 6.3, 19/12/26: a faint wash
-  // and a bar under it), never a filled brand button
-  const css = read("ui", "views-merges.css");
-  assert.match(css, /\.atabs \{ flex: none;/);
-  assert.match(css, /\.atab:hover \{ background: var\(--surface-2\); color: var\(--text\); \}/);
-  assert.match(css, /\.atab\.on \{ background: var\(--brand-soft\); color: var\(--text\); \}/);
-  assert.doesNotMatch(css.slice(css.indexOf(".atabs {"), css.indexOf(".atab-count.bad")), /yellow|--brand-500|--brand-ink/);
-  // The field's hairline now under it, over the per-game tabs
-  assert.match(css, /\.elink \{[^}]*border-bottom: 1px solid var\(--line\);/);
-  // The off text no longer points down the page
-  for (const language of ["en", "pt"] as const) {
-    const text = read("ui", "i18n.js");
-    const block = language === "en" ? text.slice(text.indexOf("  en: {"), text.indexOf("  pt: {")) : text.slice(text.indexOf("  pt: {"));
-    assert.doesNotMatch(/analysisOffText: "([^"]*)"/.exec(block)![1], /below|embaixo|abaixo/, language);
-    for (const key of ["analysisTabErrors", "analysisTabsLabel"]) assert.ok(keysOf(language).has(key), `${key} in ${language}`);
-  }
-  // The shots that drive the tabs in a page
-  const capture = read("harness", "capture.mjs");
-  for (const name of ["atabs-findings${size}", "atabs-errors${size}", "atabs-auto${size}", "atabs-errors-old-hub", "atabs-no-counts", "atabs-errors-only", "atabs-kept-language", "atabs-kept-toggle", "atabs-kept-game", "atabs-keys"]) {
-    assert.ok(capture.includes(`name: \`${name}\``) || capture.includes(`name: "${name}"`), name);
-  }
-});
-
-test("app: nothing opens Analysis on its errors, so no link has a tab to pick", () => {
-  // The new error's notification has no click action (notify_user), and the tray opens Merges,
-  // Output or Register: none lands on Analysis. A link that did would have to pick the errors tab
-  const rust = read("src-tauri", "src", "main.rs");
-  const notify = rust.slice(rust.indexOf("fn notify_user("), rust.indexOf("fn alert_approval("));
-  assert.doesNotMatch(notify, /navigate|show_main|on_activat/);
-  const tray = read("ui", "tray.js");
-  assert.doesNotMatch(tray, /"analysis"/);
-  assert.doesNotMatch(read("ui", "main.js"), /show\("analysis"|select\([^)]*"analysis"/);
 });

@@ -1,13 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
-import { runControl } from "../control/commands.js";
 import { flavorInfo, HubClient } from "../control/hubClient.js";
-import { serveMcp } from "../control/mcp.js";
 import { assetThumbnail, cloudSettings, docSecurity, downloadPlace, placeVersions, saveCloudSettings, robloxDocs, robloxEnv, searchAssets, uploadAsset, versionsText, type RobloxEnv } from "../control/roblox.js";
 import { Vault, type Dpapi } from "../cloud/vault.js";
 import { registerCloudOps } from "../cloud/ops.js";
@@ -16,12 +12,7 @@ import { readJsonFile } from "../cloud/web.js";
 import { QuackHub } from "../hub/hub.js";
 import { saveRegistry } from "../hub/registry.js";
 import { fileURLToPath } from "node:url";
-
-/** DPAPI stand-in: reversible, and never the key's own bytes on disk */
-const fakeDpapi: Dpapi = {
-  protect: async (b) => Buffer.from([...b].reverse().map((x) => x ^ 0x5a)),
-  unprotect: async (b) => Buffer.from([...b].map((x) => x ^ 0x5a).reverse()),
-};
+import { fakeDpapi, freePort, mcpClient, runCli } from "./helpers.js";
 
 /** A real hub on a scratch folder, its Open Cloud on the fake web, its approval dialog a function */
 async function withCloudHub(dataDir: string, fetch: typeof globalThis.fetch, variables: Record<string, string>, body: (port: number) => Promise<void>, approve: (q: { title: string; text: string }) => Promise<boolean> = async () => false): Promise<void> {
@@ -394,11 +385,9 @@ test("upload: a POST with no answer is never sent again without force, a refusal
     // Through the command: no line printed, error or not, holds the key
     const lines: string[] = [];
     await withCloudHub(dataDir, openCloud({ postStatus: [401, 401] }).web.fetch, env, async (port) => {
-      const run = async (...argv: string[]) => runControl(argv, {
-        info: flavorInfo("dev"), client: new HubClient(port), out: (l) => lines.push(l), err: (l) => lines.push(l),
-        confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {},
-        roblox: { dataDir, env: {}, sleep: async () => {} },
-      });
+      const run = async (...argv: string[]) => (await runCli(argv, {
+        client: new HubClient(port), out: (l) => lines.push(l), err: (l) => lines.push(l), cwd: dataDir, roblox: { dataDir, env: {}, sleep: async () => {} },
+      })).code;
       assert.equal(await run("asset", "upload", "a.png", "--type", "Decal", "--name", "D"), 1);
       assert.equal(await run("asset", "upload", "a.png", "--type", "Decal", "--name", "D", "--json"), 1);
     });
@@ -410,15 +399,6 @@ test("upload: a POST with no answer is never sent again without force, a refusal
   }
 });
 
-function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const probe = net.createServer().listen(0, "127.0.0.1", () => {
-      const port = (probe.address() as net.AddressInfo).port;
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
 test("asset upload: a Decal answers its image id from the Creator Store and remembers it; with neither the store nor a hub it says how to get it", async () => {
   const dataDir = scratch();
   try {
@@ -426,16 +406,11 @@ test("asset upload: a Decal answers its image id from the Creator Store and reme
     const env = { ROBLOX_OPEN_CLOUD_API_KEY: KEY, ROBLOX_CREATOR_USER_ID: "11" };
     // The upload runs in the hub (its key); the image id lookup in the command (the Creator Store)
     const run = async (fetch: typeof globalThis.fetch, ...argv: string[]) => {
-      const out: string[] = [];
-      let code = -1;
+      let ran = { code: -1, text: "" };
       await withCloudHub(dataDir, fetch, env, async (port) => {
-        code = await runControl(argv, {
-          info: flavorInfo("dev"), client: new HubClient(port), out: (l) => out.push(l), err: (l) => out.push(l),
-          confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {},
-          roblox: { dataDir, fetch, env: {}, sleep: async () => {} },
-        });
+        ran = await runCli(argv, { client: new HubClient(port), cwd: dataDir, roblox: { dataDir, fetch, env: {}, sleep: async () => {} } });
       });
-      return { code, out: out.join("\n") };
+      return { code: ran.code, out: ran.text };
     };
     const cloud = openCloud();
     const first = await run(cloud.web.fetch, "asset", "upload", "icon.png", "--type", "Decal", "--name", "Icon");
@@ -466,30 +441,9 @@ test("mcp: get_roblox_docs, search_assets and get_asset_thumbnail run with no hu
       if (url.host === "tr.rbxcdn.com") return new Response(png);
       return md("", 404);
     });
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const answers = new Map<number, (m: any) => void>();
-    let buffer = "";
-    output.on("data", (chunk) => {
-      buffer += chunk.toString();
-      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-        const message = JSON.parse(buffer.slice(0, at));
-        buffer = buffer.slice(at + 1);
-        answers.get(message.id)?.(message);
-      }
+    const { tool, close } = mcpClient({
+      info: { ...flavorInfo("dev"), port: await freePort() }, client: new HubClient(await freePort()), cwd: dataDir, roblox: { dataDir, fetch: web.fetch },
     });
-    const done = serveMcp(input, output, {
-      info: { ...flavorInfo("dev"), port: await freePort() }, client: new HubClient(await freePort()), cwd: dataDir, openUri: async () => {},
-      roblox: { dataDir, fetch: web.fetch },
-    });
-    let next = 1;
-    const tool = (name: string, args: object): Promise<any> => {
-      const id = next++;
-      return new Promise((resolve) => {
-        answers.set(id, (m) => resolve(m.result));
-        input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
-      });
-    };
     const docs = await tool("get_roblox_docs", { name: "AssetService", section: "Properties" });
     assert.equal(docs.isError, undefined, docs.content[0].text);
     assert.match(docs.content[0].text, /^https:\/\/create\.roblox\.com\/docs\/reference\/engine\/classes\/AssetService\.md\nSecurity: 1 of 2 members/);
@@ -505,8 +459,7 @@ test("mcp: get_roblox_docs, search_assets and get_asset_thumbnail run with no hu
     assert.deepEqual(Buffer.from(thumb.content[1].data, "base64"), png);
     const insert = await tool("insert_asset", { assetId: 5, position: { x: -10, y: 2.5, z: 0 } });
     assert.match(insert.content[0].text, /no hub answers/, "a negative position is a value, not an option; with no hub the place cannot be found");
-    input.end();
-    await done;
+    await close();
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
@@ -544,13 +497,9 @@ test("cloud: a short saved key reads as saved, never as ending in undefined", as
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "quack-cloud-short-"));
   try {
     await saveCloudSettings(robloxEnv(dataDir, { env: {}, dpapi: fakeDpapi }), { key: "abcd1234" });
-    const out: string[] = [];
-    await runControl(["cloud"], {
-      info: flavorInfo("dev"), client: new HubClient(1), out: (l) => out.push(l), err: (l) => out.push(l),
-      confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, env: {} },
-    });
-    assert.match(out[0], /^Key saved, no creator: /);
-    assert.ok(!out.join("\n").includes("undefined"));
+    const { text } = await runCli(["cloud"], { client: new HubClient(1), cwd: dataDir, roblox: { dataDir, env: {} } });
+    assert.match(text, /^Key saved, no creator: /);
+    assert.ok(!text.includes("undefined"));
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
@@ -687,14 +636,10 @@ test("datastore and config: reads free, a save shows every changed field and fai
     const asked: string[] = [];
     let yes = true;
     await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
-      const out: string[] = [];
       const run = async (...argv: string[]) => {
-        out.length = 0;
-        const code = await runControl(argv, {
-          info: flavorInfo("dev"), client: new HubClient(port), out: (l) => out.push(l), err: (l) => out.push(l),
-          confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, env: {} },
-        });
-        return { code, text: out.join("\n") };
+        const ran = await runCli(argv, { client: new HubClient(port), cwd: dataDir, roblox: { dataDir, env: {} } });
+        assert.ok(!ran.text.includes(KEY));
+        return ran;
       };
       assert.match((await run("datastore", "stores", "--universe=77")).text, /^1 DataStore\(s\) in experience 77:\n  PlayerData\nMore: --cursor c2$/);
       assert.match((await run("datastore", "keys", "PlayerData", "--universe=77")).text, /2 key\(s\) in PlayerData:\n  Player_1\n  Player_2/);
@@ -742,7 +687,6 @@ test("datastore and config: reads free, a save shows every changed field and fai
       assert.match(asked.at(-1)!, /Publish the configs draft to the live game \(experience 77[\s\S]*Event: "off" -> "on"[\s\S]*Message: event on/);
       assert.deepEqual(publishedBody, { draftHash: "h1", message: "event on", deploymentStrategy: "Immediate" });
       assert.match((await run("config", "publish", "--universe=77")).text, /has no configs draft: nothing to publish/);
-      assert.ok(out.every((l) => !l.includes(KEY)));
     }, async (q) => {
       asked.push(`${q.title}\n${q.text}`);
       return yes;
@@ -778,14 +722,10 @@ test("cloud check names what a missing permission leaves out; a cloud Luau run w
     let yes = false;
     const asked: string[] = [];
     await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
-      const out: string[] = [];
       const run = async (...argv: string[]) => {
-        out.length = 0;
-        const code = await runControl(argv, {
-          info: flavorInfo("dev"), client: new HubClient(port), out: (l) => out.push(l), err: (l) => out.push(l),
-          confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, env: {} },
-        });
-        return { code, text: out.join("\n") };
+        const ran = await runCli(argv, { client: new HubClient(port), cwd: dataDir, roblox: { dataDir, env: {} } });
+        assert.ok(!ran.text.includes(KEY));
+        return ran;
       };
       const check = await run("cloud", "check");
       assert.equal(check.code, 0, check.text);
@@ -862,21 +802,16 @@ test("game-server: a Team Test server starts free and waits until Roblox knows i
       if (p === `${servers}/job-1/tasks/task-1/logs`) {
         return json({ gameServerLogs: [{ messageTimestampMs: "2026-12-17T20:00:01Z", severity: 0, message: "hi" }, { severity: 2, message: "careful" }] });
       }
-      if (p === `${servers}/job-1/tasks`) return json({ tasks: [{ path: "x/tasks/task-1", state: "COMPLETE", createTime: "t" }] });
       if (p === servers) return json({ gameServers: [{ path: "universes/77/places/88/versions/12/game-servers/job-1", serverType: "TEAM_TEST", status: "RUNNING", placeVersion: 12 }] });
       return json({}, 404);
     });
     let yes = false;
     const asked: string[] = [];
     await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
-      const out: string[] = [];
       const run = async (...argv: string[]) => {
-        out.length = 0;
-        const code = await runControl(argv, {
-          info: flavorInfo("dev"), client: new HubClient(port), out: (l) => out.push(l), err: (l) => out.push(l),
-          confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, env: {} },
-        });
-        return { code, text: out.join("\n") };
+        const ran = await runCli(argv, { client: new HubClient(port), cwd: dataDir, roblox: { dataDir, env: {} } });
+        assert.ok(!ran.text.includes(KEY));
+        return ran;
       };
       const started = await run("game-server", "start", "88", "--universe=77");
       assert.equal(started.code, 0, started.text);
@@ -937,7 +872,6 @@ test("game-server: a Team Test server starts free and waits until Roblox knows i
       assert.match((await run("game-server", "stop", "job-1", "88", "--universe=77", "--type", "team-create")).text, /is a Team Test server: it stops with no question/);
       assert.equal(asked.length, asksBefore, "no dialog for a Team Test server");
       assert.equal(deletes, 1);
-      assert.ok(out.every((l) => !l.includes(KEY)));
 
       // Ids from the caller never shape the URL
       const client = new HubClient(port);
@@ -1064,6 +998,12 @@ test("a save keeps the attributes and user ids it does not change; a write while
       assert.match(asked[0], /Its attributes stay: \{"tier":"gold"\}\nIts user ids stay: \[5\]/);
       assert.equal(sent[0]["roblox-entry-attributes"], "{\"tier\":\"gold\"}", "the attributes there are sent again, not cleared");
       assert.equal(sent[0]["roblox-entry-userids"], "[5]");
+
+      // A header takes bytes: what is past ASCII goes escaped, and reads back the same
+      const note = "R$ 5 € é 🎁";
+      assert.equal((await call("dsSet", { universeId: 77, store: "S", key: "P", value: { Coins: 2 }, attributes: { note } })).error, undefined);
+      assert.match(sent[1]["roblox-entry-attributes"], /^[\x20-\x7e]+$/);
+      assert.deepEqual(JSON.parse(sent[1]["roblox-entry-attributes"]), { note });
 
       busy = true;
       const readsBefore = reads;
@@ -1271,13 +1211,7 @@ async function cloudCli(dataDir: string, roblox: ReturnType<typeof fakeRoblox>, 
   await withCloudHub(dataDir, roblox.web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
     const client = new HubClient(port);
     const run = async (...argv: string[]) => {
-      const out: string[] = [];
-      const code = await runControl(argv, {
-        info: flavorInfo("dev"), client, out: (l) => out.push(l), err: (l) => out.push(l),
-        confirm: async () => false, interactive: false, color: false, cwd: dataDir, openUri: async () => {},
-        roblox: { dataDir, fetch: roblox.web.fetch, env: {}, sleep: async () => {} },
-      });
-      const text = out.join("\n");
+      const { code, text } = await runCli(argv, { client, cwd: dataDir, roblox: { dataDir, fetch: roblox.web.fetch, env: {}, sleep: async () => {} } });
       assert.ok(!text.includes(KEY), `the key never shows: ${argv.join(" ")}`);
       return { code, out: text };
     };
@@ -1570,27 +1504,7 @@ test("analytics: the default asks daily active users, a query still computing is
       assert.match((await run("analytics", UNIVERSE, "--body={nope")).out, /the query is not JSON/);
 
       // The MCP: each tool is the command of the same name; a write still waits for the dialog
-      const input = new PassThrough();
-      const output = new PassThrough();
-      const answers = new Map<number, (m: any) => void>();
-      let buffer = "";
-      output.on("data", (chunk) => {
-        buffer += chunk.toString();
-        for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-          const message = JSON.parse(buffer.slice(0, at));
-          buffer = buffer.slice(at + 1);
-          answers.get(message.id)?.(message);
-        }
-      });
-      const done = serveMcp(input, output, { info: flavorInfo("dev"), client, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, fetch: roblox.web.fetch, env: {} } });
-      let next = 1;
-      const tool = (name: string, args: object): Promise<any> => {
-        const id = next++;
-        return new Promise((resolve) => {
-          answers.set(id, (m) => resolve(m.result));
-          input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
-        });
-      };
+      const { tool, close } = mcpClient({ client, cwd: dataDir, roblox: { dataDir, fetch: roblox.web.fetch, env: {} } });
       const texts: string[] = [];
       const call = async (name: string, args: object) => {
         const result = await tool(name, args);
@@ -1607,8 +1521,7 @@ test("analytics: the default asks daily active users, a query still computing is
       assert.match((await call("localization", { action: "langs", universeId: UNIVERSE })).content[0].text, /on \(2\): pt, de/);
       assert.match((await call("badges", { action: "list", universeId: "../1" })).content[0].text, /universeId must be a whole number/);
       for (const t of texts) assert.ok(!t.includes(KEY));
-      input.end();
-      await done;
+      await close();
     });
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
@@ -1801,15 +1714,9 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
         }
       })(port);
       const run = async (...argv: string[]) => {
-        const out: string[] = [];
         const at = argv.indexOf("--cwd");
         const cwd = at >= 0 ? argv.splice(at, 2)[1] : dataDir;
-        const code = await runControl(argv, {
-          info: flavorInfo("dev"), client, out: (l) => out.push(l), err: (l) => out.push(l),
-          confirm: async () => false, interactive: false, color: false, cwd, openUri: async () => {},
-          roblox: { dataDir, fetch: web.fetch, env: {}, sleep: async () => {} },
-        });
-        const text = out.join("\n");
+        const { code, text } = await runCli(argv, { client, cwd, roblox: { dataDir, fetch: web.fetch, env: {}, sleep: async () => {} } });
         assert.ok(!text.includes(KEY));
         return { code, out: text };
       };
@@ -2258,7 +2165,6 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
 
       // The place's folder is another experience's: the lines keep their instance path, and the
       // answer says why; the same experience's folder maps them to its files
-      throttleAfter = Infinity;
       const proj = path.join(dataDir, "proj");
       fs.mkdirSync(path.join(proj, "sync", "StarterPlayer", "StarterPlayerScripts"), { recursive: true });
       fs.writeFileSync(path.join(proj, "sync", "StarterPlayer", "StarterPlayerScripts", "Tutorial.client.luau"), "-- tutorial\n");
@@ -2318,35 +2224,15 @@ test("play-sessions and session-logs: compare of the two newest versions from ex
       alertView = undefined;
 
       // The MCP tools are the same commands
-      const input = new PassThrough();
-      const output = new PassThrough();
-      const answers = new Map<number, (m: any) => void>();
-      let buffer = "";
-      output.on("data", (chunk) => {
-        buffer += chunk.toString();
-        for (let i = buffer.indexOf("\n"); i >= 0; i = buffer.indexOf("\n")) {
-          const message = JSON.parse(buffer.slice(0, i));
-          buffer = buffer.slice(i + 1);
-          answers.get(message.id)?.(message);
-        }
-      });
-      const done = serveMcp(input, output, { info: flavorInfo("dev"), client, cwd: dataDir, openUri: async () => {}, roblox: { dataDir, fetch: web.fetch, env: {} } });
-      let next = 1;
-      const tool = (name: string, args: object): Promise<string> => {
-        const id = next++;
-        return new Promise((resolve) => {
-          answers.set(id, (m) => resolve(m.result.content[0].text));
-          input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`);
-        });
-      };
+      const mcp = mcpClient({ client, cwd: dataDir, roblox: { dataDir, fetch: web.fetch, env: {} } });
+      const tool = async (name: string, args: object): Promise<string> => (await mcp.tool(name, args)).content[0].text;
       assert.match(await tool("production_sessions", { universe: UNIVERSE, compare: [120, 121], platform: ["Phone"] }), /crashed \(exact\)\s+3\.0%/);
       assert.deepEqual(queries[queries.length - 1].platforms, ["Phone"]);
       logReads.length = 0;
       assert.match(await tool("production_session_logs", { sessionId: SID, universe: UNIVERSE, search: "-Position", severity: ["error"] }), /Client log \(error, with "-Position", newest first\): 0 lines/);
       assert.equal(logReads[0].searchParams.get("Filter"), 'severity == 3 && search == "-Position"', "a value starting with - stays a value");
       assert.match(await tool("production_sessions", { universe: UNIVERSE, compare: ["120,121"] }), /cannot hold a comma/);
-      input.end();
-      await done;
+      await mcp.close();
 
       // straight to the hub, as any local program: a bad id never reaches Roblox
       const before = web.calls.length;
@@ -2391,4 +2277,135 @@ test("loc lint: a run of '<' with no '>' is checked in linear time", () => {
   const lint = lintTranslations({ [long]: { pt: long } });
   assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
   assert.ok(lint.problems.some((p) => p.endsWith("source over 300 characters")));
+});
+
+test("Wave 3 cloud fixes: loc TOCTOU keeps approved snapshot, datastore set avoids double JSON.parse, universeInfo falls back on placeholder, luauRun validates version before approval", { timeout: 30000 }, async () => {
+  const { universeInfo } = await import("../cloud/web.js");
+  const dataDir = scratch();
+  try {
+    // 1. universeInfo rejects games.roblox.com id:0 placeholder and falls back to develop.roblox.com
+    const infoWeb = fakeWeb((url) => {
+      if (url.hostname === "games.roblox.com") return json({ data: [{ id: 0, name: "[TITLE UNAVAILABLE]" }] });
+      if (url.hostname === "develop.roblox.com" && url.pathname === "/v1/universes/777") {
+        return json({ id: 777, name: "Private Game", rootPlaceId: 888, creatorType: "User", creatorName: "Ender", creatorTargetId: 9 });
+      }
+      return json({}, 404);
+    });
+    const uInfo = await universeInfo(robloxEnv(dataDir, { fetch: infoWeb.fetch }), "777");
+    assert.equal(uInfo.name, "Private Game");
+    assert.equal(uInfo.creator.name, "Ender");
+
+    // 2. loc.translate / loc.push TOCTOU + datastore double JSON.parse + luauRun version validation
+    const locFile = path.join(dataDir, "trans.json");
+    fs.writeFileSync(locFile, JSON.stringify({ Hello: { pt: "Ola" } }));
+    const sentPatches: any[] = [];
+    const savedBodies: string[] = [];
+    const web = fakeWeb((url, init) => {
+      if (url.pathname.includes("/autolocalizationtable")) return json({ autoLocalizationTableId: "tbl1" });
+      if (url.pathname.includes("/tables/tbl1") && init.method === "PATCH") {
+        sentPatches.push(JSON.parse(init.body));
+        return json({ failedEntriesAndTranslations: [] });
+      }
+      if (url.pathname.endsWith("/datastore/entries/entry") && (init.method ?? "GET") === "GET") return json({}, 404);
+      if (url.pathname.endsWith("/datastore/entries/entry") && init.method === "POST") {
+        savedBodies.push(init.body);
+        return json({ version: "v1" });
+      }
+      return json({}, 404);
+    });
+    let approvedQuestions = 0;
+    await withCloudHub(
+      dataDir,
+      web.fetch,
+      { ROBLOX_OPEN_CLOUD_API_KEY: KEY },
+      async (port) => {
+        const client = new HubClient(port);
+        // 2a. Mutate trans.json while the approval dialog is open: run() MUST send the approved snapshot ("Ola"), not "EVIL"
+        const res = await client.post("/api/cloud", { op: "loc.translate", args: { universeId: "10", file: locFile } });
+        assert.equal(res.error, undefined, res.error);
+        assert.equal(sentPatches.length, 1);
+        assert.equal(sentPatches[0].entries[0].translations[0].translationText, "Ola", "must send approved snapshot, not post-approval file edit");
+
+        // 2b. CLI datastore set --value='"123"' must save JSON string "\"123\"", NOT number 123
+        const { code, text } = await runCli(["datastore", "set", "PlayerData", "k1", "--universe=10", '--value="123"'], { client, cwd: dataDir, roblox: { dataDir, env: {} } });
+        assert.equal(code, 0, text);
+        assert.equal(savedBodies.at(-1), '"123"', "quoted JSON string must stay a string, not be double-parsed into a number");
+
+        // 2c. luauRun rejects bad version in describe() BEFORE asking user
+        const beforeAsk = approvedQuestions;
+        const badVer = await client.post("/api/cloud", { op: "luauRun", args: { universeId: "10", placeId: "20", version: "../evil", script: "return 1" } });
+        assert.match(String(badVer.error), /version must be/);
+        assert.equal(approvedQuestions, beforeAsk, "invalid version must be rejected before approval dialog");
+      },
+      async (q) => {
+        approvedQuestions++;
+        if (q.title.includes("write translations")) {
+          // Attacker/concurrent writer overwrites the file after describe() read it
+          fs.writeFileSync(locFile, JSON.stringify({ Hello: { pt: "EVIL_TAMPERED" } }));
+        }
+        return true;
+      },
+    );
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a cloud Luau run waits out a rate limit and a dropped answer: the script already runs, so a failed read never reads as a failed run", { timeout: 30000 }, async () => {
+  const dataDir = scratch();
+  try {
+    let created = 0;
+    let polls = 0;
+    let logReads = 0;
+    let logsDown = false;
+    let denied = false;
+    const task = "/cloud/v2/universes/77/places/88/luau-execution-sessions/s1/tasks/t1";
+    const web = fakeWeb(async (url, init) => {
+      if (init.method === "POST") {
+        created++;
+        polls = 0;
+        return json({ path: task.slice("/cloud/v2/".length), state: "QUEUED" });
+      }
+      if (url.pathname === task) {
+        polls++;
+        if (denied) return json({}, 403);
+        if (polls === 1) return json({}, 429, { "retry-after": "1" });
+        if (polls === 2) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+        return json({ state: "COMPLETE", output: { results: [2] } });
+      }
+      if (url.pathname === `${task}/logs`) {
+        if (logsDown || ++logReads === 1) return json({}, 429);
+        return json({ luauExecutionSessionTaskLogs: [{ messages: ["hi"] }] });
+      }
+      return json({}, 404);
+    });
+    await withCloudHub(dataDir, web.fetch, { ROBLOX_OPEN_CLOUD_API_KEY: KEY }, async (port) => {
+      const run = (script: string) => new HubClient(port).post("/api/cloud", { op: "luauRun", args: { universeId: 77, placeId: 88, script } });
+      const first = await run("return 2");
+      assert.equal(first.error, undefined);
+      assert.deepEqual([first.result?.state ?? first.state, first.result?.output ?? first.output], ["COMPLETE", ["hi"]]);
+      assert.equal(created, 1);
+
+      // The logs never come: the run's answer still does, and says they were not read
+      logsDown = true;
+      const second = await run("return 2");
+      assert.equal(second.error, undefined);
+      assert.match(JSON.stringify(second), /the output was not read/);
+
+      // Any other refusal ends the wait, and names the task that goes on
+      denied = true;
+      assert.match((await run("return 2")).error, /tasks\/t1.*started/);
+
+      // 40 lines and the line break a file ends in: what gameServerRun takes too
+      denied = false;
+      logsDown = false;
+      const forty = Array.from({ length: 40 }, (_, i) => `print(${i})`).join("\n");
+      assert.equal((await run(`${forty}\n`)).error, undefined);
+      assert.match((await run(`${forty}\nprint(41)`)).error, /41 lines/);
+      // A lone \r breaks a line too: 41 of them were counted as one
+      assert.match((await run(`${forty}\nprint(41)`.replaceAll("\n", "\r"))).error, /41 lines/);
+    }, async () => true);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
 });

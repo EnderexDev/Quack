@@ -66,7 +66,8 @@ export class PushCommand {
     });
   }
 
-  public async run(): Promise<void> {
+  /** Whether the push reached Studio */
+  public async run(): Promise<boolean> {
     if (/^game[./\\]/i.test(this.options.destination ?? "")) {
       log.warn(
         "Do not use 'game.' in the destination; it is implied. Stripping it.",
@@ -85,7 +86,10 @@ export class PushCommand {
         destSegments,
         this.options.source,
       );
-      if (!instances) return;
+      if (!instances) {
+        await this.ipc.close();
+        return false;
+      }
 
       const snapshotMappings: PushSnapshotMapping[] = [
         {
@@ -95,23 +99,8 @@ export class PushCommand {
         },
       ];
 
-      await new Promise<void>((resolve) => {
-        const sendSnapshot = () => {
-          log.info("Handshake complete. Sending Rojo compatibility push...");
-          this.ipc.send({ type: "pushSnapshot", mappings: snapshotMappings });
-          setTimeout(async () => {
-            await this.ipc.close();
-            resolve();
-          }, 200);
-        };
-
-        this.ipc.onConnection(() => {
-          log.info("Studio connected. Waiting for handshake...");
-        });
-
-        this.ipc.onHandshake(sendSnapshot);
-      });
-      return;
+      await this.sendPushSnapshot(snapshotMappings, "Rojo compatibility push");
+      return true;
     }
 
     const mappings = await this.collectMappings();
@@ -119,7 +108,8 @@ export class PushCommand {
       log.error(
         "No push mappings available. Provide '--source' / '--destination' or place config.",
       );
-      return;
+      await this.ipc.close();
+      return false;
     }
 
     log.info(`Building ${mappings.length} mapping(s) for push...`);
@@ -266,13 +256,20 @@ export class PushCommand {
 
     if (snapshotMappings.length === 0) {
       log.error("No push mappings could be prepared (missing source paths).");
-      return;
+      await this.ipc.close();
+      return false;
     }
 
-    await new Promise<void>((resolve) => {
+    await this.sendPushSnapshot(snapshotMappings, "push snapshot");
+    return true;
+  }
+
+  /** Waits for Studio's handshake, sends it the mappings and closes */
+  private sendPushSnapshot(mappings: PushSnapshotMapping[], what: string): Promise<void> {
+    return new Promise<void>((resolve) => {
       const sendSnapshot = () => {
-        log.info("Handshake complete. Sending push snapshot...");
-        this.ipc.send({ type: "pushSnapshot", mappings: snapshotMappings });
+        log.info(`Handshake complete. Sending ${what}...`);
+        this.ipc.send({ type: "pushSnapshot", mappings });
         setTimeout(async () => {
           await this.ipc.close();
           resolve();
@@ -366,7 +363,6 @@ export class PushCommand {
       const builder = new SnapshotBuilder({
         sourceDir: childDir,
         destPrefix: containerPath,
-        skipSymlinks: true,
       });
       instances.push(...(await builder.build()));
     }
@@ -674,20 +670,6 @@ export class PushCommand {
       .filter(Boolean);
   }
 
-  /**
-   * Builds instances for a push mapping using a specified sourcemap as the source of truth.
-   * @param sourceDir
-   * @param destSegments
-   * @param sourcemapPath
-   * @returns
-   */
-  /**
-   * Builds a push subtree from a sourcemap. `probePath` is the filesystem path
-   * whose basename matches the subtree root's instance name; `scriptFile`, when
-   * present, pins that root exactly via the sourcemap's filePaths and makes the
-   * root itself part of the push (it carries the class and source a plain
-   * destination folder would lose).
-   */
   private getSourcemapInstances(
     sourcemapPath: string,
   ): { all: InstanceData[]; byGuid: Map<string, InstanceData> } | null {
@@ -706,6 +688,13 @@ export class PushCommand {
     return entry;
   }
 
+  /**
+   * Builds a push subtree from a sourcemap. `probePath` is the filesystem path
+   * whose basename matches the subtree root's instance name; `scriptFile`, when
+   * present, pins that root exactly via the sourcemap's filePaths and makes the
+   * root itself part of the push (it carries the class and source a plain
+   * destination folder would lose).
+   */
   private buildPushInstancesFromSourcemap(
     probePath: string,
     containerPath: string[],
@@ -826,23 +815,18 @@ export class PushCommand {
       .split("/")
       .filter(Boolean);
 
-    let best: string[] | null = null;
+    // Longest suffix first: the first match is the best
     for (let start = 0; start < normalized.length; start++) {
       const candidate = normalized.slice(start);
-      if (candidate.length === 0) continue;
 
       const matches = instances.some((instance) =>
         this.pathStartsWith(instance.path, candidate),
       );
 
-      if (!matches) continue;
-
-      if (!best || candidate.length > best.length) {
-        best = candidate;
-      }
+      if (matches) return candidate;
     }
 
-    return best;
+    return null;
   }
 
   private pathStartsWith(pathSegments: string[], prefix: string[]): boolean {

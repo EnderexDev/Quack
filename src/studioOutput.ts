@@ -1,17 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
 import type { StudioOutputMessage } from "./ipc/messages.js";
 import { timestamp } from "./util/log.js";
-
-interface SourcemapNode {
-  name: string;
-  filePaths?: string[];
-  children?: SourcemapNode[];
-}
-
-interface SourcemapRoot {
-  children?: SourcemapNode[];
-}
 
 const colors = {
   reset: "\x1b[0m",
@@ -46,13 +34,9 @@ function isRobloxCoreNoise(message: string): boolean {
 }
 
 export class StudioOutputFormatter {
-  private sourcemapPath: string;
-  private sourcemapModifiedAt = -1;
-  private filePathsByInstancePath = new Map<string, string>();
   private liveResolver?: (normalizedInstancePath: string) => string | undefined;
 
-  constructor(sourcemapPath: string, liveResolver?: (normalizedInstancePath: string) => string | undefined) {
-    this.sourcemapPath = path.resolve(sourcemapPath);
+  constructor(liveResolver?: (normalizedInstancePath: string) => string | undefined) {
     this.liveResolver = liveResolver;
   }
 
@@ -80,7 +64,6 @@ export class StudioOutputFormatter {
   private rewriteSourceLocations(message: string): string {
     // Fast path: 99% of playtest print() lines don't contain a script stack reference
     if (!message.includes("Script '")) return message;
-    if (!this.liveResolver) this.reloadSourcemapIfChanged();
 
     return message.replace(
       /Script '((?:game\.)?[^']+)', Line (\d+)/g,
@@ -88,56 +71,10 @@ export class StudioOutputFormatter {
         const normalizedInstancePath = instancePath.startsWith("game.")
           ? instancePath
           : `game.${instancePath}`;
-        const filePath = this.liveResolver
-          ? this.liveResolver(normalizedInstancePath)
-          : this.filePathsByInstancePath.get(normalizedInstancePath);
+        const filePath = this.liveResolver?.(normalizedInstancePath);
         return filePath ? `Script ${filePath}:${line}` : match;
       },
     );
-  }
-
-  private reloadSourcemapIfChanged(): void {
-    let modifiedAt: number;
-    try {
-      modifiedAt = fs.statSync(this.sourcemapPath).mtimeMs;
-    } catch {
-      return;
-    }
-
-    if (modifiedAt === this.sourcemapModifiedAt) {
-      return;
-    }
-
-    try {
-      const sourcemap = JSON.parse(
-        fs.readFileSync(this.sourcemapPath, "utf8"),
-      ) as SourcemapRoot;
-      const filePathsByInstancePath = new Map<string, string>();
-
-      const visit = (node: SourcemapNode, parentPath: string[]): void => {
-        const instancePath = [...parentPath, node.name];
-        const filePath = node.filePaths?.[0];
-        if (filePath) {
-          filePathsByInstancePath.set(
-            ["game", ...instancePath].join("."),
-            filePath.replace(/\\/g, "/"),
-          );
-        }
-
-        for (const child of node.children ?? []) {
-          visit(child, instancePath);
-        }
-      };
-
-      for (const child of sourcemap.children ?? []) {
-        visit(child, []);
-      }
-
-      this.filePathsByInstancePath = filePathsByInstancePath;
-      this.sourcemapModifiedAt = modifiedAt;
-    } catch {
-      return;
-    }
   }
 
   private getColor(messageType: string): string | null {

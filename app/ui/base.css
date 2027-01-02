@@ -1,6 +1,6 @@
 /*
   Quack app styles, on Quackify's look (its src/styles/tokens.css, as Wyll and Quack Time use it):
-  a near-black page under a soft aura, glass panels with hairline edges, neutral surfaces in
+  a near-black page, glass panels with hairline edges, neutral surfaces in
   white at low alpha, pills, one easing curve. The accent (amber, the same in Quack Dev) is kept
   for the screen's main action or state, the open item of a navigation and the focus ring; the
   logo's gold is the brand's own; everything else is neutral.
@@ -15,14 +15,11 @@
 
   This file: fonts, tokens, the page. Owner: the shared layer (no view group edits it).
 */
-/* The logo's face (Fredoka Bold, OFL, fonts/Fredoka-OFL.txt): the name wherever it shows as a wordmark */
-@font-face { font-family: "Fredoka"; src: url("fonts/Fredoka.ttf") format("truetype"); font-weight: 300 700; font-stretch: 75% 125%; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
 
 /* ---------- Tokens ---------- */
 :root {
   --bg: #0a0a0c;
-  --glass: rgba(16, 16, 21, 0.62);
   --glass-strong: rgba(22, 22, 28, 0.94);
   /* A dialog's own background: --glass-strong's colour with nothing behind it showing through
      (the owner's call, 04/12/26: the page's text read faintly through a dialog) */
@@ -30,42 +27,30 @@
   --surface-1: rgba(255, 255, 255, 0.045);
   --surface-2: rgba(255, 255, 255, 0.08);
   --surface-3: rgba(255, 255, 255, 0.14);
-  --line: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.14);
   --well: rgba(0, 0, 0, 0.26);
-  --text: #f6f4ee;
-  --text-soft: #d8d5cd;
-  --muted: #9a978f;
-  --faint: #6b6861;
   /* The accent (Astra 6.3, 19/12/26, the same in Quack Dev): amber on the screen's main action,
      the open item of a navigation and the focus ring; orange only in depth (a filled button's
-     lower edge, the aura). The filled button's text is near black (10.8:1 on #ffbe32) */
+     lower edge). The filled button's text is near black (10.8:1 on #ffbe32) */
   --brand-300: #ffd577; --brand-400: #ffbe32; --brand-500: #f5a623; --brand-end: #ff8a0f; --brand-ink: #17181c;
   /* Its states: hover lighter, pressed deeper, a picked item's faint wash */
   --brand-hover: #ffca55; --brand-press: #eba01c; --brand-soft: color-mix(in srgb, var(--brand-400) 13%, transparent);
-  /* The wordmark's gradient, top to bottom (Figma "Quack - Logo", lockup "quack-lockup-ouro") */
-  --word-1: #fff6c8; --word-2: #ffcc1f; --word-3: #b87400;
   /* States: strong against the dark so a glance tells them apart */
   --live: #29d39a; --warn: #ffab52; --bad: #ff6b6b; --bad-soft: #ff9b94; --sky: #7cb7ff;
-  /* The aura's cool side, under the glass (the warm side is the brand's) */
-  --aura-cool: #3a3f8f;
   --r-sm: 0.5rem; --r-md: 0.875rem; --r-lg: 1.25rem; --r-pill: 999px;
   --gap: 0.625rem;
-  /* The kit's panels and cards (kit.css .kit-panel, .kit-card) in Quack's glass. No blur: the
-     WebView runs with --disable-gpu, where a backdrop filter repaints on the CPU (the aura note
-     below). Both in one place, so the blur can come or go with one line */
+  /* The kit's panels and cards (kit.css .kit-panel, .kit-card) in Quack's glass. No blurred layer
+     and no backdrop filter: the WebView runs with --disable-gpu, where both are repainted on the
+     CPU. Both in one place, so the blur can come or go with one line */
   --kit-panel-bg: var(--glass);
   --kit-blur: none;
   --shadow-popup: 0 1.25rem 3.125rem rgba(0, 0, 0, 0.5);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --t-fast: 150ms;
-  --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --logo: "Fredoka", "Arial Rounded MT Bold", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
   color-scheme: dark;
 }
-/* Quack Dev wears the same palette and the gold wordmark: its logo's green code badge
+/* Quack Dev wears the same palette and wordmark: its logo's green code badge
    (logo-dev.svg) and the "Dev" tag beside the name (controls.css html.dev .brand::after) tell
    it apart. common.js sets html.dev */
 
@@ -84,16 +69,9 @@ html {
   --ui-base-w: 70; --ui-base-h: 46.25; --ui-max: 32px; --ui-scale: 0.9;
   font-size: calc(var(--ui-scale) * clamp(16px, min(100vw / var(--ui-base-w), 100vh / var(--ui-base-h)), var(--ui-max)));
 }
-/* The aura: still gradients and a grain so they never band. No blurred layer and no backdrop
-   filter: the WebView runs with --disable-gpu, where both are repainted on the CPU, and over a
-   gradient this smooth the glass looks the same without them */
 body {
   font-family: var(--body); font-size: 0.875rem; line-height: 1.4; color: var(--text-soft);
   background-color: var(--bg);
-  background-image:
-    url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAgMAAADXB5lNAAAADFBMVEUAAABVVVWqqqr////Bf2LRAAAABHRSTlMNDQ0Ngj4v5AAABEtJREFUeNoBQAS/+wApxVrzKJQ7v/9AUtBfNvKpAF+giW6F9mIFfnF6TafLzV8AfpNe/2/NJn3L6dkJOO3kbADfDHEfYGIZbjqIJMMM5eKgAO5NACCXg149h7P2/MXyDgUAScxdTFcFHAy3WHGdmAFsOACUq/OrevD0c838BtdtN87WAOfmsLazPfRMpChgzl3LzKMA7Xp4W3cAf+K0OzNnYX60tQA8gXtcl82OhZsJiEcESJDZAMlQinZ05tLien91p4ZLPqgAisoraLBn8RiKgS2Pom4YSgCFvVgE0zh8O7IbJARU2VUsAADcBiJrfBSDcOjiRriEgqUA1/Y1ATdhygKxcdJI98JTvQBYZk0aVfaHwDuPGslByQtbAMfIXevO5FW+dBLjZlQW7ooA2emeJZhPDSL6iEpPVjhW6wDfrDtq49F/wgYLG1ITV/YQAJFn4kaKR/EEC6PLaIwoW+YAVV9LQuztbehlGIrUDYSNGgDh8zXxbKQQhNy0a0NahBwPALSlNCNAMeHmhML5oNeFsZAA9ukkjQ39wOiATv9/kmZ+0wAxPDrkQwpUbcQrWjI/1w42AAVrDNPHXhlgPZBYU+ympuQA5CF3ryvkNEnCw5bKd7+rEQA4JxpzBHmpOsYglZQjThunAPorNGXE4rHd4hvqgvxOyTsAqs6FmfNValfp4v7qSVFFpQDGbhMt8gt58exUwsmldNyVAG74zWe3fgzerIDRQ26LprgAgBwo7RGUy868W5c96OiQewA9YIz0EClG8ApXmnLWwusJAHTAdw3uEnJD6A0rw99Z4D0AroUTKZiKmX6ymzWwFcj5rwBZ8UeltRSV9PqXcD3V2brnAGwoOF26P+6l1WlJaLFSh+cA9lqEYyP82BHmYj6FyT9UxwABy09ccy0jUNpuLZoSSlV9ANGyw0edoJZONHJf8Vwj3wgAwJJYOqQVTCZ0o2WyK5pJWAD1Z8M8vS0Yv7FsRLcSH0mXAOY/uTe0ykR4sKHMGLkiSPAA3GKUVB4tChfhXpRJt7L3ngDWTQ9WDF9M0mZxOpfyLad5AClPaH1zVt+vsPBPkRgTyogA+wvMvaBwBSDI37q1QDnFVACZUOnlVBjAv7S/d+iSvfytAE8AxOreu7iFK5ZXv81SDwMAAxrCWbNWt5anAbT9lIYiJAA0QufapTSEwWidcZTtWs3TAPpQSJcr4lBlCHESDvwjagMAmbYE+Ia4ZbkTgauaeDDNpAA80YaLSazlSy3a90fl/QjUAOWpVqlx64RUy7wh1p8DkQ4AU4VO5AbOaBzw+4SljABroQBpE737irNsrn8mrhb6lirkAD50qQaNYy0YiYKEP6XKNAMA2D6PgA7ldsORCB2sDiwujwB87T1JXAs7P5C0bujN22iwADAWnjeKPhsPMGeues7UxtcARgAD6X6vf1GeJUk3aAmI+ACQcK8AxvYAhmLc5YZkFQ4m2S/9wsxYwcAAAAAASUVORK5CYII="),
-    radial-gradient(60% 55% at 6% -8%, color-mix(in srgb, var(--brand-500) 16%, transparent), transparent 70%),
-    radial-gradient(55% 65% at 104% 108%, color-mix(in srgb, var(--aura-cool) 42%, transparent), transparent 70%);
   -webkit-font-smoothing: antialiased; user-select: none; overflow: hidden;
 }
 ::selection { background: var(--brand-400); color: var(--brand-ink); }

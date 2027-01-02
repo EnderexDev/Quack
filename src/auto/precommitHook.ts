@@ -38,22 +38,18 @@ export function hookScript(entry: PrecommitEntry): string {
   ].join("\n");
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
+export async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await run("git", ["-C", cwd, ...args], { windowsHide: true, timeout: 15_000 });
   return stdout.trim();
 }
 
 /** The repository's hooks folder, or why there is none Quack may write */
 async function hooksDir(folder: string): Promise<{ dir?: string; status?: HookStatus }> {
-  try {
-    await git(folder, ["rev-parse", "--git-dir"]);
-  } catch {
-    return { status: "not a git repository" };
-  }
+  const common = await hooksRepository(folder);
+  if (common === undefined) return { status: "not a git repository" };
   // a hooks folder of the project's own (husky, .githooks) is committed: Quack does not write there
   const hooksPath = await git(folder, ["config", "--get", "core.hooksPath"]).catch(() => "");
   if (hooksPath) return { status: "core.hooksPath is set" };
-  const common = await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   return { dir: path.join(common, "hooks") };
 }
 
@@ -90,8 +86,16 @@ export async function setPrecommitHook(folder: string, on: boolean, entry: Preco
   const script = hookScript(entry);
   if (ours && current === script) return "installed";
   fs.mkdirSync(where.dir, { recursive: true });
-  // the project's own hook keeps running, first
-  if (current !== null && !ours) fs.renameSync(file, chained);
+  // the project's own hook keeps running, first; one set aside before it (another tool wrote over
+  // Quack's hook since) keeps a copy under a number
+  if (current !== null && !ours) {
+    if (fs.existsSync(chained) && fs.readFileSync(chained, "utf8") !== current) {
+      let n = 1;
+      while (fs.existsSync(`${chained}.${n}`)) n++;
+      fs.renameSync(chained, `${chained}.${n}`);
+    }
+    fs.renameSync(file, chained);
+  }
   fs.writeFileSync(file, script, { mode: 0o755 });
   return "installed";
 }

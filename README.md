@@ -41,10 +41,15 @@ Cursor on your computer: Quack's MCP server, the rule that tells the agent how t
 - **Check the code without Studio.** `quack analyze` reads the synced Luau with the place's tree
   in a few seconds: a module member a caller uses that no longer exists, a `WaitForChild` of a
   child the tree lacks, a remote fired with no listener, plus its own linter (syntax, undefined
-  variables, wrong argument counts). It also works in a Rojo project.
+  variables, wrong argument counts) and its warnings (a hidden local, a missing `local`, a
+  deprecated member). It also works in a Rojo project. `quack types` gives the type errors, with
+  [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp) packaged in the app.
 - **Quack Test.** `quack test` runs Luau specs from `tests/` (next to `sync/`, never in the game)
-  in [Lune](https://github.com/lune-org/lune) against the place's tree, in about a second, with
-  DataStores and MemoryStores in memory.
+  on Quack's own engine (`engine/`: the official Luau VM, and instances that started as
+  [Lune](https://github.com/lune-org/lune)'s) against the place's tree, in about a second, with
+  DataStores and MemoryStores in memory. `quack test --headless` runs them in a real play instead, in
+  Studios with no window opened on copies of a local place file (Windows, a Studio build with
+  headless mode).
 - **Runs on its own.** After each AI edit, the findings and failed specs that edit caused go
   back to the agent. Each game's Analysis tab lists every finding, and an optional git
   pre-commit hook stops a commit with findings. Each one is turned on or off in Settings.
@@ -110,7 +115,7 @@ quack verify <place>         whether Studio holds each script's disk text
 quack conflicts              then: conflict <id>, resolve <id> --disk|--keep
 quack doctor                 checks the hub, the plugin and the registered folders
 quack analyze [files]        the static check, no Studio
-quack test [files]           Quack Test, no Studio
+quack test [files]           Quack Test, no Studio (--headless: in a Studio with no window)
 quack play [-w <folder>]     a playtest with the scripts of a git worktree
 quack playtest start|stop    a solo play, or several players with --players <n>
 quack eval-server | eval-client | click | key | screenshot | gui | perf | probe

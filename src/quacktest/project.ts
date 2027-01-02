@@ -144,7 +144,13 @@ const versions = new Map<string, { version: string; result: Promise<Snapshot | n
 function structure(file: string, version: string): Promise<Snapshot | null> {
   const dir = path.join(cacheDir(), "trees");
   const previous = versions.get(file);
-  if (previous?.version === version) return previous.result;
+  if (previous?.version === version) {
+    return previous.result.then((snap) => {
+      if (snap && fs.existsSync(snap.source)) return snap;
+      if (versions.get(file) === previous) versions.delete(file);
+      return structure(file, version);
+    });
+  }
   const result = new Promise<Snapshot | null>((resolve) => {
     const worker = new Worker(`
       const { parentPort, workerData } = require("node:worker_threads");
@@ -170,7 +176,12 @@ function structure(file: string, version: string): Promise<Snapshot | null> {
     worker.once("error", () => resolve(null));
     worker.once("exit", () => resolve(null));
   });
-  versions.set(file, { version, result });
+  const entry = { version, result };
+  versions.set(file, entry);
+  // Don't poison the cache on a transient failure or race: retry on the next run
+  result.then((snap) => {
+    if (!snap && versions.get(file) === entry) versions.delete(file);
+  });
   if (versions.size > 64) versions.delete(versions.keys().next().value!);
   return result;
 }

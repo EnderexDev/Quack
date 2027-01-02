@@ -18,7 +18,6 @@ WebSocketClient.__index = WebSocketClient
 type WebSocketConfig = {
 	debugMode: boolean?,
 	silentMode: boolean?,
-	connectTimeout: number?,
 }
 
 type PrivateWebSocketClient = {
@@ -35,18 +34,14 @@ export type WebSocketClient = typeof(setmetatable({} :: PrivateWebSocketClient, 
 --- Prefixes `ws://` when the URL has no scheme.
 function WebSocketClient.normalizeUrl(url: string): string return if url:find("://", 1, true) then url else `ws://{url}` end
 
-function WebSocketClient.new(url: string, config: WebSocketConfig?)
+function WebSocketClient.new(url: string, config: WebSocketConfig)
 	local self = setmetatable({} :: PrivateWebSocketClient, WebSocketClient)
 	self.url = WebSocketClient.normalizeUrl(url)
 	self.client = nil
 	self.connected = false
 	self.messageHandlers = {}
 	self.clientConnections = {}
-	self.config = config or {
-		debugMode = false,
-		silentMode = true,
-		connectTimeout = DEFAULT_CONNECT_TIMEOUT,
-	}
+	self.config = config
 
 	if self.config.debugMode then print("[🐛 Quack::WebSocket]: Debug mode is enabled!") end
 
@@ -68,15 +63,6 @@ end
 function WebSocketClient:on(event, handler)
 	self = self :: WebSocketClient
 	self.messageHandlers[event] = handler
-end
-
-function WebSocketClient:once(event, handler)
-	self = self :: WebSocketClient
-	local function wrapper(...)
-		handler(...)
-		self.messageHandlers[event] = nil
-	end
-	self.messageHandlers[event] = wrapper
 end
 
 function WebSocketClient:connect()
@@ -133,7 +119,7 @@ function WebSocketClient:connect()
 
 	if client.ConnectionState == Enum.WebStreamClientState.Open then opened = true end
 
-	local deadline = os.clock() + (self.config.connectTimeout or DEFAULT_CONNECT_TIMEOUT)
+	local deadline = os.clock() + DEFAULT_CONNECT_TIMEOUT
 	while opened == nil and self.client == client and os.clock() < deadline do
 		task.wait()
 	end
@@ -160,13 +146,6 @@ function WebSocketClient:connect()
 	end)
 
 	return true
-end
-
-function WebSocketClient:reconnect()
-	self = self :: WebSocketClient
-
-	self:disconnect()
-	return self:connect()
 end
 
 function WebSocketClient:handleMessage(message)

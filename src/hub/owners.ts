@@ -29,6 +29,8 @@ export interface HubLock {
   daemonPid: number;
   daemonPort: number;
   since: number;
+  /** The place this daemon serves (absent in locks written by older hubs) */
+  placeId?: string;
   /** The daemon's token: the next hub on this port uses it to adopt the daemon (Quack 1.0.10 on) */
   token?: string;
   /** The content id of the daemon's code (DAEMON_BUILD) */

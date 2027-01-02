@@ -112,6 +112,7 @@ const ENDED: TicketState[] = ["published", "covered", "failed", "left", "dropped
 
 export class PublishLine {
   private state: PublishState = { current: null, tickets: [], last: null };
+  private claiming = new Map<string, Promise<any>>();
 
   constructor(private readonly deps: PublishDeps) {}
 
@@ -186,7 +187,10 @@ export class PublishLine {
     };
     // Joined while a publish runs: only a commit already in what it ships can ride it
     const cur = this.state.current;
-    if (cur?.head && commit) t.rides = await git.isAncestor(folder, commit, cur.head);
+    if (cur?.head && commit) {
+      const ancestor = await git.isAncestor(folder, commit, cur.head);
+      if (this.state.current?.ticket === cur.ticket) t.rides = ancestor;
+    }
     this.state.tickets.push(t);
     this.deps.lock.join({
       client: t.client,
@@ -242,6 +246,8 @@ export class PublishLine {
 
   /** The ticket's turn: Studio is its to publish, or the answer when another publish covered it */
   async claim(id: string) {
+    const inFlight = this.claiming.get(id);
+    if (inFlight) return inFlight;
     const t = this.ticket(id);
     if (ENDED.includes(t.state)) return this.answer(t);
     const cur = this.state.current;
@@ -262,30 +268,36 @@ export class PublishLine {
     t.grant = { head: null, since };
     delete t.rides;
     this.changed();
-    const head = await this.deps.git.head(this.deps.folder).catch(() => null);
-    // The hold may have ended while git answered
-    if (this.state.current?.ticket !== t.id) return this.answer(t);
-    this.state.current.head = head;
-    t.grant = { head, since };
-    // Its own commit left the synced checkout (a reset there): publishing now would not ship it
-    if (t.commit && head && !(await this.deps.git.isAncestor(this.deps.folder, t.commit, head).catch(() => false))) {
+    const pending = (async () => {
+      const head = await this.deps.git.head(this.deps.folder).catch(() => null);
+      // The hold may have ended while git answered
       if (this.state.current?.ticket !== t.id) return this.answer(t);
-      this.end(t, "failed", { reason: `commit ${t.commit.slice(0, 8)} is no longer in the synced checkout's HEAD (${head.slice(0, 8)}): nothing was published` });
-      this.state.current = null;
-      this.deps.lock.release(t.client.id);
+      this.state.current.head = head;
+      t.grant = { head, since };
+      // Its own commit left the synced checkout (a reset there): publishing now would not ship it
+      if (t.commit && head && !(await this.deps.git.isAncestor(this.deps.folder, t.commit, head).catch(() => false))) {
+        if (this.state.current?.ticket !== t.id) return this.answer(t);
+        this.end(t, "failed", { reason: `commit ${t.commit.slice(0, 8)} is no longer in the synced checkout's HEAD (${head.slice(0, 8)}): nothing was published` });
+        this.state.current = null;
+        this.deps.lock.release(t.client.id);
+        this.changed();
+        this.deps.kick();
+        return this.answer(t);
+      }
+      const rides = new Map<Ticket, boolean>();
+      for (const other of this.waiting()) rides.set(other, await this.covers(other, head, since));
+      // The hold may have ended while git answered: never "yours" without Studio, and no riders for a publish that is gone
+      if (!this.stillHolds(t)) return this.answer(t);
+      for (const [other, rideOn] of rides) if (other.state === "waiting") other.rides = rideOn;
+      this.deps.history({ kind: "publish-start", ticket: t.id, client: t.client, head, riders: this.riders().length });
+      this.deps.log(`publish: ${t.client.name ?? t.client.id} publishes${head ? ` ${head.slice(0, 8)}` : ""}${this.riders().length ? `, ${this.riders().length} more ride on it` : ""}`);
       this.changed();
-      this.deps.kick();
-      return this.answer(t);
-    }
-    const rides = new Map<Ticket, boolean>();
-    for (const other of this.waiting()) rides.set(other, await this.covers(other, head, since));
-    // The hold may have ended while git answered: never "yours" without Studio, and no riders for a publish that is gone
-    if (!this.stillHolds(t)) return this.answer(t);
-    for (const [other, rideOn] of rides) if (other.state === "waiting") other.rides = rideOn;
-    this.deps.history({ kind: "publish-start", ticket: t.id, client: t.client, head, riders: this.riders().length });
-    this.deps.log(`publish: ${t.client.name ?? t.client.id} publishes${head ? ` ${head.slice(0, 8)}` : ""}${this.riders().length ? `, ${this.riders().length} more ride on it` : ""}`);
-    this.changed();
-    return { ticket: t.id, state: "yours" as const, head, riders: this.riders() };
+      return { ticket: t.id, state: "yours" as const, head, riders: this.riders() };
+    })().finally(() => {
+      if (this.claiming.get(id) === pending) this.claiming.delete(id);
+    });
+    this.claiming.set(id, pending);
+    return pending;
   }
 
   private waiting(): Ticket[] {
@@ -438,11 +450,6 @@ export class PublishLine {
       waiting: this.waiting().map((t) => ({ ticket: t.id, client: t.client, commit: t.commit, waitedMs: now - t.joinedAt, rides: t.rides === true })),
       last: this.state.last,
     };
-  }
-
-  /** How many tickets wait to publish (the app's place list) */
-  waitingCount(): number {
-    return this.waiting().length + (this.state.current ? 1 : 0);
   }
 
   serialize(): PublishState {

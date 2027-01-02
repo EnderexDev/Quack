@@ -1,10 +1,10 @@
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gitCommonDir, projectRoot } from "../analyze/locator.js";
 import type { Finding } from "../analyze/analyze.js";
 import { fileKey } from "../analyze/tree.js";
 import type { RegisteredPlace } from "../hub/registry.js";
+import { writeAtomic } from "../util/files.js";
 import type { AnalysisService } from "./service.js";
 import { hooksRepository, setPrecommitHook, type HookStatus, type PrecommitEntry } from "./precommitHook.js";
 import { autoEnabled, readAutoSettings, writeAutoSettings, type AutoFeature, type AutoPatch, type AutoSettings } from "./settings.js";
@@ -45,6 +45,8 @@ export interface ReviewAnswer {
   placeId?: string;
   findings: PanelFinding[];
   elsewhere: PanelFinding[];
+  /** New warnings in the files just edited; never given to the pre-commit check, which they do not stop */
+  warnings?: PanelFinding[];
   ms?: number;
 }
 
@@ -204,6 +206,7 @@ export class HubAutomation {
       const rel = (f: Finding) => (several ? { ...this.relative(root, f), file: f.file.replace(/\\/g, "/") } : this.relative(root, f));
       out.findings.push(...answer.findings.map(rel));
       out.elsewhere.push(...answer.elsewhere.map(rel));
+      if (feature === "review" && answer.warnings.length) out.warnings = [...(out.warnings ?? []), ...answer.warnings.map(rel)];
     }
     if (!ran) return { ...out, disabled: true };
     return { ...out, ms: Date.now() - started };
@@ -331,15 +334,7 @@ export class HubAutomation {
     const file = this.options.hooksFile;
     if (!file) return;
     try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      try {
-        fs.writeFileSync(temp, `${JSON.stringify({ folders: Object.fromEntries(this.hookFolders), stale: [...this.staleHooks] }, null, 2)}\n`);
-        fs.renameSync(temp, file);
-      } catch (err) {
-        fs.rmSync(temp, { force: true });
-        throw err;
-      }
+      writeAtomic(file, `${JSON.stringify({ folders: Object.fromEntries(this.hookFolders), stale: [...this.staleHooks] }, null, 2)}\n`);
     } catch (error) {
       this.options.log(`Could not save ${file} (${(error as Error).message})`);
     }
@@ -380,12 +375,7 @@ export class HubAutomation {
         if (!panelCounts(rel, folder)) return;
         const now = stampOf(path.join(folder, rel));
         if (now === "gone") {
-          const prev = w.stamps.get(rel);
-          if (prev === undefined) {
-            // Might be a file removed before we ever saw an event for it
-            this.schedule(id, w);
-            return;
-          }
+          // Might be a file removed before we ever saw an event for it
           w.stamps.delete(rel);
           this.schedule(id, w);
           return;

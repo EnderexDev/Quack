@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { SyncDaemon } from "../index.js";
 import { config } from "../config.js";
+import { recordSent, withDaemon } from "./daemonFixture.js";
+import { wait } from "./helpers.js";
 import { FileWatcher } from "../fs/watcher.js";
 import { diskText } from "../util/scriptFile.js";
 import { deleteLog } from "../util/deleteLog.js";
@@ -14,39 +15,20 @@ import { deleteLog } from "../util/deleteLog.js";
 // Quack running, a `git reset --hard` deleted the script it rewrote, from Studio and disk, and
 // a merged file reached Studio with a CR on every line (PA, 22/10/26).
 
-const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
 const place = [
   { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"], parentGuid: "root" },
   { guid: "sp", className: "ModuleScript", name: "Species", path: ["ReplicatedStorage", "Species"], parentGuid: "rs", source: "local a = 1\nreturn a" },
 ];
 
-async function withDaemon(body: (daemon: any, file: string, sent: any[]) => Promise<void>): Promise<void> {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-rewrite-"));
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port, liveFsSync: config.liveFsSync };
-  let daemon: any;
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prev.liveFsSync, enabled: true };
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    daemon.ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
-    daemon.handleStudioMessage({ type: "fullSnapshot", data: place, placeId: 7 });
+const withSpecies = (body: (daemon: any, file: string, sent: any[]) => Promise<void>): Promise<void> =>
+  withDaemon({ liveFsSync: true }, async ({ daemon, tmp }) => {
+    const sent = recordSent(daemon);
+    (daemon as any).handleStudioMessage({ type: "fullSnapshot", data: place, placeId: 7 });
     const file = path.join(tmp, "ReplicatedStorage", "Species.luau");
     assert.equal(fs.readFileSync(file, "utf8"), "local a = 1\nreturn a");
     sent.length = 0;
     await body(daemon, file, sent);
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-}
+  });
 
 /** git's way: unlink, then a new file (a new inode) at the same path */
 function rewrite(file: string, text: string): void {
@@ -55,7 +37,7 @@ function rewrite(file: string, text: string): void {
 }
 
 test("a script git rewrites in place (delete, then the same path) is patched, never deleted", async () => {
-  await withDaemon(async (daemon, file, sent) => {
+  await withSpecies(async (daemon, file, sent) => {
     daemon.handleFileDelete(file);
     rewrite(file, "local a = 2\nreturn a");
     daemon.handleFileAdd(file, "local a = 2\nreturn a");
@@ -68,7 +50,7 @@ test("a script git rewrites in place (delete, then the same path) is patched, ne
 });
 
 test("a rewrite whose add event never came is caught when the buffered delete fires", async () => {
-  await withDaemon(async (daemon, file, sent) => {
+  await withSpecies(async (daemon, file, sent) => {
     daemon.handleFileDelete(file);
     rewrite(file, "local a = 3\nreturn a");
     await wait(daemon.moveWindowMs + 200);
@@ -78,7 +60,7 @@ test("a rewrite whose add event never came is caught when the buffered delete fi
 });
 
 test("a script really deleted on disk is still deleted in Studio", async () => {
-  await withDaemon(async (daemon, file, sent) => {
+  await withSpecies(async (daemon, file, sent) => {
     fs.rmSync(file);
     daemon.handleFileDelete(file);
     await wait(daemon.moveWindowMs + 200);
@@ -111,7 +93,7 @@ test("a CRLF file from git reaches Studio as LF, and the same text in CRLF is no
     fs.rmSync(root, { recursive: true, force: true });
   }
 
-  await withDaemon(async (daemon, file, sent) => {
+  await withSpecies(async (daemon, file, sent) => {
     // The checkout wrote Studio's own text with CRLF: nothing to send
     fs.writeFileSync(file, "local a = 1\r\nreturn a", "utf8");
     daemon.handleFileChange(file, diskText(fs.readFileSync(file, "utf8")));
@@ -120,7 +102,7 @@ test("a CRLF file from git reaches Studio as LF, and the same text in CRLF is no
 });
 
 test("a file git wrote with CRLF and Studio's text is left alone, so git does not see it modified", async () => {
-  await withDaemon(async (daemon, file) => {
+  await withSpecies(async (daemon, file) => {
     const crlf = Buffer.from("local a = 1\r\nreturn a", "utf8");
     fs.writeFileSync(file, crlf);
     daemon.fileWriter.writeScript(daemon.tree.getNode("sp"));
@@ -129,7 +111,7 @@ test("a file git wrote with CRLF and Studio's text is left alone, so git does no
 });
 
 test("a script Studio holds with CRLF is not rewritten on every connect", async () => {
-  await withDaemon(async (daemon, file, sent) => {
+  await withSpecies(async (daemon, file, sent) => {
     // Studio holds the CRLF text a merge sent before CRs were kept out; the file has it too
     const crlf = "local a = 1\r\nreturn a";
     const studio = place.map((node) => (node.guid === "sp" ? { ...node, source: crlf } : node));
@@ -151,7 +133,7 @@ test("a script Studio holds with CRLF is not rewritten on every connect", async 
 });
 
 test("a script created, edited or deleted in Studio is one line in the log, with the right mark", async () => {
-  await withDaemon(async (daemon) => {
+  await withSpecies(async (daemon) => {
     const lines: string[] = [];
     const original = console.log;
     console.log = (...args: any[]) => {
@@ -183,7 +165,7 @@ test("a script created, edited or deleted in Studio is one line in the log, with
 test("a tree deleted in Studio is one line with its count, even with the root arriving last", async () => {
   // Anime Astral, 07/11/26: Workspace.Worlds.0 (82 instances) was 82 red lines, its own the last,
   // and nothing said whether Studio or Quack had deleted it
-  await withDaemon(async (daemon, _file, sent) => {
+  await withSpecies(async (daemon, _file, sent) => {
     const lines: string[] = [];
     const original = console.log;
     console.log = (...args: any[]) => {
@@ -246,20 +228,9 @@ test("thousands of deletes with no common root are grouped in linear time", () =
 });
 
 test("a service's directory that git removes and brings back is never deleted nor made a Folder", async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-service-dir-"));
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port, liveFsSync: config.liveFsSync };
-  let daemon: any;
-  try {
-    config.syncDir = tmp;
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prev.liveFsSync, enabled: true };
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    daemon.ipc.send = (message: any) => {
-      sent.push(message);
-      return true;
-    };
+  await withDaemon({ liveFsSync: true }, async ({ daemon: started, tmp }) => {
+    const daemon = started as any;
+    const sent = recordSent(daemon);
     daemon.handleStudioMessage({
       type: "fullSnapshot",
       placeId: 7,
@@ -300,11 +271,7 @@ test("a service's directory that git removes and brings back is never deleted no
       ["LocalScript StarterPlayer/StarterPlayerScripts/Animator"],
       "no Folder named like a service",
     );
-  } finally {
-    await daemon?.stop();
-    Object.assign(config, prev);
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  });
 });
 
 test("an expected write that never happened does not swallow the same text arriving later from outside", async () => {

@@ -1,6 +1,6 @@
 // The hidden window probe: a debug build in a test profile of its own builds both windows
 // HIDDEN at the start real-window.mjs would use, reads where they are (Tauri API), moves them off
-// screen, reads again, tries DWM's cloak and transitions attributes, writes it all and exits
+// screen, reads again, writes it all and exits
 // before anything shows (QUACK_TEST_WINDOW_PROBE, main.rs window_probe). No window is shown at
 // any point: the app exits with 4 if one ever reads as visible. The foreground sampler runs all
 // the same.
@@ -30,7 +30,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sleep } from "./capture.mjs";
-import { clearOwner, desktopHelper, takeTurn, writeOwner } from "./desktop.mjs";
+import { clearOwner, desktopHelper, removeProfile, takeTurn, writeOwner } from "./desktop.mjs";
 import { foregroundSampler, freePorts, processesNaming } from "./real-window.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -153,12 +153,7 @@ try {
   await sleep(500);
   report.stillRunning = processesNaming(profile, failures).map((p) => `${p.pid} ${p.name}`);
   sampler.child.kill();
-  try {
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  } catch (error) {
-    report.removeError = error.message;
-  }
-  report.profileRemoved = !fs.existsSync(profile);
+  removeProfile(profile, report);
 }
 if (watchMs) report.watchPace = report.watchRounds ? Number(report.watchRounds) / (watchMs / 50) : 0;
 console.log(JSON.stringify(report, null, 2));

@@ -1,13 +1,14 @@
 --!nocheck
--- Quack Test: what a play has and Lune's instances lack, added with roblox.implementMethod and
--- implementProperty. Lune never lets these replace a member it has (measured 23/11/26), so only
--- missing members are added. Nothing here knows any particular game.
+-- Quack Test: what a play has and the engine's instances lack, added with roblox.implementMethod
+-- and implementProperty. These never replace a member the instances have (measured 23/11/26), so
+-- only missing members are added. Nothing here knows any particular game.
 --
 --  - The frames: Heartbeat and the other RunService events tick from one loop, started when a
 --    run starts.
---  - Change signals (Changed, AttributeChanged, ChildAdded...): Lune has no hook on a property
---    write, so each signal compares what it watches once a frame, and only while something is
---    connected to it. It fires a frame later than the write, as deferred signals do.
+--  - Change signals (Changed, AttributeChanged, ChildAdded, the tags'...): Quack's engine tells of
+--    each change (changes.luau). Lune has no hook on a property write, so on it each signal
+--    compares what it watches once a frame, and only while something is connected to it. It fires
+--    a frame later than the write, as deferred signals do.
 --  - The network: one simulated player, joined the first time client code runs, with remotes
 --    between the realms delivered a frame later with their arguments copied. The design follows
 --    LuneTest's simulated network (MIT, Austin Barikdar; see NOTICE.md).
@@ -16,6 +17,7 @@
 --    core GUI) is accepted and does nothing. What gives the game data only Roblox has (physics,
 --    the web, purchases) is left missing: the run says it did not run outside Studio.
 
+local LuneDateTime = require("@lune/datetime")
 local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
 local task = require("@lune/task")
@@ -156,125 +158,140 @@ return function(ctx)
 		end
 	end
 
-	implementProperty("Instance", "Changed", function(self)
-		return watched(self, "Changed", function(signal)
-			if self:IsA("ValueBase") then
-				local last = read(self, "Value")
+	local changeSignals = ctx.engine and require("./changes")(ctx, ctx.engine)
+	if changeSignals then
+		for name, start in changeSignals.events do
+			implementProperty("Instance", name, function(self)
+				return changeSignals.signal(self, name, start or nil)
+			end)
+		end
+		implementMethod("Instance", "GetPropertyChangedSignal", function(self, prop: string)
+			return changeSignals.property(self, prop)
+		end)
+		implementMethod("Instance", "GetAttributeChangedSignal", function(self, name: string)
+			return changeSignals.attribute(self, name)
+		end)
+	else
+		implementProperty("Instance", "Changed", function(self)
+			return watched(self, "Changed", function(signal)
+				if self:IsA("ValueBase") then
+					local last = read(self, "Value")
+					return function()
+						local value = read(self, "Value")
+						if value ~= last then
+							last = value
+							signal:Fire(value)
+						end
+					end
+				end
+				local name, parent = self.Name, self.Parent
 				return function()
-					local value = read(self, "Value")
+					if self.Name ~= name then
+						name = self.Name
+						signal:Fire("Name")
+					end
+					if self.Parent ~= parent then
+						parent = self.Parent
+						signal:Fire("Parent")
+					end
+				end
+			end)
+		end)
+
+		implementMethod("Instance", "GetPropertyChangedSignal", function(self, prop: string)
+			return watched(self, `prop:{prop}`, function(signal)
+				local last = read(self, prop)
+				return function()
+					local value = read(self, prop)
 					if value ~= last then
 						last = value
-						signal:Fire(value)
+						signal:Fire()
 					end
 				end
-			end
-			local name, parent = self.Name, self.Parent
-			return function()
-				if self.Name ~= name then
-					name = self.Name
-					signal:Fire("Name")
-				end
-				if self.Parent ~= parent then
-					parent = self.Parent
-					signal:Fire("Parent")
-				end
-			end
+			end)
 		end)
-	end)
 
-	implementMethod("Instance", "GetPropertyChangedSignal", function(self, prop: string)
-		return watched(self, `prop:{prop}`, function(signal)
-			local last = read(self, prop)
-			return function()
-				local value = read(self, prop)
-				if value ~= last then
-					last = value
-					signal:Fire()
-				end
-			end
-		end)
-	end)
-
-	implementProperty("Instance", "AttributeChanged", function(self)
-		return watched(self, "AttributeChanged", function(signal)
-			local last = self:GetAttributes()
-			return function()
-				local now = self:GetAttributes()
-				for name, value in now do
-					if last[name] ~= value then
-						signal:Fire(name)
-					end
-				end
-				for name in last do
-					if now[name] == nil then
-						signal:Fire(name)
-					end
-				end
-				last = now
-			end
-		end)
-	end)
-
-	implementMethod("Instance", "GetAttributeChangedSignal", function(self, name: string)
-		return watched(self, `attr:{name}`, function(signal)
-			local last = self:GetAttribute(name)
-			return function()
-				local value = self:GetAttribute(name)
-				if value ~= last then
-					last = value
-					signal:Fire()
-				end
-			end
-		end)
-	end)
-
-	local function membership(key: string, list: (inst: any) -> { any }, removed: boolean, every: number?)
-		implementProperty("Instance", key, function(self)
-			return watched(self, key, function(signal)
-				local last = setOf(list(self))
+		implementProperty("Instance", "AttributeChanged", function(self)
+			return watched(self, "AttributeChanged", function(signal)
+				local last = self:GetAttributes()
 				return function()
-					local now = setOf(list(self))
-					if removed then
-						changes(signal, last, now)
-					else
-						changes(signal, now, last)
+					local now = self:GetAttributes()
+					for name, value in now do
+						if last[name] ~= value then
+							signal:Fire(name)
+						end
+					end
+					for name in last do
+						if now[name] == nil then
+							signal:Fire(name)
+						end
 					end
 					last = now
 				end
-			end, every)
+			end)
+		end)
+
+		implementMethod("Instance", "GetAttributeChangedSignal", function(self, name: string)
+			return watched(self, `attr:{name}`, function(signal)
+				local last = self:GetAttribute(name)
+				return function()
+					local value = self:GetAttribute(name)
+					if value ~= last then
+						last = value
+						signal:Fire()
+					end
+				end
+			end)
+		end)
+
+		local function membership(key: string, list: (inst: any) -> { any }, removed: boolean, every: number?)
+			implementProperty("Instance", key, function(self)
+				return watched(self, key, function(signal)
+					local last = setOf(list(self))
+					return function()
+						local now = setOf(list(self))
+						if removed then
+							changes(signal, last, now)
+						else
+							changes(signal, now, last)
+						end
+						last = now
+					end
+				end, every)
+			end)
+		end
+		membership("ChildAdded", function(i)
+			return i:GetChildren()
+		end, false)
+		membership("ChildRemoved", function(i)
+			return i:GetChildren()
+		end, true)
+		-- a whole subtree is compared: every few frames, not every one
+		membership("DescendantAdded", function(i)
+			return i:GetDescendants()
+		end, false, 5)
+		membership("DescendantRemoving", function(i)
+			return i:GetDescendants()
+		end, true, 5)
+
+		implementProperty("Instance", "AncestryChanged", function(self)
+			return watched(self, "AncestryChanged", function(signal)
+				local parent, full = self.Parent, self:GetFullName()
+				return function()
+					local nowParent, nowFull = self.Parent, self:GetFullName()
+					if nowParent ~= parent or nowFull ~= full then
+						parent, full = nowParent, nowFull
+						signal:Fire(self, nowParent)
+					end
+				end
+			end)
+		end)
+
+		-- Lune cannot tell a Destroy from a Parent set to nil: never fired
+		implementProperty("Instance", "Destroying", function(self)
+			return inert(self, "Destroying")
 		end)
 	end
-	membership("ChildAdded", function(i)
-		return i:GetChildren()
-	end, false)
-	membership("ChildRemoved", function(i)
-		return i:GetChildren()
-	end, true)
-	-- a whole subtree is compared: every few frames, not every one
-	membership("DescendantAdded", function(i)
-		return i:GetDescendants()
-	end, false, 5)
-	membership("DescendantRemoving", function(i)
-		return i:GetDescendants()
-	end, true, 5)
-
-	implementProperty("Instance", "AncestryChanged", function(self)
-		return watched(self, "AncestryChanged", function(signal)
-			local parent, full = self.Parent, self:GetFullName()
-			return function()
-				local nowParent, nowFull = self.Parent, self:GetFullName()
-				if nowParent ~= parent or nowFull ~= full then
-					parent, full = nowParent, nowFull
-					signal:Fire(self, nowParent)
-				end
-			end
-		end)
-	end)
-
-	-- Lune cannot tell a Destroy from a Parent set to nil: never fired
-	implementProperty("Instance", "Destroying", function(self)
-		return inert(self, "Destroying")
-	end)
 
 	-- A child made by another script (or the other realm) a frame later is found; one the tree
 	-- never gets is a piece of the play this run does not have
@@ -589,6 +606,15 @@ return function(ctx)
 	-- -------------------------------------------------------------------------------------------
 	-- RunService
 
+	implementMethod("Workspace", "GetServerTimeNow", function()
+		return LuneDateTime.now().unixTimestampMillis / 1000
+	end)
+	-- a run here ends with its process: no server closes, so the function never runs
+	implementMethod("DataModel", "BindToClose", function(_, fn)
+		if type(fn) ~= "function" then
+			error("BindToClose takes a function", 2)
+		end
+	end)
 	implementMethod("RunService", "IsServer", function()
 		return realm.current() == "server"
 	end)
@@ -644,34 +670,168 @@ return function(ctx)
 		end))
 	end)
 
-	local tagSignals = {}
-	implementMethod("CollectionService", "GetTagged", function(_, tag)
-		local out = {}
-		for _, d in game:GetDescendants() do
-			if d:HasTag(tag) then
-				table.insert(out, d)
-			end
+	-- a tag as Roblox checks it (level 3: past this check and the method, the script that called it)
+	local function tagArgument(tag)
+		if tag == nil then
+			error("Argument 1 missing or nil", 3)
 		end
-		return out
-	end)
-	implementMethod("CollectionService", "GetAllTags", function()
-		local seen, out = {}, {}
-		for _, d in game:GetDescendants() do
-			for _, tag in d:GetTags() do
-				if not seen[tag] then
-					seen[tag] = true
-					table.insert(out, tag)
+		local kind = typeof(tag)
+		if kind ~= "string" and kind ~= "number" then
+			error(`Unable to cast {kind} to string`, 3)
+		end
+	end
+
+	if changeSignals then
+		implementMethod("CollectionService", "GetTagged", function(_, tag)
+			tagArgument(tag)
+			return ctx.engine.tagged(game, tostring(tag))
+		end)
+		implementMethod("CollectionService", "GetAllTags", function()
+			return ctx.engine.allTags(game)
+		end)
+		for name, which in { GetInstanceAddedSignal = "added", GetInstanceRemovedSignal = "removed" } do
+			implementMethod("CollectionService", name, function(_, tag)
+				tagArgument(tag)
+				return changeSignals.tag(tostring(tag), which)
+			end)
+		end
+	else
+		implementMethod("CollectionService", "GetTagged", function(_, tag)
+			tagArgument(tag)
+			local out = {}
+			for _, d in game:GetDescendants() do
+				if d:HasTag(tag) then
+					table.insert(out, d)
 				end
 			end
+			return out
+		end)
+		implementMethod("CollectionService", "GetAllTags", function()
+			local seen, out = {}, {}
+			for _, d in game:GetDescendants() do
+				for _, tag in d:GetTags() do
+					if not seen[tag] then
+						seen[tag] = true
+						table.insert(out, tag)
+					end
+				end
+			end
+			return out
+		end)
+
+		-- GetInstanceAddedSignal and GetInstanceRemovedSignal: while a handler listens to a tag, who
+		-- carries it inside the DataModel is compared every few frames (one walk for every tag
+		-- listened to), which sees an instance entering or leaving the tree and a tag a call left to
+		-- Lune changed; a tag changed through CollectionService or instance:AddTag (tags.luau) fires
+		-- at once through ctx.tagChanged.
+		-- Known limits, accepted (before this, these signals never fired at all): a handler connected
+		-- inside another tag handler, or between two walks, can hear a change made before it connected;
+		-- a model destroyed in the middle of a batch of added instances still reaches the handler.
+		local tagWatch = {} -- tag -> { added, removed, last }
+		local tagPolling = false
+
+		local function taggedSets(tags)
+			local sets = {}
+			for tag in tags do
+				sets[tag] = {}
+			end
+			for _, d in game:GetDescendants() do
+				for _, tag in d:GetTags() do
+					local set = sets[tag]
+					if set then
+						set[d] = true
+					end
+				end
+			end
+			return sets
 		end
-		return out
-	end)
-	-- Lune cannot see a tag being added: these never fire (GetTagged reads the tags as they are)
-	for _, name in { "GetInstanceAddedSignal", "GetInstanceRemovedSignal" } do
-		implementMethod("CollectionService", name, function(_, tag)
-			local key = `{name}:{tag}`
-			tagSignals[key] = tagSignals[key] or Signal.new()
-			return tagSignals[key]
+
+		local function listened(w): boolean
+			return w.added:HasConnections() or w.removed:HasConnections()
+		end
+
+		local function startTagPolling()
+			if tagPolling then
+				return
+			end
+			tagPolling = true
+			local n = 0
+			table.insert(watchers, function()
+				n += 1
+				if n % 5 ~= 0 then
+					return
+				end
+				local live = {}
+				for tag, w in tagWatch do
+					if listened(w) then
+						live[tag] = true
+					else
+						w.last = nil -- read afresh when a handler connects again
+					end
+				end
+				if next(live) == nil then
+					return
+				end
+				local sets = taggedSets(live)
+				for tag in live do
+					local w = tagWatch[tag]
+					local now = sets[tag]
+					if w.last then
+						changes(w.added, now, w.last)
+						changes(w.removed, w.last, now)
+					end
+					w.last = now
+				end
+			end)
+			ctx.startFrames()
+		end
+
+		local function tagEntry(tag: string)
+			local w = tagWatch[tag]
+			if not w then
+				w = { added = Signal.new(), removed = Signal.new() }
+				-- the first handler after none (at the start, or after every one disconnected) reads
+				-- who has the tag now: they do not fire, as in Roblox, and a change made while nobody
+				-- listened is not fired late
+				local function connect(self, fn)
+					local fresh = not listened(w)
+					local connection = Signal.Connect(self, fn)
+					if fresh then
+						w.last = taggedSets({ [tag] = true })[tag]
+					end
+					startTagPolling()
+					return connection
+				end
+				for _, signal in { w.added, w.removed } do
+					-- Once and Wait connect through self:Connect
+					signal.Connect, signal.connect, signal.ConnectParallel = connect, connect, connect
+				end
+				tagWatch[tag] = w
+			end
+			return w
+		end
+
+		function ctx.tagChanged(inst, tag: string, added: boolean)
+			local w = tagWatch[tag]
+			if not w or not w.last or not listened(w) or not inst:IsDescendantOf(game) then
+				return
+			end
+			if added and not w.last[inst] then
+				w.last[inst] = true
+				w.added:Fire(inst)
+			elseif not added and w.last[inst] then
+				w.last[inst] = nil
+				w.removed:Fire(inst)
+			end
+		end
+
+		implementMethod("CollectionService", "GetInstanceAddedSignal", function(_, tag)
+			tagArgument(tag)
+			return tagEntry(tostring(tag)).added
+		end)
+		implementMethod("CollectionService", "GetInstanceRemovedSignal", function(_, tag)
+			tagArgument(tag)
+			return tagEntry(tostring(tag)).removed
 		end)
 	end
 

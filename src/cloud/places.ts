@@ -9,8 +9,6 @@ import type { CloudOp } from "./ops.js";
  * fails the Studio answer.
  */
 
-/** universe.team-create:read: the read-only route (MultiGetUniversesActiveSessionMembers) */
-export const TEAM_CREATE_READ_SCOPE = "universe.team-create:read";
 /** The per-place route asks a manage scope for a read (legacy develop API) */
 export const TEAM_CREATE_PLACE_SCOPE = "legacy-team-collaboration:manage";
 export const PLACE_READ_SCOPE = "universe.place:read";
@@ -66,23 +64,6 @@ export const PLACE_OPS: Record<string, CloudOp> = {
       } catch (error) {
         teamCreateRefusal(error, placeId);
       }
-    },
-  },
-  /** Who is in the Team Create sessions of up to 50 experiences (the read-only route); its answer is kept as Roblox sent it too */
-  "teamCreate.universeMembers": {
-    write: false,
-    run: async (ctx, args) => {
-      const raw = Array.isArray(args.universeIds) ? args.universeIds : [args.universeId];
-      if (!raw.length || raw.length > 50) throw new RobloxError("universeIds holds 1 to 50 experience ids");
-      const ids = [...new Set(raw.map((u: unknown) => id(u, "each universe id")))];
-      const url = new URL("https://apis.roblox.com/teamcreate/v1/MultiGetUniversesActiveSessionMembers");
-      for (const u of ids) url.searchParams.append("ids", u);
-      if (args.maxUsers !== undefined) {
-        if (typeof args.maxUsers !== "number" || !Number.isInteger(args.maxUsers) || args.maxUsers < 1 || args.maxUsers > 100) throw new RobloxError("maxUsers must be a whole number from 1 to 100");
-        url.searchParams.set("maxUsers", String(args.maxUsers));
-      }
-      const answer = await cloudRequest(ctx.env, { url: url.toString(), what: `the Team Create sessions of experience${ids.length > 1 ? "s" : ""} ${ids.join(", ")}`, permission: TEAM_CREATE_READ_SCOPE });
-      return { universeIds: ids, raw: answer.json ?? answer.text };
     },
   },
   /** A place's content safety (moderation) status: the dictionary Roblox exposes, as it came */

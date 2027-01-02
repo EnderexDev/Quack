@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
-import { SyncDaemon } from "../index.js";
 import { config } from "../config.js";
+import { recordSent, withDaemon } from "./daemonFixture.js";
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,35 +39,15 @@ const PLACE = [
   { guid: "scr", className: "Script", name: "Script", path: [...S0, "Map", "AuraCirculo", "Mihawk", "Script"], parentGuid: "mihawk", source: "print(1)" },
 ];
 
-async function withPlace(body: (daemon: any, sent: any[]) => Promise<void>): Promise<void> {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "quack-test-"));
-  const prev = { syncDir: config.syncDir, sourcemapPath: config.sourcemapPath, port: config.port, live: config.liveFsSync };
-  let daemon: SyncDaemon | undefined;
-  try {
-    config.syncDir = path.join(tmp, "sync");
-    config.sourcemapPath = path.join(tmp, "sourcemap.json");
-    config.port = 0;
-    config.liveFsSync = { ...prev.live, enabled: true };
-    daemon = new SyncDaemon();
-    const sent: any[] = [];
-    (daemon as any).ipc.send = (msg: any) => (sent.push(msg), true);
+const withPlace = (body: (daemon: any, sent: any[]) => Promise<void>): Promise<void> =>
+  withDaemon({ syncDir: "sync", liveFsSync: true }, async ({ daemon }) => {
+    const sent = recordSent(daemon);
     (daemon as any).ipc.deleteInstance = (guid?: string, p?: string[]) => (sent.push({ type: "deleteInstance", guid, path: p }), true);
     (daemon as any).handleStudioMessage({ type: "fullSnapshot", placeId: 1, data: PLACE });
     await wait(400);
     sent.length = 0;
     await body(daemon, sent);
-  } finally {
-    try {
-      await daemon?.stop();
-    } finally {
-      config.syncDir = prev.syncDir;
-      config.sourcemapPath = prev.sourcemapPath;
-      config.port = prev.port;
-      config.liveFsSync = prev.live;
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  }
-}
+  });
 
 const summary = (sent: any[]) => sent.map((m) => `${m.type} ${m.guid ?? ""} ${(m.parentPath ?? m.path ?? []).join("/")} ${m.name ?? ""}`.trim()).join("\n");
 const structural = (sent: any[]) => sent.filter((m) => m.type === "deleteInstance" || m.type === "createInstance" || m.type === "moveInstance");

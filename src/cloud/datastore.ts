@@ -133,6 +133,7 @@ const limitArg = (raw: unknown, fallback: number, max: number) => {
 /** The value a save sends: JSON text from the caller (a string that is not JSON is a string value) */
 function newValue(a: Record<string, any>): unknown {
   if (a.value === undefined) throw new RobloxError("value is required: the entry's new value, as JSON");
+  if (a.parsed === true) return a.value;
   if (typeof a.value === "string") {
     try {
       return JSON.parse(a.value);
@@ -234,7 +235,8 @@ export const datastoreOps: Record<string, CloudOp> = {
       if (typeof a.matchVersion === "string" && a.matchVersion) url.searchParams.set("matchVersion", a.matchVersion);
       if (a.exclusiveCreate === true) url.searchParams.set("exclusiveCreate", "true");
       const headers: Record<string, string> = { "content-md5": createHash("md5").update(body).digest("base64") };
-      if (a.attributes !== undefined) headers["roblox-entry-attributes"] = JSON.stringify(a.attributes);
+      // A header takes no character past U+00FF: JSON's own escapes carry them
+      if (a.attributes !== undefined) headers["roblox-entry-attributes"] = JSON.stringify(a.attributes).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
       if (Array.isArray(a.userIds)) headers["roblox-entry-userids"] = JSON.stringify(a.userIds.map(Number));
       try {
         const { json } = await cloudRequest(ctx.env, { method: "POST", url: url.toString(), what: `saving ${label(r)}`, permission: WRITE_UPDATE, body, headers });

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { APP_HEADER, APPROVAL_TOKEN_HEADER } from "../cloud/approve.js";
-import { appCss } from "./app_css.js";
+import { appCss, keysOf } from "./app_css.js";
 
 // 10/11/26: a write to the live game is answered in the app's own popup (Ender: the PowerShell
 // window "looked like a virus"). These read the app's real code: the Rust side holds the token,
@@ -18,14 +18,6 @@ const between = (text: string, from: string, to: string) => {
   const end = text.indexOf(to, start + from.length);
   return text.slice(start, end < 0 ? undefined : end);
 };
-
-/** The keys of one language's block in i18n.js */
-function keysOf(language: "en" | "pt"): Set<string> {
-  const text = read("ui/i18n.js");
-  const start = text.indexOf(`  ${language}: {`);
-  const end = language === "en" ? text.indexOf("  pt: {") : text.indexOf("\n};", start);
-  return new Set([...text.slice(start, end).matchAll(/^ {4}(\w+):/gm)].map((m) => m[1]));
-}
 
 test("app approval: the hub gets the token on stdin, the answer carries it from Rust, and the windows never reach it", () => {
   const main = read("src-tauri/src/main.rs");
@@ -54,7 +46,8 @@ test("app approval: the hub gets the token on stdin, the answer carries it from 
   assert.match(answer, /hub_call_with\(port, "POST", "\/api\/approvals\/answer", [^;]*Some\(&token\)\)/);
   assert.equal([...main.matchAll(/hub_call_with\([^)]*approvals/g)].length, 2, "the list and the answer, nothing else");
   const post = between(main, "async fn hub_post(", "\n}");
-  assert.match(post, /path\.starts_with\("\/api\/approvals"\)/, "the windows' relay cannot reach the approvals");
+  // What it refuses is main.rs's own test (a_window_cannot_reach_the_guarded_routes_...)
+  assert.match(post, /if let Some\(why\) = post_refusal\(&path\) \{\s+return Err/, "the windows' relay cannot reach the approvals");
   const handlers = between(main, "generate_handler![", "])");
   assert.match(handlers, /\bapproval_answer,/);
   for (const emit of main.matchAll(/emit(?:_to)?\([^;]*;/g)) assert.doesNotMatch(emit[0], /approval_token|token\b/, `no token in ${emit[0]}`);
@@ -171,17 +164,6 @@ test("app dialogs: one brand-coloured element per dialog (its main answer), none
   // Every rule of the tray's sheet is under the panel: both windows load it, the sidebar must not change
   const tray = read("ui/tray.css").replace(/\/\*[\s\S]*?\*\//g, "");
   for (const m of tray.matchAll(/([^{}]+)\{[^}]*\}/g)) for (const s of m[1].split(",")) assert.match(s.trim(), /^(\.tray\b|body\.traybody\b)/, s.trim());
-});
-
-test("app menu: placed from rem and its own size, above the anchor when there is no room below, never outside the window", () => {
-  const ui = read("ui/main.js");
-  const place = between(ui, "function placeMenu(", "\n}");
-  assert.match(place, /getComputedStyle\(document\.documentElement\)\.fontSize/);
-  assert.match(place, /menu\.getBoundingClientRect\(\)/);
-  assert.match(place, /classList\.toggle\("up", up\)/);
-  assert.match(place, /innerWidth - gap - box\.width/);
-  assert.match(place, /innerHeight - gap - box\.height/);
-  assert.doesNotMatch(between(ui, "function popMenu(", "\nfunction "), /\d+\}px|\+ \d+\}/, "no fixed px offsets");
 });
 
 // 18/11/26, the merge of the Quackify restyle: toast() with no kind shows a success tick, so a

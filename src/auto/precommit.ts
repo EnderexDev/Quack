@@ -5,18 +5,13 @@ import { promisify } from "node:util";
 import { projectRoot } from "../analyze/locator.js";
 import { fileKey } from "../analyze/tree.js";
 import { loadRegistry } from "../hub/registry.js";
-import { FINDINGS_EXIT } from "./precommitHook.js";
+import { FINDINGS_EXIT, git } from "./precommitHook.js";
 import { ResidentAnalysis } from "./resident.js";
 import { autoEnabled, flavorFile, readAutoSettings } from "./settings.js";
 
 export { FINDINGS_EXIT, hookScript, hooksRepository, setPrecommitHook, type HookStatus, type PrecommitEntry } from "./precommitHook.js";
 
 const run = promisify(execFile);
-
-async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await run("git", ["-C", cwd, ...args], { windowsHide: true, timeout: 15_000 });
-  return stdout.trim();
-}
 
 export interface PrecommitContext {
   cwd: string;
@@ -108,7 +103,26 @@ export async function runPrecommit(ctx: PrecommitContext): Promise<number> {
 /** With no hub: the setting from its file, and one analysis in this process */
 async function offline(root: string, files: string[], registryFile: string, texts?: Record<string, string>, absent: string[] = []) {
   const places = loadRegistry(registryFile).places;
-  const placeId = Object.entries(places).find(([, p]) => fileKey(real(p.folder)) === fileKey(real(root)))?.[0];
+  const entries = Object.entries(places);
+  let placeId = entries.find(([, p]) => fileKey(real(p.folder)) === fileKey(real(root)))?.[0];
+  if (!placeId) {
+    const commonOf = async (dir: string) => {
+      if (!fs.existsSync(dir)) return undefined;
+      try {
+        return fileKey(real(await git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])));
+      } catch {
+        return undefined;
+      }
+    };
+    const mine = await commonOf(root);
+    if (mine) {
+      const same: string[] = [];
+      for (const [id, p] of entries) {
+        if ((await commonOf(p.folder)) === mine) same.push(id);
+      }
+      if (same.length === 1) placeId = same[0];
+    }
+  }
   if (!autoEnabled(readAutoSettings(flavorFile(registryFile, "automation")), "precommit", placeId)) return { disabled: true, findings: [] };
   const answer = await new ResidentAnalysis().run({ root, files, placeFolders: Object.values(places).map((p) => p.folder), ...(texts ? { texts } : {}), ...(absent.length ? { absent } : {}) });
   return { findings: answer.findings.map((f) => ({ ...f, file: path.relative(root, f.file).replace(/\\/g, "/") })) };

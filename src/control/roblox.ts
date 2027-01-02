@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Vault, type Dpapi } from "../cloud/vault.js";
+import { readJson, writeAtomic } from "../util/files.js";
 
 /**
  * Quack: the Roblox web tools that need no Studio, run in the command's own process: the engine
@@ -65,22 +66,6 @@ async function getJson(env: RobloxEnv, url: string, what: string): Promise<any> 
     return JSON.parse(body);
   } catch {
     throw new RobloxError(`${what}: the answer is not JSON`);
-  }
-}
-
-/** Write through a temporary file: a reader never sees half a file */
-function writeAtomic(file: string, data: string | Buffer): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${randomBytes(3).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, data);
-  fs.renameSync(tmp, file);
-}
-
-function readJson(file: string): any {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return undefined;
   }
 }
 

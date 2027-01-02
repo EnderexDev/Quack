@@ -64,12 +64,12 @@ export interface HubLinkHandlers {
   /** A successor on standby applies its predecessor's last changes and takes the Studio */
   takeOver: (request: { file?: string }) => Promise<{ applied: number }>;
   /** Quack: `quackdev play`: swap one worktree's scripts (or several worktrees', `worktrees`) into a playtest (POST), or read the last (GET) */
-  play?: (request: { worktree: unknown; worktrees?: unknown }) => Promise<unknown>;
-  playState?: () => unknown;
+  play: (request: { worktree: unknown; worktrees?: unknown }) => Promise<unknown>;
+  playState: () => unknown;
   /** Script files on disk with no instance in Studio (`quack wait` lists them); fix sends their creates again */
-  unsynced?: (fix: boolean) => string[];
+  unsynced: (fix: boolean) => string[];
   /** Quack: one Studio tool call (eval, exec, playtest, screenshot, logs, key, device); a refusal says why */
-  studio?: (tool: string, args: Record<string, any>) => Promise<unknown>;
+  studio: (tool: string, args: Record<string, any>) => Promise<unknown>;
 }
 
 /** A tool call carries Luau code: larger than the other requests */
@@ -128,11 +128,11 @@ export class HubLink {
       return true;
     }
     if (url.pathname === "/play" && req.method === "GET") {
-      send(200, { play: this.handlers.playState?.() ?? null });
+      send(200, { play: this.handlers.playState() });
       return true;
     }
     if (url.pathname === "/unsynced" && req.method === "GET") {
-      send(200, { files: this.handlers.unsynced?.(false) ?? [] });
+      send(200, { files: this.handlers.unsynced(false) });
       return true;
     }
     if (req.method !== "POST") {
@@ -198,26 +198,18 @@ export class HubLink {
           (error: Error) => send(500, { error: error.message }),
         );
       } else if (url.pathname === "/play") {
-        if (!this.handlers.play) {
-          send(404, { error: "this daemon cannot play a worktree" });
-          return;
-        }
         this.handlers.play({ worktree: parsed?.worktree, ...(parsed?.worktrees !== undefined ? { worktrees: parsed.worktrees } : {}) }).then(
           (result) => send(200, { play: result }),
           (error: Error) => send(409, { error: error.message }),
         );
       } else if (url.pathname === "/studio") {
-        if (!this.handlers.studio) {
-          send(404, { error: "this daemon has no Studio tools" });
-          return;
-        }
         const args = parsed?.args && typeof parsed.args === "object" && !Array.isArray(parsed.args) ? parsed.args : {};
         this.handlers.studio(typeof parsed?.tool === "string" ? parsed.tool : "", args).then(
           (result) => send(200, { result }),
           (error: Error) => send(409, { error: error.message }),
         );
       } else if (url.pathname === "/unsynced") {
-        send(200, { files: this.handlers.unsynced?.(true) ?? [] });
+        send(200, { files: this.handlers.unsynced(true) });
       } else if (url.pathname === "/kick") {
         this.handlers.kick(typeof parsed?.why === "string" ? parsed.why.slice(0, 300) : "another Studio took this place over.");
         send(200, { ok: true });

@@ -433,7 +433,8 @@ export class IPCServer {
       try {
         const message: any = JSON.parse(data.toString());
         if (message?.type === "peerHello" && (message.source === "server" || message.source === "client")) {
-          // Quack: a plugin that answers tools; a newer socket of the same peer replaces the older.
+          // Quack: a plugin that answers tools (a socket that never sends this is a plugin older than
+          // 08/11/26, which answers none); a newer socket of the same peer replaces the older.
           // A client names its player (a multiplayer test has several): only that player's older
           // socket is replaced
           const player = typeof message.player === "string" && message.player ? message.player : undefined;
@@ -728,6 +729,13 @@ export class IPCServer {
     if (!client || client.readyState !== WebSocket.OPEN) return;
     const busy: DaemonMessage = { type: "daemonBusy", message: why };
     client.send(JSON.stringify(busy), () => client.close());
+  }
+
+  /** Gracefully closes the active Studio socket after queued messages have been sent */
+  public closeClient(): void {
+    const client = this.client;
+    if (!client || client.readyState !== WebSocket.OPEN) return;
+    client.close();
   }
 
   /**

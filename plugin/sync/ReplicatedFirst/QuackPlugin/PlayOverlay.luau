@@ -13,6 +13,8 @@
 
 local StudioTestService = game:GetService("StudioTestService")
 
+local StudioTools = require("./StudioTools")
+
 local PlayOverlay = {}
 
 -- The restore waits for the first stall above this once the edit DataModel left edit mode.
@@ -30,13 +32,7 @@ local MARK = "QuackPlayCheck"
 
 --- FNV-1a 32 over the bytes, as 8 hex digits; the daemon computes the same (src/play/overlay.ts)
 function PlayOverlay.hash(text: string): string
-	local hash = 0x811c9dc5
-	for i = 1, #text do
-		hash = bit32.bxor(hash, string.byte(text, i))
-		-- hash * 16777619 mod 2^32, without losing bits in a double: 16777619 = 2^24 + 403
-		hash = (bit32.lshift(hash, 24) + hash * 403) % 4294967296
-	end
-	return string.format("%08x", hash)
+	return string.format("%08x", StudioTools.fnv(text))
 end
 
 local function serviceOrChild(parent: Instance, segment: string, first: boolean): Instance?
@@ -88,16 +84,16 @@ function PlayOverlay.run(message: any, guidMap: { [string]: Instance }): Result
 	-- whether a tab was ever edited, so every open tab of a swapped script is closed first; a tab's
 	-- text is the script's own, so closing loses nothing
 	local closedTabs: { string } = {}
-	if message.keepTabs ~= true then
-		local okService, editor = pcall(function() return game:GetService("ScriptEditorService") end)
-		if okService then
-			for _, patch in message.patches or {} do
-				local instance = guidMap[patch.guid]
-				if instance and instance:IsA("LuaSourceContainer") then
-					local okDoc, doc = pcall(function() return (editor :: any):FindScriptDocument(instance) end)
-					if okDoc and doc and not doc:IsCommandBar() then
-						if pcall(function() doc:CloseAsync() end) then table.insert(closedTabs, instance:GetFullName()) end
-					end
+	local okService, editor = pcall(function() return game:GetService("ScriptEditorService") end)
+	if okService then
+		for _, patch in message.patches or {} do
+			local instance = guidMap[patch.guid]
+			if instance and instance:IsA("LuaSourceContainer") then
+				local okDoc, doc = pcall(function() return (editor :: any):FindScriptDocument(instance) end)
+				if okDoc and doc and not doc:IsCommandBar() then
+					-- CloseAsync answers false and why when Studio keeps the tab, with no error
+					local okClose, closed = pcall(function() return doc:CloseAsync() end)
+					if okClose and closed ~= false then table.insert(closedTabs, instance:GetFullName()) end
 				end
 			end
 		end
@@ -214,12 +210,7 @@ function PlayOverlay.run(message: any, guidMap: { [string]: Instance }): Result
 
 	if not waited then return { ok = false, error = `restored after an error: {waitError}`, windowMs = windowMs, applied = applied, closedTabs = closedTabs, swapped = swapped } end
 	if startError then return { ok = false, error = startError, windowMs = windowMs, applied = applied, closedTabs = closedTabs, swapped = swapped } end
-	if not copied and not StudioTestService.EditModeActive then
-		-- The play started and no stall reached the threshold (a copy too quick to stall the
-		-- edit DataModel): after MAX_HOLD_SECONDS the copy is long done. The play's check decides
-		return { ok = true, windowMs = windowMs, applied = applied, stalls = stalls, closedTabs = closedTabs, swapped = swapped }
-	end
-	if not copied then
+	if not copied and StudioTestService.EditModeActive then
 		return {
 			ok = false,
 			error = `Studio did not copy the place within {MAX_HOLD_SECONDS} s; the swap was restored`,
@@ -229,6 +220,8 @@ function PlayOverlay.run(message: any, guidMap: { [string]: Instance }): Result
 			swapped = swapped,
 		}
 	end
+	-- Not copied here: the play started and no stall reached the threshold (a copy too quick to stall
+	-- the edit DataModel). After MAX_HOLD_SECONDS the copy is long done, and the play's check decides
 	return { ok = true, windowMs = windowMs, applied = applied, stalls = stalls, closedTabs = closedTabs, swapped = swapped }
 end
 

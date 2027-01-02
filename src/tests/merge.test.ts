@@ -206,6 +206,14 @@ test("cmd.exe arguments are quoted, and what it would expand is refused", () => 
   for (const bad of ['a"b', "%PATH%", "a^b", "!x!"]) assert.throws(() => quoteForCmd(bad));
 });
 
+/** The .cmd (or shell script) that starts `js` with node */
+function wrapCli(dir: string, name: string, js: string): string {
+  const windows = process.platform === "win32";
+  const bin = path.join(dir, windows ? `${name}.cmd` : name);
+  fs.writeFileSync(bin, windows ? `@"${process.execPath}" "${js}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+
 /**
  * A fake AI CLI: a .cmd on Windows (how npm installs codex) that records where it ran and its
  * arguments and answers with a merge. The real aiMerge must start it, in an empty folder.
@@ -220,14 +228,7 @@ function fakeCli(dir: string, name: string, reply: string): string {
     `  process.stdout.write(${JSON.stringify(reply)});`,
     "});",
   ].join("\n"));
-  if (process.platform === "win32") {
-    const cmd = path.join(dir, `${name}.cmd`);
-    fs.writeFileSync(cmd, `@"${process.execPath}" "${js}" %*\r\n`);
-    return cmd;
-  }
-  const sh = path.join(dir, name);
-  fs.writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
-  return sh;
+  return wrapCli(dir, name, js);
 }
 
 test("the real aiMerge starts an npm-style CLI, in an empty folder, with the prompt on stdin", async () => {
@@ -327,14 +328,7 @@ function hangingCli(dir: string): { bin: string; pidFile: string } {
   const pidFile = path.join(dir, "pid.txt");
   const js = path.join(dir, "hang.cjs");
   fs.writeFileSync(js, `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
-  if (process.platform === "win32") {
-    const bin = path.join(dir, "hang.cmd");
-    fs.writeFileSync(bin, `@"${process.execPath}" "${js}" %*\r\n`);
-    return { bin, pidFile };
-  }
-  const bin = path.join(dir, "hang");
-  fs.writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
-  return { bin, pidFile };
+  return { bin: wrapCli(dir, "hang", js), pidFile };
 }
 
 const alive = (pid: number) => {

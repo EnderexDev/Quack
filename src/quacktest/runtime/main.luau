@@ -1,10 +1,11 @@
 --!nocheck
--- Quack Test's runtime: one Lune process runs one batch of specs against the place's tree.
+-- Quack Test's runtime: one process runs one batch of specs against the place's tree, on Quack's
+-- own engine (engine/) or on Lune, the way back. `boot.engine` says which.
 --
---   lune run main.luau <boot JSON> (or a file holding it)
+--   quack-engine run main.luau <boot JSON> (or a file holding it)
 --
--- It loads the tree first (the .rbxl kept from an earlier build, else built from the sourcemap
--- or the tree file Quack wrote, then kept), prints a ready line, and waits for one request line
+-- It loads the tree first (Quack's engine reads the sourcemap or the tree file Quack wrote; on
+-- Lune, the .rbxl kept from an earlier build, else built from them and kept), prints a ready line, and waits for one request line
 -- on stdin. The hub starts it before anyone asks (a standby: the tree is loaded by the time a
 -- run comes) and replaces it after its run, since a test may change the tree; the CLI with no
 -- hub starts it and writes the request at once. Closing stdin before a request ends it. The
@@ -35,7 +36,10 @@ local bootArg = assert(process.args[1], "usage: main.luau <boot JSON, or a file 
 local boot = serde.decode("json", if string.sub(bootArg, 1, 1) == "{" then bootArg else fs.readFile(bootArg))
 local Instance = roblox.Instance
 
-local ctx = { Enum = roblox.Enum, waitTimeout = boot.waitTimeout or 2 }
+-- What only Quack's engine has; nil on Lune
+local engine = if boot.engine == "quack" then require("@quack/engine") else nil
+
+local ctx = { Enum = roblox.Enum, waitTimeout = boot.waitTimeout or 2, engine = engine }
 
 -- ---------------------------------------------------------------------------------------------
 -- Errors: what a failure says, where it happened, whether it is the code's or the run's
@@ -229,6 +233,17 @@ end
 
 local function loadTree()
 	local t = boot.tree
+	if engine then
+		local scripts
+		game, scripts = engine.loadTree(t.source)
+		fileOf = setmetatable({}, { __mode = "k" })
+		byFile = {}
+		for _, entry in scripts do
+			fileOf[entry[1]] = entry[2]
+			byFile[entry[2]] = entry[1]
+		end
+		return true, #scripts
+	end
 	local built = false
 	local index
 	-- a kept tree that cannot be read (cut, or from another Lune) is built again and replaced
@@ -322,6 +337,22 @@ local function applyPresent(present)
 	for _, inst in gone do
 		byFile[fileOf[inst]] = nil
 		fileOf[inst] = nil
+	end
+	-- Only the script went: what the disk still has under it stays, in a Folder of its name
+	local folders = {}
+	for _, inst in gone do
+		for other in fileOf do
+			if other:IsDescendantOf(inst) then
+				local folder = Instance.new("Folder")
+				folder.Name = inst.Name
+				folder.Parent = inst.Parent
+				folders[folder] = true
+				for _, child in inst:GetChildren() do
+					child.Parent = folder
+				end
+				break
+			end
+		end
 		pcall(inst.Destroy, inst)
 	end
 	for rel, p in want do
@@ -352,6 +383,13 @@ local function applyPresent(present)
 			inst = Instance.new(p.className)
 			inst.Name = name
 			inst.Parent = parent
+			-- the same script under another class: its children are its own again
+			if existing and folders[existing] then
+				for _, child in existing:GetChildren() do
+					child.Parent = inst
+				end
+				existing:Destroy()
+			end
 		end
 		fileOf[inst] = rel
 		byFile[rel] = inst
@@ -375,12 +413,10 @@ ctx.realm = require("./realm")(ctx)
 ctx.datatypes = require("./datatypes")(roblox.Enum, roblox.Vector3)
 ctx.stores = require("./stores")(ctx)
 local network = require("./roblox")(ctx)
+local tags = require("./tags")(ctx)
 local expect = require("./expect")(ctx)
 
-local count = 0
-for _ in game:GetDescendants() do
-	count += 1
-end
+local count = if engine then engine.count(game) else #game:GetDescendants()
 stdio.write(READY .. serde.encode("json", { ms = math.floor((os.clock() - started) * 1000), instances = count, scripts = scriptCount, built = built }) .. "\n")
 
 -- ---------------------------------------------------------------------------------------------
@@ -437,6 +473,12 @@ local function base(r: string)
 		return bases[r]
 	end
 	local b = {}
+	if engine then
+		-- Luau's own library, which Lune's load adds to each environment by itself
+		for name, value in engine.luau do
+			b[name] = value
+		end
+	end
 	for key, value in roblox do
 		if string.match(key, "^%u") then
 			b[key] = value
@@ -478,12 +520,18 @@ local function base(r: string)
 		end
 	end
 	b.typeof = ctx.typeof
+	-- Roblox's own part of the debug library marks the profiler, which a run here does not have
+	b.debug = table.clone(debug)
+	for _, name in { "profilebegin", "profileend", "setmemorycategory", "resetmemorycategory" } do
+		b.debug[name] = function() end
+	end
 	b.print = function(...)
 		ctx.output("print", joined(...))
 	end
 	b.warn = function(...)
 		ctx.output("warn", joined(...))
 	end
+	b[tags.HELPER] = tags.receiver
 	b.pcall = pcallx
 	b.xpcall = xpcallx
 	b.shared = {}
@@ -503,12 +551,22 @@ local function envFor(r: string, script: any, from: any)
 end
 
 local function compile(rel: string, file: string, env)
-	local ok, source = pcall(fs.readFile, file)
+	local ok, source
+	if engine then
+		source = engine.readFile(file)
+		ok = source ~= nil
+	else
+		ok, source = pcall(fs.readFile, file)
+	end
 	if not ok then
 		ctx.outside(`{rel} is not on disk`)
 	end
 	userChunks[rel] = true
-	return luau.load(source, { debugName = "=" .. rel, environment = env })
+	if engine then
+		return engine.load(source, "=" .. rel, env)
+	end
+	-- CollectionService:AddTag(instance, tag) and its kin, which Lune answers as instance:AddTag(tag)
+	return luau.load(tags.rewrite(source), { debugName = "=" .. rel, environment = env })
 end
 
 local loaded = { server = {}, client = {} }
@@ -561,6 +619,10 @@ local function requireModule(module)
 	local r = realm.current()
 	return loadOnce(module, r, function()
 		local rel = fileOf[module]
+		if not rel and engine then
+			local original = engine.copiedFrom(module)
+			rel = original and fileOf[original]
+		end
 		if not rel then
 			ctx.outside(`{module:GetFullName()} has no file on disk (only Studio has its text)`)
 		end

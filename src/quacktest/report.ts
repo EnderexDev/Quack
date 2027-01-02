@@ -32,8 +32,15 @@ export function classify(failure: RawFailure): { status: "failed" | "notRun"; re
   if (service) return { status: "notRun", reason: `the service ${service[1]} does not exist outside Studio` };
   const className = /'(\w+)' is not a valid class name/.exec(m);
   if (className) return { status: "notRun", reason: `Instance.new("${className[1]}"): a class Lune does not know` };
-  if (/to `Instance\.(AddTag|HasTag|RemoveTag|GetTags)`/.test(m)) {
-    return { status: "notRun", reason: "CollectionService's tag methods with an instance argument do not exist outside Studio (instance:AddTag(tag) does)" };
+  if (/to `Instance\.(AddTag|HasTag|RemoveTag)`: error converting Lua userdata/.test(m)) {
+    // `x:AddTag(...)` and `x.AddTag` are rewritten to run and check as in Roblox when `x` is a name
+    // or a dotted path; what still reaches Lune's own instance:AddTag(tag) with an object as the tag
+    // comes through another receiver (`list[i]:AddTag(x)`, `f():AddTag(x)`)
+    return {
+      status: "notRun",
+      reason:
+        "Lune's instance:AddTag(tag) got an object as the tag, through a receiver Quack Test does not rewrite (list[i]:AddTag, f():AddTag): either the tag passed is not a string, or it is CollectionService's method, which runs only in Studio that way (call it as CollectionService:AddTag(instance, tag) on a name or a dotted path)",
+    };
   }
   return { status: "failed" };
 }

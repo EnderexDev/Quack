@@ -14,7 +14,6 @@ const read = (p: string) => fs.readFileSync(path.join(app, p), "utf8").replace(/
 
 type Idle = {
   setWindowState(s: { focused?: boolean; shown?: boolean }): void;
-  isIdle(): boolean;
   isAsleep(): boolean;
   onIdleChange(fn: (idle: boolean) => void): () => void;
   every(ms: number, fn: () => void): { stop(): void };
@@ -56,7 +55,6 @@ test("app idle: losing the focus marks the window idle, gaining it clears it", a
   const idle = await loadIdle();
   const seen: boolean[] = [];
   idle.onIdleChange((v) => seen.push(v));
-  assert.equal(idle.isIdle(), true, "idle until the window says it has the focus");
   idle.setWindowState({ focused: true, shown: true });
   idle.setWindowState({ focused: true });
   idle.setWindowState({ focused: false });

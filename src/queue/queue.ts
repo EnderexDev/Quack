@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { changedScripts, fnv1a, foreignIn, hashAll, jobFingerprint, loadSourcemap, planGroups, publishGit, recentFiles, samePath, type Sourcemap } from "./disk.js";
-import { isLevel, RUNNER, StudioLock, type Client, type Level } from "./lock.js";
+import { effectiveRank, levelOfRank, RUNNER, StudioLock, type Client } from "./lock.js";
 import { luaString, phaseCode } from "./prelude.js";
 import { PublishLine, type PublishGit } from "./publish.js";
 import { effectiveSettings, readGameConfig, type QueueSettings } from "./settings.js";
@@ -162,7 +162,6 @@ export interface QueueOptions {
   port: StudioPort;
   settings: () => QueueSettings;
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
   alive?: (pid: number) => boolean;
   log?: (line: string) => void;
   timings?: Partial<Timings>;
@@ -201,7 +200,6 @@ const FOREIGN_PLAY = "a play Quack did not start is up, e.g. a Local Server test
 
 const shortAgo = (ms: number) => (ms < 60_000 ? `${Math.max(0, Math.round(ms / 1000))} s` : `${Math.round(ms / 60_000)} min`);
 const LEVEL_CODE: Record<string, string> = { MessageError: "ERR", MessageWarning: "WARN", MessageInfo: "INFO", MessageOutput: "OUT" };
-const ORDER: Level[] = ["critical", "blocking", "update", "normal", "low"];
 /** Answered jobs the status lists */
 const RECENT = 15;
 
@@ -244,7 +242,6 @@ export class PlaceQueue {
   private jobs = new Map<string, Job>();
   private readonly port: StudioPort;
   private readonly now: () => number;
-  private readonly sleep: (ms: number) => Promise<void>;
   private readonly alive: (pid: number) => boolean;
   private readonly log: (line: string) => void;
   private readonly t: Timings;
@@ -280,6 +277,8 @@ export class PlaceQueue {
   private multiPlay = true;
   private phase = "idle";
   private runningJob: { id: string; name: string; client: Client; since: number } | null = null;
+  private batchJobsRun = 0;
+  private batchHandled = new Set<string>();
   private waiting: { key: string; reason: string; queue: number; since: number } | null = null;
   /** Studio refuses to start a play (the jobs wait, one start a `stuckRetrySec` for the whole queue), or a foreign play is up */
   private stuck: StuckState | null = null;
@@ -292,7 +291,6 @@ export class PlaceQueue {
     this.name = options.name;
     this.port = options.port;
     this.now = options.now ?? Date.now;
-    this.sleep = options.sleep ?? ((ms) => this.cancellableSleep(ms));
     this.alive = options.alive ?? pidAlive;
     this.log = options.log ?? (() => {});
     this.t = { ...DEFAULT_TIMINGS, ...options.timings };
@@ -425,7 +423,7 @@ export class PlaceQueue {
 
   private readonly sleepResolvers = new Set<{ timer: NodeJS.Timeout; resolve: () => void }>();
 
-  private cancellableSleep(ms: number): Promise<void> {
+  private sleep(ms: number): Promise<void> {
     if (this.stopped) return Promise.resolve();
     return new Promise((resolve) => {
       const entry = {
@@ -440,8 +438,11 @@ export class PlaceQueue {
     });
   }
 
-  /** Non-blocking prune for the periodic hourly sweep so thousands of verdict files never freeze the hub */
-  private async pruneAsync(): Promise<void> {
+  /**
+   * History and verdicts older than `historyDays` go (0 keeps everything).
+   * Non-blocking prune for the periodic hourly sweep so thousands of verdict files never freeze the hub
+   */
+  async pruneAsync(): Promise<void> {
     const days = this.settings().historyDays;
     if (!days) return;
     const cutoff = this.now() - days * 86_400_000;
@@ -468,31 +469,6 @@ export class PlaceQueue {
           // gone
         }
         if ((i & 63) === 63) await new Promise<void>((r) => setImmediate(r));
-      }
-    } catch {
-      // no verdicts yet
-    }
-  }
-
-  /** History and verdicts older than `historyDays` go (0 keeps everything) */
-  prune(): void {
-    const days = this.settings().historyDays;
-    if (!days) return;
-    const cutoff = this.now() - days * 86_400_000;
-    const oldestDay = day(cutoff);
-    try {
-      for (const name of fs.readdirSync(path.join(this.dir, "history"))) {
-        const m = /^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name);
-        if (m && m[1] < oldestDay) fs.rmSync(path.join(this.dir, "history", name), { force: true });
-      }
-    } catch {
-      // no history yet
-    }
-    try {
-      const results = path.join(this.dir, "results");
-      for (const name of fs.readdirSync(results)) {
-        const file = path.join(results, name);
-        if (fs.statSync(file).mtimeMs < cutoff) fs.rmSync(file, { force: true });
       }
     } catch {
       // no verdicts yet
@@ -621,7 +597,7 @@ export class PlaceQueue {
        */
       stuck: stuck ? { kind: stuck.kind, since: stuck.since, error: stuck.error, tries: stuck.tries } : null,
       holder: holder && { ...holder, heldMs: now - holder.acquiredAt, idleMs: now - holder.lastUsed },
-      waiters: ranked.map((w) => ({ ...w, waitedMs: now - w.since, effectiveLevel: this.effectiveLevel(w.level, w.since) })),
+      waiters: ranked.map((w) => ({ ...w, waitedMs: now - w.since, effectiveLevel: levelOfRank(effectiveRank(w, now, settings.agingMin)) })),
       cap: cap && { ...cap, active: this.lock.activeCap(cap.clientId) !== null },
       running: this.runningJob && { ...this.runningJob, ms: now - this.runningJob.since },
       jobs: [...this.jobs.values()].map((j) => ({
@@ -648,11 +624,6 @@ export class PlaceQueue {
       /** The day's last answered jobs, newest first; an infra one did not run */
       recent,
     };
-  }
-
-  private effectiveLevel(level: Level, since: number): Level {
-    const steps = Math.floor((this.now() - since) / 60_000 / this.settings().agingMin);
-    return ORDER[Math.max(0, ORDER.indexOf(level) - steps)];
   }
 
   private statsCache: { file: string; size: number; value: ReturnType<PlaceQueue["computeStats"]> } | null = null;
@@ -867,6 +838,7 @@ export class PlaceQueue {
       }
       if (this.waiting?.key !== "foreign play") this.endWait();
 
+      const ranBefore = this.batchJobsRun;
       try {
         const outcome = await this.batch(jobs);
         if (outcome === "foreign play") {
@@ -881,7 +853,7 @@ export class PlaceQueue {
         if (outcome === "held") {
           this.noteWait(`hold ${this.hold?.client}`, `play held for ${this.hold?.client} to resubmit ${this.hold?.name}`, jobs.length);
           this.setPhase(`play held for ${this.hold?.client} (${Math.max(0, Math.round(((this.hold?.until ?? 0) - this.now()) / 1000))} s left)`);
-          this.lock.batchDone();
+          if (this.batchJobsRun > ranBefore) this.lock.batchDone();
           await this.sleep(Math.min(1000, this.t.lockRetryMs));
           continue;
         }
@@ -892,6 +864,7 @@ export class PlaceQueue {
         this.log(`queue: batch failed: ${(error as Error).message}`);
         // Never a verdict on the jobs: they go back to the queue after a wait. A lost lock leaves them queued as they are
         for (const job of jobs) {
+          if (this.batchHandled.has(job.id)) continue;
           const live = this.jobs.get(job.id);
           if (!live) continue;
           // Held by a refusal this batch recorded: it waits for the queue's next try, no try spent.
@@ -909,7 +882,7 @@ export class PlaceQueue {
       } finally {
         this.runningJob = null;
       }
-      this.lock.batchDone();
+      if (this.batchJobsRun > ranBefore) this.lock.batchDone();
       idleSince = this.now();
     }
     this.endWait();
@@ -1096,6 +1069,7 @@ export class PlaceQueue {
   private infra(job: Job, reason: string, { retry = true, result = {} as Partial<Verdict> } = {}): void {
     // Dropped meanwhile (its client is gone, tick() answered it): one verdict per job
     if (this.jobs.get(job.id) !== job) return;
+    this.batchHandled.add(job.id);
     const settings = this.settings();
     const tries: InfraTries = job.infra ? { ...job.infra } : { n: 0, retryAt: 0, last: "" };
     tries.n++;
@@ -1193,6 +1167,7 @@ export class PlaceQueue {
       else {
         job.state = "pending";
         job.stuck = { since, last, tries };
+        this.batchHandled.add(job.id);
       }
     }
     const streakMs = now - stuck.since;
@@ -1282,6 +1257,7 @@ export class PlaceQueue {
   }
 
   private requeueAlone(job: Job, firstRun: NonNullable<Job["soloRetry"]>): void {
+    this.batchHandled.add(job.id);
     job.soloRetry = firstRun;
     job.state = "pending";
     this.save();
@@ -1365,80 +1341,85 @@ export class PlaceQueue {
     this.runningJob = { id: job.id, name: job.name, client: job.client, since: started };
     this.save();
     this.jobsInPlay++;
-    const phases: Record<string, any> = {};
-    let clientPayload: string | null = null;
+    this.batchJobsRun++;
     try {
-      for (const phase of ["setup", "client", "check"]) {
-        if (Object.values(phases).some((p) => p.ok === false)) break;
-        phases[phase] = await this.runPhase(job, phase, clientPayload);
-        if (phase === "client") clientPayload = phases.client.payload ?? null;
-      }
-    } catch (error) {
-      phases.executor = { ok: false, error: `a phase call failed: ${(error as Error).message}` };
-    } finally {
+      const phases: Record<string, any> = {};
+      let clientPayload: string | null = null;
       try {
-        phases.cleanup = await this.runPhase(job, "cleanup", null);
+        for (const phase of ["setup", "client", "check"]) {
+          if (Object.values(phases).some((p) => p.ok === false)) break;
+          phases[phase] = await this.runPhase(job, phase, clientPayload);
+          if (phase === "client") clientPayload = phases.client.payload ?? null;
+        }
       } catch (error) {
-        phases.cleanup = { ok: false, error: `the cleanup call failed: ${(error as Error).message}` };
+        phases.executor = { ok: false, error: `a phase call failed: ${(error as Error).message}` };
+      } finally {
+        try {
+          phases.cleanup = await this.runPhase(job, "cleanup", null);
+        } catch (error) {
+          phases.cleanup = { ok: false, error: `the cleanup call failed: ${(error as Error).message}` };
+        }
       }
-    }
-    for (const k of Object.keys(phases)) if (phases[k]?.skipped) delete phases[k];
-    const console_ = await this.readConsole();
+      for (const k of Object.keys(phases)) if (phases[k]?.skipped) delete phases[k];
+      const console_ = await this.readConsole();
 
-    const failed = Object.entries(phases).filter(([, p]) => p?.ok === false);
-    const checksFailed = Object.values(phases).flatMap((p: any) => (p?.checks ?? []).filter((c: any) => !c.ok));
-    let notYours: { instance: string; file: string | null } | null = null;
-    for (const [, p] of failed) notYours ??= foreignIn(p.error, job.files, sourcemap);
-    if (failed.length) for (const line of console_.filter((l) => l.startsWith("ERR"))) notYours ??= foreignIn(line, job.files, sourcemap);
-    const pass = failed.length === 0 && checksFailed.length === 0;
-    const queuedMs = started - job.submittedAt;
+      const failed = Object.entries(phases).filter(([, p]) => p?.ok === false);
+      const checksFailed = Object.values(phases).flatMap((p: any) => (p?.checks ?? []).filter((c: any) => !c.ok));
+      let notYours: { instance: string; file: string | null } | null = null;
+      for (const [, p] of failed) notYours ??= foreignIn(p.error, job.files, sourcemap);
+      if (failed.length) for (const line of console_.filter((l) => l.startsWith("ERR"))) notYours ??= foreignIn(line, job.files, sourcemap);
+      const pass = failed.length === 0 && checksFailed.length === 0;
+      const queuedMs = started - job.submittedAt;
 
-    const infraPhase = failed.find(([, p]) => INFRA_PHASE.test(String(p.error ?? "")));
-    if (infraPhase) {
-      for (const f of this.playRoots) if (samePath(f, job.root)) this.snapshots.delete(f);
-      this.infra(job, `${infraPhase[0]}: ${String(infraPhase[1].error).split("\n")[0].slice(0, 200)}`, {
-        result: { play: how, phases, console: console_, ...extra, ms: this.now() - started, queuedMs },
-      });
-      return;
-    }
-    // A phase past its time may still run in Studio (an eval is never cancelled): no later job joins this play
-    if (failed.some(([, p]) => TIMED_OUT.test(String(p.error ?? "")))) {
-      this.snapshots.clear();
-      this.playTainted = true;
-    }
-    const others = this.playRoots.filter((f) => !samePath(f, job.root));
-    const retryAll = this.settings().sharedRetry !== "foreign";
-    if (!pass && others.length && !job.soloRetry && (retryAll || notYours)) {
-      this.requeueAlone(job, {
-        with: others,
-        pass: false,
+      const infraPhase = failed.find(([, p]) => INFRA_PHASE.test(String(p.error ?? "")));
+      if (infraPhase) {
+        for (const f of this.playRoots) if (samePath(f, job.root)) this.snapshots.delete(f);
+        this.infra(job, `${infraPhase[0]}: ${String(infraPhase[1].error).split("\n")[0].slice(0, 200)}`, {
+          result: { play: how, phases, console: console_, ...extra, ms: this.now() - started, queuedMs },
+        });
+        return;
+      }
+      // A phase past its time may still run in Studio (an eval is never cancelled): no later job joins this play
+      if (failed.some(([, p]) => TIMED_OUT.test(String(p.error ?? "")))) {
+        this.snapshots.clear();
+        this.playTainted = true;
+      }
+      const others = this.playRoots.filter((f) => !samePath(f, job.root));
+      const retryAll = this.settings().sharedRetry !== "foreign";
+      if (!pass && others.length && !job.soloRetry && (retryAll || notYours)) {
+        this.requeueAlone(job, {
+          with: others,
+          pass: false,
+          play: how,
+          reason: [...failed.map(([phase, p]) => `${phase}: ${String(p.error ?? "error").split("\n")[0].slice(0, 200)}`), ...checksFailed.map((c: any) => `FAILED ${c.label}`)]
+            .slice(0, 6)
+            .join("; "),
+          ms: this.now() - started,
+        });
+        return;
+      }
+      const ownError = failed.length > 0 && !notYours && !failed.some(([, p]) => TIMED_OUT.test(String(p.error ?? "")));
+      const holdSec = this.settings().holdSec;
+      const holding = ownError && this.playing && holdSec > 0;
+      if (holding) {
+        this.hold = { client: job.client.id, root: job.root, until: this.now() + holdSec * 1000, jobsAt: this.jobsInPlay, name: job.name };
+        this.log(`queue: play held ${holdSec} s for ${job.client.name ?? job.client.id}: ${job.name} failed in its own code`);
+      }
+      this.publish(job, {
+        ...(holding ? { held: holdSec } : {}),
+        ...(!pass && others.length && !job.soloRetry ? { sharedWith: others } : {}),
+        pass,
         play: how,
-        reason: [...failed.map(([phase, p]) => `${phase}: ${String(p.error ?? "error").split("\n")[0].slice(0, 200)}`), ...checksFailed.map((c: any) => `FAILED ${c.label}`)]
-          .slice(0, 6)
-          .join("; "),
+        phases,
+        console: console_,
+        notYours: notYours && `error in ${notYours.instance}${notYours.file ? ` (${notYours.file})` : " (not in sourcemap.json)"}, outside this job's files: probably another client's`,
+        ...extra,
         ms: this.now() - started,
+        queuedMs,
       });
-      return;
+    } finally {
+      this.runningJob = null;
     }
-    const ownError = failed.length > 0 && !notYours && !failed.some(([, p]) => TIMED_OUT.test(String(p.error ?? "")));
-    const holdSec = this.settings().holdSec;
-    const holding = ownError && this.playing && holdSec > 0;
-    if (holding) {
-      this.hold = { client: job.client.id, root: job.root, until: this.now() + holdSec * 1000, jobsAt: this.jobsInPlay, name: job.name };
-      this.log(`queue: play held ${holdSec} s for ${job.client.name ?? job.client.id}: ${job.name} failed in its own code`);
-    }
-    this.publish(job, {
-      ...(holding ? { held: holdSec } : {}),
-      ...(!pass && others.length && !job.soloRetry ? { sharedWith: others } : {}),
-      pass,
-      play: how,
-      phases,
-      console: console_,
-      notYours: notYours && `error in ${notYours.instance}${notYours.file ? ` (${notYours.file})` : " (not in sourcemap.json)"}, outside this job's files: probably another client's`,
-      ...extra,
-      ms: this.now() - started,
-      queuedMs,
-    });
   }
 
   /** A play just started is the runner's: its folders, and the token a later hub adopts it by */
@@ -1757,6 +1738,7 @@ return HttpService:JSONEncode(out)`;
   }
 
   private async batch(jobs: Job[]): Promise<"foreign play" | "held" | void> {
+    this.batchHandled.clear();
     const sourcemap = loadSourcemap(this.folder);
     if (!sourcemap.ok) {
       for (const job of jobs) this.infra(job, `no readable sourcemap.json in ${this.folder}: is the place synced?`, { retry: false });
@@ -1798,6 +1780,11 @@ return HttpService:JSONEncode(out)`;
       : [];
     const rest = jobs.filter((j) => !joining.includes(j));
     for (const job of joining) {
+      // Re-check hold reuse: a second fresh job from the held client must not join after the first used the hold
+      if (job.fresh && !reusesHold(job)) {
+        rest.push(job);
+        continue;
+      }
       const folder = rootIn(job)!;
       this.setPhase(`running ${job.name} (joined the running play)`);
       const how = this.isSynced(folder)
@@ -1824,21 +1811,35 @@ return HttpService:JSONEncode(out)`;
       const fresh = mine.filter((j) => j.fresh && !j.soloRetry);
       return { folder, first: fresh.length ? [fresh[0], ...plain] : plain, fresh: fresh.length > 0, later: fresh.slice(1), again };
     });
-    for (const w of work.filter((w) => this.isSynced(w.folder) && w.first.length)) await this.cycle(w.first, sourcemap);
+    for (const w of work.filter((w) => this.isSynced(w.folder) && w.first.length)) {
+      await this.cycle(w.first, sourcemap);
+      if (this.stuckWaits()) return;
+    }
     const branches = work.filter((w) => !this.isSynced(w.folder) && w.first.length);
     const groups =
       branches.length > 1 && this.multiPlay
         ? planGroups(await Promise.all(branches.map(async (w) => ({ folder: w.folder, files: await changedScripts(w.folder, this.folder), fresh: w.fresh, w }))))
         : branches.map((w) => [{ folder: w.folder, files: null, fresh: w.fresh, w }]);
     for (const group of groups) {
+      if (this.stuckWaits()) return;
       if (group.length === 1) await this.branchCycle(group[0].w.first, sourcemap, group[0].folder);
       else await this.sharedCycle(group.map((g) => ({ folder: g.folder, jobs: g.w.first })), sourcemap);
     }
     for (const w of work) {
-      for (const job of w.later) await this.cycle([job], sourcemap);
+      if (this.stuckWaits()) return;
+      for (const job of w.later) {
+        await this.cycle([job], sourcemap);
+        if (this.stuckWaits()) return;
+      }
       const plainAgain = w.again.filter((j) => !j.fresh);
-      if (plainAgain.length) await this.cycle(plainAgain, sourcemap);
-      for (const job of w.again.filter((j) => j.fresh)) await this.cycle([job], sourcemap);
+      if (plainAgain.length) {
+        await this.cycle(plainAgain, sourcemap);
+        if (this.stuckWaits()) return;
+      }
+      for (const job of w.again.filter((j) => j.fresh)) {
+        await this.cycle([job], sourcemap);
+        if (this.stuckWaits()) return;
+      }
     }
   }
 }
@@ -1855,5 +1856,3 @@ export function readClient(value: unknown): Client {
     ...(Number.isInteger(pid) && pid > 0 ? { pid } : {}),
   };
 }
-
-export { isLevel };

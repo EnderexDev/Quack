@@ -12,6 +12,7 @@
 // folders, a port of a real hub), the app refuses to start rather than fall back to the real
 // profile.
 
+use crate::{normalized, without_verbatim};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -44,12 +45,6 @@ impl TestProfile {
     }
 }
 
-fn normalized(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('/', "\\");
-    let text = text.trim_end_matches('\\').to_string();
-    if cfg!(windows) { text.to_lowercase() } else { text }
-}
-
 /**
  * The path with every junction and link resolved: its deepest folder that exists, canonicalized
  * (without the `\\?\` prefix), then the part that does not exist yet. A profile reached through a
@@ -60,11 +55,7 @@ fn canonical(path: &Path) -> PathBuf {
     let mut existing = path;
     loop {
         if let Ok(real) = std::fs::canonicalize(existing) {
-            let text = real.to_string_lossy();
-            let mut out = match text.strip_prefix(r"\\?\UNC\") {
-                Some(unc) => PathBuf::from(format!(r"\\{unc}")),
-                None => PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text)),
-            };
+            let mut out = without_verbatim(real);
             for part in rest.iter().rev() {
                 out.push(part);
             }

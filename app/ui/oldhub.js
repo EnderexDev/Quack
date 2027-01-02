@@ -47,7 +47,7 @@ export function placeIdOf(text) {
 }
 
 /** Each restart line's wording for when an app update waits (i18n.js, right after its own key) */
-const UPDATE_LINES = { gameNeedsRestart: "gameNeedsUpdate", errorsLinkedNeedsRestart: "errorsLinkedNeedsUpdate" };
+const UPDATE_LINES = { gameNeedsRestart: "gameNeedsUpdate", errorsLinkedNeedsRestart: "errorsLinkedNeedsUpdate", cpNeedsRestart: "cpNeedsUpdate" };
 
 /**
  * A line asking for the restart that brings what the hub lacks, naming the button the window

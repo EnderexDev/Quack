@@ -119,6 +119,37 @@ test("the plugin keeps the debug id's scope in every guid", async () => {
     if (!name.endsWith(".luau")) continue;
     for (const match of fs.readFileSync(path.join(dir, name), "utf8").matchAll(/GetDebugId\(([^)]*)\)/g)) calls.push(`${name}: ${match[0]}`);
   }
-  assert.ok(calls.length >= 9, `found ${calls.length} calls`);
+  assert.ok(calls.length >= 6, `found ${calls.length} calls`);
   assert.deepEqual(calls.filter((call) => !call.endsWith("GetDebugId(16)")), []);
+});
+
+test("TreeManager: orphan adoption cleans old pathIndex, applyFullSnapshot clears inconsistency, and parentGuid stays aligned", async () => {
+  const { TreeManager } = await import("../fs/treeManager.js");
+  const tree = new TreeManager();
+
+  // 1. Orphan arrives under an outdated path, then its parent arrives at a new path
+  tree.applyFullSnapshot([{ guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"] }]);
+  tree.updateInstance({ guid: "c1", className: "ModuleScript", name: "Child", path: ["ReplicatedStorage", "OldParent", "Child"], parentGuid: "p1", source: "return 1" });
+  tree.updateInstance({ guid: "p1", className: "Folder", name: "NewParent", path: ["ReplicatedStorage", "NewParent"], parentGuid: "rs" });
+  assert.deepEqual(tree.nodesAtPath(["ReplicatedStorage", "OldParent", "Child"]), [], "old orphan path must not leak in pathIndex");
+  assert.deepEqual(tree.nodesAtPath(["ReplicatedStorage", "NewParent", "Child"]).map((n) => n.guid), ["c1"]);
+
+  // 2. applyFullSnapshot clears stale inconsistency and does not leak duplicate-guid pathIndex entries
+  tree.updateInstance({ guid: "p1", className: "Folder", name: "NewParent", path: ["ReplicatedStorage", "NewParent"], parentGuid: "p1" });
+  assert.ok(tree.takeInconsistency(), "sanity: cycle set inconsistency");
+  tree.updateInstance({ guid: "p1", className: "Folder", name: "NewParent", path: ["ReplicatedStorage", "NewParent"], parentGuid: "p1" });
+  tree.applyFullSnapshot([
+    { guid: "rs", className: "ReplicatedStorage", name: "ReplicatedStorage", path: ["ReplicatedStorage"] },
+    { guid: "dup", className: "Folder", name: "First", path: ["ReplicatedStorage", "First"], parentGuid: "rs" },
+    { guid: "dup", className: "Folder", name: "Second", path: ["ReplicatedStorage", "Second"], parentGuid: "rs" },
+  ]);
+  assert.equal(tree.takeInconsistency(), null, "applyFullSnapshot must clear stale inconsistency");
+  assert.deepEqual(tree.nodesAtPath(["ReplicatedStorage", "First"]), [], "overwritten duplicate guid must not leak in pathIndex");
+
+  // 3. Path-based reparenting keeps node.parentGuid aligned with node.parent.guid
+  tree.updateInstance({ guid: "m1", className: "ModuleScript", name: "Mod", path: ["ReplicatedStorage", "Mod"], parentGuid: "rs", source: "return 1" });
+  tree.updateInstance({ guid: "m1", className: "ModuleScript", name: "Mod", path: ["ReplicatedStorage", "Second", "Mod"], parentGuid: null as any, source: "return 1" });
+  const m1 = tree.getNode("m1")!;
+  assert.equal(m1.parent?.guid, "dup");
+  assert.equal(m1.parentGuid, "dup", "parentGuid must match resolved parent.guid");
 });

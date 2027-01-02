@@ -5,6 +5,7 @@ import { FileWriter } from "./fs/fileWriter.js";
 import type { TreeNode } from "./fs/treeManager.js";
 import { config } from "./config.js";
 import { log } from "./util/log.js";
+import type { SourcemapNode } from "./sourcemap/propertyLoader.js";
 import type {
   FullSnapshotMessage,
   InstanceData,
@@ -15,17 +16,6 @@ import type {
 interface PackOptions {
   outputPath?: string;
   scriptsAndDescendantsOnly?: boolean;
-}
-
-interface SourcemapNode {
-  name: string;
-  className: string;
-  guid?: string;
-  filePaths?: string[];
-  children?: SourcemapNode[];
-  properties?: Record<string, unknown>;
-  attributes?: Record<string, unknown>;
-  tags?: string[];
 }
 
 interface SourcemapRoot {
@@ -59,7 +49,8 @@ export class PackCommand {
     });
   }
 
-  public async run(): Promise<void> {
+  /** Whether the file was written */
+  public async run(): Promise<boolean> {
     log.info(`Waiting for Studio to connect on port ${config.port}...`);
     const snapshot = await this.requestSnapshot({
       includeProperties: true,
@@ -68,7 +59,7 @@ export class PackCommand {
 
     if (!snapshot) {
       log.error("Failed to receive snapshot from Studio for packing.");
-      return;
+      return false;
     }
 
     const { sourcemap, packedCount } = this.buildSourcemap(
@@ -77,6 +68,7 @@ export class PackCommand {
     );
     this.writeSourcemap(sourcemap, this.outputPath);
     log.success(`Packed ${packedCount} node(s) into ${this.outputPath}`);
+    return true;
   }
 
   private async requestSnapshot(

@@ -20,9 +20,9 @@
 .queue .kit-card, .folder .kit-card { color: inherit; }
 
 /* Nothing to show, or the hub failed: one card, a slot over the line, centred in it */
-.queue > .empty, .folder > .empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 2rem 1.5rem; }
-.queue > .empty .slot, .folder > .empty .slot { margin-bottom: 0.25rem; }
-.queue > .empty strong, .folder > .empty strong { margin: 0; }
+.queue > .empty { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; padding: 2rem 1.5rem; }
+.queue > .empty .slot { margin-bottom: 0.25rem; }
+.queue > .empty strong { margin: 0; }
 .queue > .qfail { color: var(--bad-soft); overflow-wrap: anywhere; }
 
 /* ---------- Queue ---------- */

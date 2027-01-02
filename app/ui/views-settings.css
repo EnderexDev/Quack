@@ -22,9 +22,8 @@
   .set-title { padding-top: 0.125rem; }
 }
 
-/* The page under the title: the cards, scrolled on their own. With no slot in the panel (no hub
-   state yet) the index stays beside them (shell.css gives the list the whole width otherwise) */
-.set-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); gap: 1.25rem; }
+/* The page under the title: the cards, scrolled on their own */
+.set-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
 .set-index { display: flex; flex-direction: column; gap: 0.125rem; min-height: 0; overflow-y: auto; }
 .set-index button { flex: none; height: 2.25rem; padding: 0 0.75rem; border-radius: 0.75rem; text-align: left; color: var(--muted); font-size: 0.8125rem; font-weight: 600;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color var(--t-fast), color var(--t-fast), opacity var(--t-fast); }

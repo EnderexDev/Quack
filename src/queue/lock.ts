@@ -182,7 +182,9 @@ export class StudioLock {
         if (upgraded) holder.explicit = true;
         const newPid = Boolean(client.pid && !holder.client.pid);
         if (newPid) holder.client.pid = client.pid;
-        this.changed(!newPid && !upgraded);
+        const leftLine = this.state.waiters.some((w) => w.client.id === client.id);
+        if (leftLine) this.state.waiters = this.state.waiters.filter((w) => w.client.id !== client.id);
+        this.changed(!newPid && !upgraded && !leftLine);
         return { ok: true, fresh: false, holder };
       }
       return { ok: false, holder };

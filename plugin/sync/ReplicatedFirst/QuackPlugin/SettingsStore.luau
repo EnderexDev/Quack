@@ -21,14 +21,6 @@ type ScopeEnum = {
 	PROJECT: string,
 }
 
-type SettingsStoreOptions = {
-	settingsKey: string?,
-	settingsScopeKey: string?,
-	defaultScope: string?,
-	-- Read pre-table flat settings (GetSetting("WS_URL")...). Off: those keys belong to other plugins.
-	legacyFlatSettings: boolean?,
-}
-
 export type SettingsStore = {
 	plugin: Plugin,
 	config: { [string]: any }, -- Reference to the live config table (Module) used by the plugin.
@@ -37,7 +29,6 @@ export type SettingsStore = {
 	settingsScopeKey: string,
 	scope: string,
 	storedSettings: { [string]: any },
-	legacyFlatSettings: boolean,
 
 	getScopeKey: (self: SettingsStore, scope: string) -> string,
 	getPlaceScopeSelectionKey: (self: SettingsStore) -> string,
@@ -58,6 +49,8 @@ export type SettingsStore = {
 local SYNCED_PLACES_KEY = "QUACK_SYNCED_PLACES"
 -- Places the user said should never connect (no auto-connect, no Quack pop-ups)
 local IGNORED_PLACES_KEY = "QUACK_IGNORED_PLACES"
+-- Always saved to and read from the global level, whatever the scope
+local GLOBAL_KEYS = { "DEBUG_MODE", "SILENT_MODE", "AUTO_OPEN_MODAL", "SYNC_REMINDERS", "DAEMON_OUTPUT" }
 
 --[=[
 	Constructor for SettingsStore.
@@ -65,27 +58,24 @@ local IGNORED_PLACES_KEY = "QUACK_IGNORED_PLACES"
 	@param plugin The plugin instance, used for GetSetting/SetSetting.
 	@param config Reference to the live config table (Module) used by the plugin. This table will be read from and written to.
 	@param scopeEnum An enum table containing scope identifiers, e.g. `{ GLOBAL = "global", PROJECT = "project" }`.
-	@param options Optional settings:<br/>- `settingsKey`: The key under which all settings will be stored in plugin settings. Default is "QUACK_SETTINGS".<br/>- `settingsScopeKey`: The key under which scope selections will be stored in plugin settings. Default is "QUACK_SETTINGS_SCOPE_BY_PLACE".<br/>- `defaultScope`: The default scope to use if no selection is found. Should be one of the values in scopeEnum. Default is scopeEnum.GLOBAL.
 
 	@return A new instance of SettingsStore.
 ]=]
 function SettingsStore.new(
 	plugin: Plugin,
 	config: { [string]: any },
-	scopeEnum: ScopeEnum,
-	options: SettingsStoreOptions?
+	scopeEnum: ScopeEnum
 ): SettingsStore
 	local self = setmetatable({}, SettingsStore)
 	self.plugin = plugin
 	self.config = config
 	self.scopeEnum = scopeEnum
-	self.settingsKey = if options and options.settingsKey then options.settingsKey else "QUACK_SETTINGS"
-	self.settingsScopeKey = if options and options.settingsScopeKey
-		then options.settingsScopeKey
-		else "QUACK_SETTINGS_SCOPE_BY_PLACE"
-	self.scope = if options and options.defaultScope then options.defaultScope else scopeEnum.GLOBAL
+	-- Own settings keys: a plugin installed next to Quack could have saved others (seen 19/10/26
+	-- in place PA, with AUTO_CONNECT false and WS_URL on another port).
+	self.settingsKey = "QUACK_SETTINGS"
+	self.settingsScopeKey = "QUACK_SETTINGS_SCOPE_BY_PLACE"
+	self.scope = scopeEnum.GLOBAL
 	self.storedSettings = {}
-	self.legacyFlatSettings = not (options and options.legacyFlatSettings == false)
 	self._defaults = {}
 	for key, value in pairs(config) do
 		self._defaults[key] = if type(value) == "table" then table.clone(value) else value
@@ -134,14 +124,11 @@ function SettingsStore:saveSettings()
 		scopedCopy[key] = value
 	end
 
-	-- Always persist debug/silent at the global level.
 	local globalScoped = allSettings[self.scopeEnum.GLOBAL]
 	if type(globalScoped) ~= "table" then globalScoped = {} end
-	globalScoped.DEBUG_MODE = self.config.DEBUG_MODE
-	globalScoped.SILENT_MODE = self.config.SILENT_MODE
-	globalScoped.AUTO_OPEN_MODAL = self.config.AUTO_OPEN_MODAL
-	globalScoped.SYNC_REMINDERS = self.config.SYNC_REMINDERS
-	globalScoped.DAEMON_OUTPUT = self.config.DAEMON_OUTPUT
+	for _, key in GLOBAL_KEYS do
+		globalScoped[key] = self.config[key]
+	end
 	allSettings[self.scopeEnum.GLOBAL] = globalScoped
 
 	allSettings[scopeKey] = scopedCopy
@@ -163,25 +150,13 @@ end
 
 function SettingsStore:loadSettings()
 	-- Restore defaults first so switching from Project back to Global never leaks Project overrides
-	if self._defaults then
-		for key, defaultVal in pairs(self._defaults) do
-			self.config[key] = if type(defaultVal) == "table" then table.clone(defaultVal) else defaultVal
-		end
+	for key, defaultVal in pairs(self._defaults) do
+		self.config[key] = if type(defaultVal) == "table" then table.clone(defaultVal) else defaultVal
 	end
 
 	local allSettings = self.plugin:GetSetting(self.settingsKey)
 	if type(allSettings) ~= "table" then
-		allSettings = {}
-
-		-- Legacy flat settings fallback.
-		if self.legacyFlatSettings then
-			for key, _ in pairs(self.config) do
-				local legacyValue = self.plugin:GetSetting(key)
-				if legacyValue ~= nil then self.config[key] = legacyValue end
-			end
-		end
-
-		self.storedSettings = allSettings
+		self.storedSettings = {}
 		return
 	end
 
@@ -203,12 +178,9 @@ function SettingsStore:loadSettings()
 		if value ~= nil then self.config[key] = value end
 	end
 
-	-- DEBUG_MODE, SILENT_MODE, AUTO_OPEN_MODAL, SYNC_REMINDERS and DAEMON_OUTPUT always come from global.
-	if globalScoped.DEBUG_MODE ~= nil then self.config.DEBUG_MODE = globalScoped.DEBUG_MODE end
-	if globalScoped.SILENT_MODE ~= nil then self.config.SILENT_MODE = globalScoped.SILENT_MODE end
-	if globalScoped.AUTO_OPEN_MODAL ~= nil then self.config.AUTO_OPEN_MODAL = globalScoped.AUTO_OPEN_MODAL end
-	if globalScoped.SYNC_REMINDERS ~= nil then self.config.SYNC_REMINDERS = globalScoped.SYNC_REMINDERS end
-	if globalScoped.DAEMON_OUTPUT ~= nil then self.config.DAEMON_OUTPUT = globalScoped.DAEMON_OUTPUT end
+	for _, key in GLOBAL_KEYS do
+		if globalScoped[key] ~= nil then self.config[key] = globalScoped[key] end
+	end
 end
 
 function SettingsStore:getScope(): string return self.scope end

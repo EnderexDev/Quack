@@ -109,7 +109,7 @@ end
 	@return { string }? - Path segments, or nil when the instance is not parented
 	under the DataModel
 ]=]
-local function getInstancePathSegments(instance: Instance): { string }?
+function Serializer.getInstancePathSegments(instance: Instance): { string }?
 	local path = {}
 	local current: Instance? = instance
 	local len = 0
@@ -316,7 +316,7 @@ local function encodeInstanceRef(instance: Instance, options: SerializeOptions?)
 		if ok and type(debugId) == "string" and debugId ~= "" then guid = debugId end
 	end
 
-	if not path then path = getInstancePathSegments(instance) end
+	if not path then path = Serializer.getInstancePathSegments(instance) end
 
 	return { [REF_TYPE] = { guid = guid, path = path } }
 end
@@ -434,34 +434,28 @@ local function decodeLegacyValue(value: any, options: DeserializeOptions?): any
 		valueType = "InstanceRef"
 		payload = { guid = if type(payload) == "string" then payload else nil, path = nil }
 	end
+	local source = if type(payload) == "table" then payload else record
 
 	if valueType == "nil" then return nil end
 	if valueType == "Color3" then
-		local source = if type(payload) == "table" then payload else record
 		return Color3.new(source.r, source.g, source.b)
 	end
 	if valueType == "Color3uint8" then
-		local source = if type(payload) == "table" then payload else record
 		return Color3.fromRGB(source.r, source.g, source.b)
 	end
 	if valueType == "Vector2" then
-		local source = if type(payload) == "table" then payload else record
 		return Vector2.new(source.x, source.y)
 	end
 	if valueType == "Vector2int16" then
-		local source = if type(payload) == "table" then payload else record
 		return Vector2int16.new(source.x, source.y)
 	end
 	if valueType == "Vector3" then
-		local source = if type(payload) == "table" then payload else record
 		return Vector3.new(source.x, source.y, source.z)
 	end
 	if valueType == "Vector3int16" then
-		local source = if type(payload) == "table" then payload else record
 		return Vector3int16.new(source.x, source.y, source.z)
 	end
 	if valueType == "UDim" then
-		local source = if type(payload) == "table" then payload else record
 		return UDim.new(source.scale, source.offset)
 	end
 	if valueType == "UDim2" then
@@ -539,7 +533,6 @@ local function decodeLegacyValue(value: any, options: DeserializeOptions?): any
 		return nil
 	end
 	if valueType == "Font" then
-		local source = if type(payload) == "table" then payload else record
 		local weight = Enum.FontWeight.Regular
 		local style = Enum.FontStyle.Normal
 
@@ -563,7 +556,6 @@ local function decodeLegacyValue(value: any, options: DeserializeOptions?): any
 	end
 	if valueType == "PhysicalProperties" then
 		if payload == nil then return nil end
-		local source = if type(payload) == "table" then payload else record
 		return PhysicalProperties.new(
 			source.density,
 			source.friction,
@@ -573,26 +565,21 @@ local function decodeLegacyValue(value: any, options: DeserializeOptions?): any
 		)
 	end
 	if valueType == "Axes" then
-		local source = if type(payload) == "table" then payload else record
 		return Axes.new(source.x, source.y, source.z)
 	end
 	if valueType == "Faces" then
-		local source = if type(payload) == "table" then payload else record
 		return Faces.new(source.top, source.bottom, source.left, source.right, source.front, source.back)
 	end
 	if valueType == "Ray" then
-		local source = if type(payload) == "table" then payload else record
 		local origin = Serializer.deserializeValue(source.origin, options)
 		local direction = Serializer.deserializeValue(source.direction, options)
 		if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then return Ray.new(origin, direction) end
 		return nil
 	end
 	if valueType == "InstanceRef" then
-		local source = if type(payload) == "table" then payload else record
 		return resolveInstanceRef(source, options)
 	end
 	if valueType == "Region3" then
-		local source = if type(payload) == "table" then payload else record
 		if type(source.min) ~= "table" or type(source.max) ~= "table" then return nil end
 		return Region3.new(
 			Vector3.new(source.min.x, source.min.y, source.min.z),
@@ -600,7 +587,6 @@ local function decodeLegacyValue(value: any, options: DeserializeOptions?): any
 		)
 	end
 	if valueType == "Region3int16" then
-		local source = if type(payload) == "table" then payload else record
 		if type(source.min) ~= "table" or type(source.max) ~= "table" then return nil end
 		return Region3int16.new(
 			Vector3int16.new(source.min.x, source.min.y, source.min.z),
@@ -612,24 +598,7 @@ local function decodeLegacyValue(value: any, options: DeserializeOptions?): any
 end
 
 --[=[
-	Serializes a standalone value into pod form, inferring the type from the value
-	itself. Properties are encoded through their descriptor instead, which is more
-	precise; this is for values carrying no declared type, such as attributes.
-	@param value any - The value to serialize
-	@param options table? - Optional parameters for serialization
-	@return any - The pod representation, or nil when the value cannot be encoded
-]=]
-function Serializer.serializeValue(value: any, options: SerializeOptions?): any
-	if typeof(value) == "Instance" then return encodeInstanceRef(value, options) end
-	ensureRbxDom()
-
-	local called, ok, encoded = pcall(EncodedValue.encodeNaive, value)
-	if called and ok then return encoded end
-	return nil
-end
-
---[=[
-	Deserializes a value produced by serializeValue or by a Rojo project file,
+	Deserializes a value in pod form, from a snapshot or a Rojo project file,
 	falling back to the pack version 1 decoder for legacy records.
 	@param value any - The value to deserialize
 	@param options table? - Optional instance resolvers

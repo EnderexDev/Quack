@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   buildInstancesFromSourcemap,
   applySourcemapProperties,
+  findNodeForFilepath,
   loadSourcemapPropertyIndex,
 } from "../sourcemap/propertyLoader.js";
 
@@ -69,4 +70,48 @@ test("buildInstancesFromSourcemap reads file contents and applySourcemapProperti
   assert.deepStrictEqual(foo!.tags, ["Client"]);
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("propertyLoader resolves relative filePaths against sourcemap directory and matches case-insensitively on Windows", async () => {
+  const tmp = makeTempDir();
+  try {
+    const syncDir = path.join(tmp, "sync", "ReplicatedStorage");
+    fs.mkdirSync(syncDir, { recursive: true });
+    const scriptFile = path.join(syncDir, "Bar.luau");
+    fs.writeFileSync(scriptFile, "return 'relative-ok'", "utf8");
+
+    const smPath = path.join(tmp, "sourcemap.json");
+    fs.writeFileSync(
+      smPath,
+      JSON.stringify({
+        name: "Game",
+        className: "DataModel",
+        children: [
+          {
+            name: "ReplicatedStorage",
+            className: "ReplicatedStorage",
+            children: [
+              {
+                name: "Bar",
+                className: "ModuleScript",
+                filePaths: ["sync/ReplicatedStorage/Bar.luau"],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const instances = buildInstancesFromSourcemap(smPath);
+    const bar = instances?.find((i) => i.name === "Bar");
+    assert.equal(bar?.source, "return 'relative-ok'", "relative filePaths must resolve against sourcemap directory, not process.cwd()");
+
+    const idx = loadSourcemapPropertyIndex(smPath);
+    assert.ok(findNodeForFilepath(scriptFile, idx), "exact path lookup works");
+    if (process.platform === "win32") {
+      assert.ok(findNodeForFilepath(scriptFile.toUpperCase(), idx), "Windows lookup must be case-insensitive");
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

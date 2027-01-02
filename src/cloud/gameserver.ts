@@ -228,10 +228,6 @@ export const gameServerOps: Record<string, CloudOp> = {
       return { servers: items, more };
     },
   },
-  gameServerGet: {
-    write: false,
-    run: (ctx, a) => getServer(ctx, a, false),
-  },
   gameServerTasks: {
     write: false,
     run: async (ctx, a) => {
